@@ -9,7 +9,11 @@ import zipfile
 from pathlib import Path
 
 URL = r"https://github\.com/[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,99}"
-SHA = r"[a-f0-9]{40}"
+COMMIT_ID = re.compile(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})")
+
+
+class InvalidCommit(ValueError):
+    """An abbreviated or incompatible Git object ID."""
 
 
 def run_git(root, *args, out=None):
@@ -30,6 +34,9 @@ def run_git(root, *args, out=None):
     proc = subprocess.run(
         [
             "git",
+            # Windows cache paths include workspace, repository and object IDs.
+            "-c",
+            "core.longpaths=true",
             "-c",
             "core.hooksPath=" + os.devnull,
             "-c",
@@ -116,10 +123,11 @@ def sync(root, url, branch, commit):
         not re.fullmatch(URL, url)
         or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,119}", branch)
         or ".." in branch
-        or commit
-        and not re.fullmatch(SHA, commit)
     ):
         raise ValueError
+    if commit and not COMMIT_ID.fullmatch(commit):
+        raise InvalidCommit
+    commit = commit.lower()
     url = url.removesuffix(".git") + ".git"
     cache = root / hashlib.sha256(url.encode()).hexdigest()
     cache.mkdir(exist_ok=True, parents=True)
@@ -132,10 +140,19 @@ def sync(root, url, branch, commit):
         run_git(bare, "fetch", "--no-tags", url, "+refs/heads/*:refs/heads/*", "--prune")
     ref = "refs/heads/" + branch
     head = run_git(bare, "rev-parse", "--verify", ref + "^{commit}")
-    if not re.fullmatch(SHA, head):
+    if not COMMIT_ID.fullmatch(head):
         raise ValueError
     if commit:
-        run_git(bare, "merge-base", "--is-ancestor", commit, head)
+        # Git can resolve a 40-digit prefix in a SHA-256 repository. Require the full ID.
+        if len(commit) != len(head):
+            raise InvalidCommit
+        try:
+            resolved = run_git(bare, "rev-parse", "--verify", commit + "^{commit}")
+            if resolved != commit:
+                raise InvalidCommit
+            run_git(bare, "merge-base", "--is-ancestor", commit, head)
+        except subprocess.CalledProcessError as exc:
+            raise InvalidCommit from exc
     sha = commit or head
     dest = cache / sha
     if not dest.exists():

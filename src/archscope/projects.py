@@ -106,6 +106,11 @@ class Catalog:
                     (self.key, project.id, json.dumps(items)),
                 )
             return old is None
+        except git_source.InvalidCommit as exc:
+            raise HTTPException(
+                422,
+                "指定ブランチの履歴にある完全なコミットIDを入力してください（SHA-1は40桁、SHA-256は64桁）",
+            ) from exc
         except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
             raise HTTPException(
                 422, "パスの範囲・重複、GitHubのURL、ブランチ、コミットを確認してください"

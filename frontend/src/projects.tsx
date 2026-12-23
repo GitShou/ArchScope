@@ -154,13 +154,19 @@ export function Projects({ close }: { close: () => void }) {
                   <label>
                     コミット（空欄で最新）
                     <input
-                      placeholder="40桁のSHA"
+                      placeholder="SHA-1（40桁）またはSHA-256（64桁）"
+                      spellCheck={false}
                       value={r.commit}
                       onChange={(e) => update(i, { commit: e.target.value })}
                     />
                   </label>
                 </div>
-                {r.revision && <p>取得済み　{r.revision.slice(0, 12)}</p>}
+                {r.revision && (
+                  <p>
+                    取得済み　{r.revision.length === 64 ? "SHA-256" : "SHA-1"}　
+                    <code>{r.revision}</code>
+                  </p>
+                )}
               </>
             )}
             {i > 0 &&

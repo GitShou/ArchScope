@@ -133,3 +133,76 @@ def test_file_facts(tmp_path):
     f.write_text("requests.get('https://other.test')")
     second = finish(c, c.post("/api/jobs").json()["job"])
     assert second["file_hits"] == 1 and second["reused"] == 0
+
+
+@pytest.mark.parametrize("width", [40, 64])
+def test_git_snapshots(tmp_path, monkeypatch, width):
+    import subprocess
+    import zipfile
+
+    from archscope import git_source
+
+    head = "a" * width
+    previous = "b" * width
+    calls = []
+
+    def fake_git(root, *args, out=None):
+        calls.append(args)
+        match args[0]:
+            case "clone":
+                (root / "mirror.git").mkdir()
+            case "fetch":
+                assert root.name == "mirror.git"
+            case "rev-parse":
+                ref = args[-1]
+                if ref == "refs/heads/main^{commit}":
+                    return head
+                if ref == "d" * width + "^{commit}":
+                    return previous
+                return ref.removesuffix("^{commit}")
+            case "merge-base":
+                if args[2] != previous:
+                    raise subprocess.CalledProcessError(1, args)
+                assert args == ("merge-base", "--is-ancestor", previous, head)
+            case "archive":
+                with zipfile.ZipFile(out, "w") as z:
+                    z.writestr("app.py", args[-1])
+            case _:
+                raise AssertionError(args)
+
+    monkeypatch.setattr(git_source, "run_git", fake_git)
+
+    def snapshot(commit):
+        return sync(tmp_path, "https://github.com/example/repo", "main", commit)
+
+    for value in ["f" * 39, "f" * 41, "f" * 63, "f" * 65, "z" * width]:
+        with pytest.raises(git_source.InvalidCommit):
+            snapshot(value)
+    assert not calls
+    for value, expected in [("", head), (previous.upper(), previous), (previous, previous)]:
+        folder, rev = snapshot(value)
+        assert folder.name == rev == expected
+        assert (folder / "app.py").read_text() == expected
+    assert [args[0] for args in calls].count("archive") == 2
+    assert [args[0] for args in calls].count("fetch") == 2
+    # Wrong format, non-ancestor and an object that peels to another ID.
+    for value in ["a" * (40 if width == 64 else 64), "c" * width, "d" * width]:
+        with pytest.raises(git_source.InvalidCommit):
+            snapshot(value)
+    assert [args[0] for args in calls].count("archive") == 2
+
+
+def test_web_commit_format_error(tmp_path):
+    c = ui(tmp_path)
+    r = c.post(
+        "/api/projects",
+        json={
+            "id": "bad",
+            "repositories": [
+                {"id": "repo", "url": "https://github.com/sample/repo", "commit": "abcd"}
+            ],
+        },
+    )
+    assert r.status_code == 422
+    assert "SHA-256" in r.json()["detail"]
+    assert not c.get("/api/projects").json()["projects"]

@@ -171,3 +171,7 @@ uv venv --python 3.12 .venv-check
 uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.0-py3-none-any.whl
 uv pip check --python .venv-check/Scripts/python.exe
 ```
+
+### 公開GitHubのコミット指定
+
+「プロジェクト」でURLとブランチを入力し、コミットを空欄にすると保存時の最新版を取得します。固定する場合はSHA-1の40桁またはSHA-256の64桁を省略せず入力してください。「編集・更新」で取得済みのIDを確認できます。SHA-256リポジトリを取得するには対応するGitが必要です。
