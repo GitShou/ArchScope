@@ -1,5 +1,7 @@
 # ArchScope 開発版
 
+[実装状況・残課題](docs/11-status.md) · [次期開発計画](docs/03-plan.md#roadmap) · [検証記録](docs/10-benchmarks.md)
+
 Windows / Python 3.12 / Git / uv。初回セットアップには依存取得の通信が必要です。作業ディレクトリはこのリポジトリのルートです。
 
 ## オフライン解析

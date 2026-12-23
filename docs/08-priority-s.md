@@ -49,3 +49,25 @@ S3形式の子URL照合、ルート入力、条件評価、スタック別表示
 ### AWS環境を使わない検証範囲
 
 tools/mock_inventory.py は53型各100件の合成入力と取得済み情報を照合する。取得対象外と不存在を分け、設定差分と管理外候補を確認する。権限、ページング、AWSの実応答との一致はこの試験では評価しない。PHP・JavaScript・TypeScriptのSDK追加調査は構文解析で呼び出し位置と引数構造を再確認する。
+
+## 3.2・3.3の追加調査対象
+
+[実装状況](11-status.md)の53型は取得処理の範囲。次表は内部の関係について取得・照合を拡張または再検証する対象を示す。既存の取得項目は回帰試験に含める。
+
+| サービス | 追加したい情報 |
+|---|---|
+| EC2 | ENI、Instance Profile、EBS、接続先 |
+| ALB / NLB | Listener、Rule、Target Health |
+| Lambda | Event Source、Layer、接続先 |
+| ECS | Task Definition、Container、Service間通信 |
+| EKS | Kubernetes内部の構成 |
+| RDS | Writer / Reader、Replica、Proxy接続先 |
+| DocumentDB | クラスタとインスタンスの役割 |
+| Valkey | Primary、Replica、Shard構成 |
+| Route 53 | DNSレコードと実際の接続先 |
+| CloudFront | Origin、Behavior |
+| IAM | ロール経由のアクセス関係 |
+| CloudWatch | 監視対象、アラーム、通知先 |
+| Cognito | 認証フロー、連携サービス |
+
+複数タグだけで確定せず、ネストしたスタックの識別子、ARN、Terraform Planのモジュールとインスタンスキーを比較する。曖昧な候補と設定差分を分け、取得範囲外のリソースを管理外と断定しない。[第7優先](03-plan.md#improvements)で複数アカウント・リージョン、ReadOnlyAccess、API制限、部分失敗を実測する。

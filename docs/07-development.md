@@ -1,6 +1,6 @@
 # ArchScope 開発規約 v0.4
 
-実装リポジトリの初期化時に以下の共通規則をルートの AGENTS.md に記載し、この文書にリンクする。現段階の対象は計画資料のみ。
+ルートの AGENTS.md と本規約に従う。機能の対応状況を変更するときは、[実装状況](11-status.md)の基準コミットと対象範囲、[検証記録](10-benchmarks.md)の試験条件、[開発計画](03-plan.md#improvements)の残作業を照合する。モック試験と実環境試験は区別する。
 
 - src/archscope 配下で adapters、analyzers、model、investigation、views、api、cli を分離する。frontend にReact、tests/fixtures に合成入力・正解データ、docs に仕様を置く。
 - AIの担当は構造化した調査・関係候補の提案まで。描画は検証済みのモデルから行う。任意コマンド実行、対象コードの実行、AWS構成の変更は禁止する。
