@@ -159,11 +159,9 @@ export function Projects({ close }: { close?: () => void }) {
               />
             </label>
             <label>
-              {list?.picker
-                ? "ローカルフォルダー（選択または相対パス）"
-                : "ローカル相対パス"}
+              ローカルフォルダー（絶対パス・相対パス）
               <input
-                placeholder="例　orders または ."
+                placeholder="例　C:\project\orders または examples/orders"
                 value={r.path}
                 disabled={!!r.url || r.gitlab}
                 onChange={(e) => update(i, { path: e.target.value })}

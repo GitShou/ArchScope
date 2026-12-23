@@ -17,6 +17,12 @@ from . import git_source
 from .cloud import Options
 from .providers import available
 
+EXCLUDED = {".git", ".aws", ".codex", ".venv", "node_modules"}
+
+
+def excluded(path: Path) -> bool:
+    return any(part.lower() in EXCLUDED for part in path.parts)
+
 
 class Source(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -35,7 +41,7 @@ class Project(BaseModel):
 
 
 def choose_folder():
-    """Only a local OS dialog may grant access outside the startup directory."""
+    """Open the native folder picker on the local Windows desktop."""
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     script = """
 $ErrorActionPreference = 'Stop'
@@ -70,7 +76,6 @@ class Catalog:
     def __init__(self, db, base, env, *, allow_external=False) -> None:
         self.company = env == "company"
         self.external = allow_external
-        self.picked: set[str] = set()
         self.picker = Lock()
         self.db = db
         self.base = base.resolve(strict=True)
@@ -91,24 +96,16 @@ class Catalog:
             if not selected:
                 return {"path": ""}
             path = Path(selected).resolve(strict=True)
-            if (
-                not path.is_dir()
-                or path == path.parent
-                or any(
-                    part.lower() in {".git", ".aws", ".codex", ".venv", "node_modules"}
-                    for part in path.parts
-                )
-            ):
+            if not path.is_dir() or path == path.parent or excluded(path):
                 raise HTTPException(422, "リポジトリのフォルダーを選択してください")
             if path.is_relative_to(self.base):
                 return {"path": str(path.relative_to(self.base))}
             if not self.external:
                 raise HTTPException(422, "指定した作業フォルダー内から選択してください")
-            self.picked.add(str(path))
             return {"path": str(path)}
         except (OSError, subprocess.SubprocessError) as exc:
             raise HTTPException(
-                422, "フォルダー選択に失敗しました。相対パスを入力してください"
+                422, "フォルダー選択に失敗しました。パスを直接入力してください"
             ) from exc
         finally:
             self.picker.release()
@@ -127,24 +124,22 @@ class Catalog:
         for item in items:
             base = self.remote if item["url"] else self.base
             rel = Path(item["location"])
-            if self.external and item.get("selected") and not item["url"]:
-                if not rel.is_absolute() or rel.resolve(strict=True) != rel:
-                    raise ValueError
-                base = rel
-                rel = Path(".")
+            absolute = rel.is_absolute()
             if (
-                rel.anchor
+                (rel.anchor and not absolute)
+                or (absolute and (item["url"] or rel == rel.parent))
+                or str(rel).startswith("\\\\")
                 or ".." in rel.parts
-                or any(
-                    p.lower() in {".git", ".aws", ".codex", ".venv", "node_modules"}
-                    for p in rel.parts
-                )
+                or excluded(rel)
             ):
                 raise ValueError
             path = (base / rel).resolve(strict=True)
             if (
                 not path.is_dir()
-                or not path.is_relative_to(base)
+                or path == path.parent
+                or (absolute and path != rel)
+                or (not path.is_relative_to(base) and not (absolute and self.external))
+                or excluded(path)
                 or any(p.is_relative_to(path) or path.is_relative_to(p) for p in paths.values())
             ):
                 raise ValueError
@@ -190,15 +185,12 @@ class Catalog:
                 else:
                     if r.gitlab:
                         raise ValueError
-                    item["location"] = r.path
-                    if self.external and Path(r.path).is_absolute():
-                        if r.path not in self.picked and not any(
-                            i.get("selected") and i["location"] == r.path for i in old or []
-                        ):
-                            raise HTTPException(
-                                422, "絶対パスは「フォルダーを選択」で指定してください"
-                            )
-                        item["selected"] = True
+                    path = r.path
+                    if path.startswith('"') and path.endswith('"'):
+                        path = path[1:-1]
+                    if not path.strip():
+                        raise HTTPException(422, "ローカルフォルダーを指定してください")
+                    item.update(path=path, location=path)
                 items.append(item)
             self.resolve(items)
             with closing(sqlite3.connect(self.db)) as c, c:

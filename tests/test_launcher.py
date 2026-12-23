@@ -43,6 +43,31 @@ def test_launcher(tmp_path, monkeypatch):
         launch(tmp_path, monkeypatch, "--config", "missing.yaml")
 
 
+def test_absolute_paths(tmp_path, monkeypatch):
+    app = tmp_path / "app"
+    app.mkdir()
+    repo = tmp_path / "日本語 repo"
+    repo.mkdir()
+    (repo / "main.tf").write_text('resource "aws_instance" "web" {}')
+    client = launch(app, monkeypatch)
+    source = {"id": "repo", "path": f'"{repo}"'}
+    item = {"id": "test", "repositories": [source]}
+    api = "/api/projects"
+    assert client.post(api, json=item).is_success
+    saved = client.get(api).json()["projects"][0]["repositories"][0]
+    assert saved["path"] == str(repo)
+    for invalid in [repo.parent / "missing", repo / "main.tf", repo.anchor, '""', "../app"]:
+        source["path"] = str(invalid)
+        assert client.post(api, json=item).status_code == 422
+    restricted = launch(app, monkeypatch, "--workspace", str(app))
+    source["path"] = str(repo)
+    assert restricted.post(api, json=item).status_code == 422
+    source["path"] = str(app / "static")
+    assert restricted.post(api, json=item).is_success
+    item["repositories"].append({"id": "dup", "path": "static"})
+    assert restricted.post(api, json=item).status_code == 422
+
+
 def test_folder_scope(tmp_path, monkeypatch):
     root = tmp_path / "app"
     root.mkdir()
@@ -51,13 +76,12 @@ def test_folder_scope(tmp_path, monkeypatch):
     db = tmp_path / "catalog.sqlite"
     catalog = projects.Catalog(db, root, "company", allow_external=True)
     item = projects.Project(id="test", repositories=[projects.Source(id="main", path=str(outside))])
-    with pytest.raises(web.HTTPException):
-        catalog.save(item)
+    assert catalog.save(item)
     monkeypatch.setattr(projects, "choose_folder", lambda: "")
     assert catalog.pick() == {"path": ""}
     monkeypatch.setattr(projects, "choose_folder", lambda: str(outside))
     assert catalog.pick()["path"] == str(outside)
-    assert catalog.save(item)
+    assert not catalog.save(item)
     restored = projects.Catalog(db, root, "company", allow_external=True)
     assert restored.resolve(restored.rows()["test"]) == {"main": outside}
     assert not restored.save(item)
