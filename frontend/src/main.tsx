@@ -1,5 +1,13 @@
 import { shortLabel, project, type Level } from "./share";
+import {
+  downloadHtml,
+  localGraph,
+  sharedSnapshot,
+  type Snapshot,
+} from "./standalone";
+import { captureCamera } from "./ZoomCanvas";
 import { downloadFigure } from "./export";
+import { ZoomCanvas } from "./ZoomCanvas";
 import { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { arrange, groups, Frames, icon, color, type Layout } from "./layout";
@@ -251,7 +259,6 @@ function Diagram({
   const layout = position(base, lines, editor.pins);
   const [drag, dragging] = useState<{ id: string; x: number; y: number }>();
 
-  const [zoom, scale] = useState(1);
   const [failed, fail] = useState(false);
   const indices = new Map(Object.keys(graph.nodes).map((id, i) => [id, i]));
   const signature = JSON.stringify([
@@ -299,189 +306,167 @@ function Diagram({
     layout.h - 20,
   );
   return (
-    <div className="diagram">
-      <div className="canvas">
-        <svg
-          viewBox={`-20 -20 ${layout.w} ${layout.h}`}
-          style={{
-            width: 100 * zoom + "%",
-            height: 100 * zoom + "%",
-          }}
-        >
-          <defs>
-            <marker
-              id="arr"
-              markerWidth="7"
-              markerHeight="7"
-              refX="6"
-              refY="3"
-              orient="auto"
-            >
-              <path d="M0 0L6 3L0 6Z" fill="#66869b" />
-            </marker>
-          </defs>
-          <Frames frames={layout.frames} />
-          {layout.paths.map((path, i) => {
-            const line = lines[i];
-            if (!line) return null;
-            const { x, y } = place(path, line.label);
-            return (
-              <g key={i} data-edge={i}>
-                <polyline
-                  fill="none"
-                  strokeDasharray={
-                    line.conditional ? "2 4" : line.inferred ? "6 5" : undefined
-                  }
-                  stroke={color(line)}
-                  strokeWidth="2"
-                  points={path.map((p) => p.x + "," + p.y).join(" ")}
-                  markerEnd="url(#arr)"
-                />
-                <text
-                  x={x}
-                  y={y}
-                  stroke="white"
-                  strokeWidth="4"
-                  paintOrder="stroke"
-                  textAnchor="middle"
-                  fontSize="13"
-                  fill={color(line)}
-                >
-                  {line.label}
-                </text>
-              </g>
-            );
-          })}
-          {Object.entries(layout.pos).map(([id, p]) => {
-            const n = graph.nodes[id];
-            if (!n) return null;
-            const service = n.type.split("::")[1] || "AWS";
-            const changed = graph.comparison?.some(
-              (d) =>
-                d.node === id &&
-                (d.status === "changed" ||
-                  d.instances?.some((i) => i.status === "changed")),
-            );
-            const tone =
-              (
-                {
-                  Lambda: "#db7410",
-                  EC2: "#d97b16",
-                  S3: "#27876c",
-                  DynamoDB: "#3465cc",
-                } as Record<string, string>
-              )[service] || "#7661bb";
-            return (
-              <g
-                key={id}
-                opacity={n.state === "false" ? 0.48 : 1}
-                data-index={indices.get(id)}
-                role="button"
-                aria-label={n.annotation?.label || n.logical_id}
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") select(id);
-                }}
-                transform={`translate(${p.x} ${p.y})`}
-                onClick={() => select(id)}
-                onPointerDown={(e) => {
-                  if (n.type.startsWith("Summary::")) return;
-                  if (e.button !== 0) return;
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  dragging({ id, x: e.clientX, y: e.clientY });
-                }}
-                onPointerCancel={() => dragging(undefined)}
-                onPointerUp={(e) => {
-                  dragging(undefined);
-                  if (!drag || drag.id !== id) return;
-                  const m = e.currentTarget.ownerSVGElement?.getScreenCTM();
-                  if (
-                    m &&
-                    Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4
-                  )
-                    editor.pin(id, {
-                      x: p.x + (e.clientX - drag.x) / m.a,
-                      y: p.y + (e.clientY - drag.y) / m.d,
-                    });
-                }}
-                style={{
-                  cursor: drag?.id === id ? "grabbing" : "grab",
-                  touchAction: "none",
-                  userSelect: "none",
-                }}
+    <ZoomCanvas camera={initial?.camera}>
+      <svg viewBox={`-20 -20 ${layout.w} ${layout.h}`}>
+        <defs>
+          <marker
+            id="arr"
+            markerWidth="7"
+            markerHeight="7"
+            refX="6"
+            refY="3"
+            orient="auto"
+          >
+            <path d="M0 0L6 3L0 6Z" fill="#66869b" />
+          </marker>
+        </defs>
+        <Frames frames={layout.frames} />
+        {layout.paths.map((path, i) => {
+          const line = lines[i];
+          if (!line) return null;
+          const { x, y } = place(path, line.label);
+          return (
+            <g key={i} data-edge={i}>
+              <polyline
+                fill="none"
+                strokeDasharray={
+                  line.conditional ? "2 4" : line.inferred ? "6 5" : undefined
+                }
+                stroke={color(line)}
+                strokeWidth="2"
+                points={path.map((p) => p.x + "," + p.y).join(" ")}
+                markerEnd="url(#arr)"
+              />
+              <text
+                x={x}
+                y={y}
+                stroke="white"
+                strokeWidth="4"
+                paintOrder="stroke"
+                textAnchor="middle"
+                fontSize="13"
+                fill={color(line)}
               >
-                <title>{n.annotation?.label || n.logical_id}</title>
-                <rect
-                  width="200"
-                  height="86"
-                  rx="5"
-                  stroke={id === selected ? "#05897c" : "#c6d3df"}
-                  strokeWidth={id === selected ? 3 : 1}
-                  fill={changed ? "#fff0d4" : "white"}
+                {line.label}
+              </text>
+            </g>
+          );
+        })}
+        {Object.entries(layout.pos).map(([id, p]) => {
+          const n = graph.nodes[id];
+          if (!n) return null;
+          const service = n.type.split("::")[1] || "AWS";
+          const changed = graph.comparison?.some(
+            (d) =>
+              d.node === id &&
+              (d.status === "changed" ||
+                d.instances?.some((i) => i.status === "changed")),
+          );
+          const tone =
+            (
+              {
+                Lambda: "#db7410",
+                EC2: "#d97b16",
+                S3: "#27876c",
+                DynamoDB: "#3465cc",
+              } as Record<string, string>
+            )[service] || "#7661bb";
+          return (
+            <g
+              key={id}
+              opacity={n.state === "false" ? 0.48 : 1}
+              data-index={indices.get(id)}
+              role="button"
+              aria-label={n.annotation?.label || n.logical_id}
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") select(id);
+              }}
+              transform={`translate(${p.x} ${p.y})`}
+              onClick={() => select(id)}
+              onPointerDown={(e) => {
+                if (n.type.startsWith("Summary::")) return;
+                if (e.button !== 0) return;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                dragging({ id, x: e.clientX, y: e.clientY });
+              }}
+              onPointerCancel={() => dragging(undefined)}
+              onPointerUp={(e) => {
+                dragging(undefined);
+                if (!drag || drag.id !== id) return;
+                const m = e.currentTarget.ownerSVGElement?.getScreenCTM();
+                if (m && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4)
+                  editor.pin(id, {
+                    x: p.x + (e.clientX - drag.x) / m.a,
+                    y: p.y + (e.clientY - drag.y) / m.d,
+                  });
+              }}
+              style={{
+                cursor: drag?.id === id ? "grabbing" : "grab",
+                touchAction: "none",
+                userSelect: "none",
+              }}
+            >
+              <title>{n.annotation?.label || n.logical_id}</title>
+              <rect
+                width="200"
+                height="86"
+                rx="5"
+                stroke={id === selected ? "#05897c" : "#c6d3df"}
+                strokeWidth={id === selected ? 3 : 1}
+                fill={changed ? "#fff0d4" : "white"}
+              />
+              {icon(n.type) ? (
+                <image
+                  x="10"
+                  y="8"
+                  width="32"
+                  height="32"
+                  href={icon(n.type)}
                 />
-                {icon(n.type) ? (
-                  <image
-                    x="10"
-                    y="8"
-                    width="32"
-                    height="32"
-                    href={icon(n.type)}
-                  />
-                ) : (
-                  <rect
-                    x="15"
-                    y="16"
-                    width="11"
-                    height="11"
-                    rx="3"
-                    fill={tone}
-                  />
-                )}
-                <text x="49" y="28" fill={tone} fontSize="13">
-                  {n.type.split("::").pop()?.slice(0, 19)}
-                </text>
-                <text
-                  x="15"
-                  y="66"
-                  fill="#192c45"
-                  fontWeight="600"
-                  fontSize="15"
-                >
-                  {shortLabel(n.annotation?.label || n.logical_id)}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
-      </div>
-      <div className="zoom">
-        <button onClick={() => scale(Math.max(0.5, zoom / 1.3))}>−</button>
-        <button onClick={() => scale(1)}>全体表示</button>
-        <button onClick={() => scale(Math.min(16, zoom * 1.3))}>＋</button>
-      </div>
-    </div>
+              ) : (
+                <rect x="15" y="16" width="11" height="11" rx="3" fill={tone} />
+              )}
+              <text x="49" y="28" fill={tone} fontSize="13">
+                {n.type.split("::").pop()?.slice(0, 19)}
+              </text>
+              <text x="15" y="66" fill="#192c45" fontWeight="600" fontSize="15">
+                {shortLabel(n.annotation?.label || n.logical_id)}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    </ZoomCanvas>
   );
 }
 
+const embedded = document.getElementById("archscope-snapshot");
+const snapshot: Snapshot | undefined = embedded
+  ? JSON.parse(embedded.textContent!)
+  : undefined;
+const initial = snapshot?.view;
+const shared = !!snapshot?.sharedLinks;
 function App() {
   const [dark, toggle] = useState(
-    () => localStorage.getItem("archscope-theme") === "dark",
+    () => snapshot?.dark ?? localStorage.getItem("archscope-theme") === "dark",
   );
   useEffect(() => {
     document.body.classList.toggle("night", dark);
-    localStorage.setItem("archscope-theme", dark ? "dark" : "light");
+    if (!snapshot)
+      localStorage.setItem("archscope-theme", dark ? "dark" : "light");
   }, [dark]);
   const [h, setH] = useState<History>({ repo: "", runs: [], config: null });
-  const [id, setId] = useState(0),
+  const [id, setId] = useState(snapshot ? 1 : 0),
     [base, setBase] = useState(0);
-  const [raw, setG] = useState<Graph>(),
-    [sel, pick] = useState(""),
+  const [raw, setG] = useState<Graph | undefined>(snapshot?.graph),
+    [sel, pick] = useState(initial?.sel ?? ""),
     [query, search] = useState("");
   const [diff, changes] = useState<Change[]>([]),
     [error, alert] = useState(""),
     [busy, setBusy] = useState(false);
   const [tab, view] = useState(0),
-    [dep, show] = useState(false);
+    [dep, show] = useState(initial?.dep ?? false);
   async function refresh() {
     const next = await api<History>("runs");
     setH(next);
@@ -489,6 +474,7 @@ function App() {
     setBase(next.runs[1]?.id || 0);
   }
   useEffect(() => {
+    if (snapshot) return;
     refresh().catch((e) => alert(e.message));
     api<Job>("jobs")
       .then((j) => {
@@ -498,7 +484,7 @@ function App() {
       .catch(() => {});
   }, []);
   useEffect(() => {
-    if (!id) return;
+    if (!id || snapshot) return;
     let alive = true;
     setG(undefined);
     alert("");
@@ -550,9 +536,9 @@ function App() {
   const [job, setJob] = useState<Job>();
   const [cfn, editCfn] = useState<Inputs>({});
   const [dialog, setDialog] = useState(false);
-  const [inactive, showInactive] = useState(false);
-  const [stacks, groupStacks] = useState(true);
-  const [stack, pickStack] = useState("");
+  const [inactive, showInactive] = useState(initial?.inactive ?? false);
+  const [stacks, groupStacks] = useState(initial?.stacks ?? true);
+  const [stack, pickStack] = useState(initial?.stack ?? "");
   const [settings, configure] = useState(false);
   async function run(
     opts?: Options,
@@ -595,8 +581,8 @@ function App() {
       setBusy(false);
     }
   }
-  const [targetIndex, choose] = useState(0);
-  const [repository, filterRepo] = useState("");
+  const [targetIndex, choose] = useState(initial?.targetIndex ?? 0);
+  const [repository, filterRepo] = useState(initial?.repository ?? "");
   const current = raw?.targets?.[targetIndex];
   const g =
     current && raw
@@ -610,17 +596,17 @@ function App() {
     ),
   );
   const skippedCodex = g?.diagnostics.find((d) => d.code === "CODEX_SKIPPED");
-  const [mode, changeMode] = useState(0);
-  const [choice, setDepth] = useState<number>();
+  const [mode, changeMode] = useState(initial?.mode ?? 0);
+  const [choice, setDepth] = useState<number | undefined>(initial?.depth);
   const depth =
-    tab === 0 && mode <= 1
+    tab === 0 && !shared && mode <= 1
       ? (choice ??
         (Object.keys(g?.nodes || {}).length > 60 &&
         Object.keys(g?.nodes || {}).length <= 250
           ? 1
           : 4))
       : 4;
-  const [inferred, showInferred] = useState(true);
+  const [inferred, showInferred] = useState(initial?.inferred ?? true);
   const repoNodes = Object.values(g?.nodes || {}).filter(
     (n) =>
       (!repository || n.repository === repository) &&
@@ -640,17 +626,23 @@ function App() {
   const editor = useEdits(
     JSON.stringify(["archscope-layout-v1", h.view_key, mode, repository]),
     String(depth),
+    snapshot
+      ? initial && initial.mode === mode && initial.repository === repository
+        ? initial.edit
+        : null
+      : undefined,
   );
   const initialView =
     source &&
     visible(
       source,
-      links(source, dep).filter((x) => inferred || !x.inferred),
+      snapshot?.sharedLinks ??
+        links(source, dep).filter((x) => inferred || !x.inferred),
       tab === 0 ? mode : 0,
       sel,
     );
-  const [nearby, includeNearby] = useState(false);
-  const [narrow, narrowBy] = useState("");
+  const [nearby, includeNearby] = useState(initial?.nearby ?? false);
+  const [narrow, narrowBy] = useState(initial?.narrow ?? "");
   const edited =
     initialView && source && tab === 0
       ? editor.apply({ ...source, nodes: initialView.nodes }, initialView.lines)
@@ -717,6 +709,42 @@ function App() {
   }
   const [level, setLevel] = useState<Level>("local");
   const projection = project(nodes, lines, level);
+  const [exporting, exportBusy] = useState(false);
+  async function saveHtml() {
+    if (!raw || exporting) return;
+    exportBusy(true);
+    alert("");
+    try {
+      await downloadHtml(
+        level === "local"
+          ? {
+              dark,
+              graph: localGraph(raw),
+              view: {
+                mode,
+                depth: choice,
+                dep,
+                inactive,
+                stacks,
+                stack,
+                repository,
+                narrow,
+                nearby,
+                inferred,
+                targetIndex,
+                sel,
+                edit: editor.data,
+                camera: tab === 0 ? captureCamera() : undefined,
+              },
+            }
+          : sharedSnapshot(projection, dark),
+      );
+    } catch (e) {
+      alert(String(e));
+    } finally {
+      exportBusy(false);
+    }
+  }
   const options = h.runs.map((r) => (
     <option key={r.id} value={r.id}>
       #{r.id}　{stamp(r)} {r.partial ? "・部分" : ""}
@@ -745,35 +773,37 @@ function App() {
           close={() => configure(false)}
         />
       )}
-      <header>
-        <strong>◇ ArchScope</strong>
-        <button
-          aria-label="ダークモード"
-          aria-pressed={dark}
-          onClick={() => toggle(!dark)}
-        >
-          {dark ? "☀ ライト" : "☾ ダーク"}
-        </button>
-        <span>{h.repo}</span>
-        <small>
-          {h.environment === "personal" ? "個人環境" : "会社環境"}　 /　
-          {h.config || "自動探索"}
-        </small>
-        <button disabled={busy} onClick={() => manage(true)}>
-          プロジェクト
-        </button>
-        {g?.cfn && (
-          <button disabled={busy} onClick={() => setDialog(true)}>
-            CFn 解析条件
+      {!snapshot && (
+        <header>
+          <strong>◇ ArchScope</strong>
+          <button
+            aria-label="ダークモード"
+            aria-pressed={dark}
+            onClick={() => toggle(!dark)}
+          >
+            {dark ? "☀ ライト" : "☾ ダーク"}
           </button>
-        )}
-        <button disabled={busy} onClick={() => configure(true)}>
-          AWS・AI 設定
-        </button>
-        <button disabled={busy} onClick={() => run()}>
-          {busy ? "解析中…" : "▷　解析を実行"}
-        </button>
-      </header>
+          <span>{h.repo}</span>
+          <small>
+            {h.environment === "personal" ? "個人環境" : "会社環境"}　 /　
+            {h.config || "自動探索"}
+          </small>
+          <button disabled={busy} onClick={() => manage(true)}>
+            プロジェクト
+          </button>
+          {g?.cfn && (
+            <button disabled={busy} onClick={() => setDialog(true)}>
+              CFn 解析条件
+            </button>
+          )}
+          <button disabled={busy} onClick={() => configure(true)}>
+            AWS・AI 設定
+          </button>
+          <button disabled={busy} onClick={() => run()}>
+            {busy ? "解析中…" : "▷　解析を実行"}
+          </button>
+        </header>
+      )}
       {job && (
         <div className="usage" role="status">
           {job.status === "running"
@@ -813,19 +843,21 @@ function App() {
           "診断",
           "AWS 照合",
           "AI 推定",
-        ].map((t, i) => (
-          <button
-            key={t}
-            onClick={() => {
-              view(i);
-              alert("");
-            }}
-            className={i === tab ? "active" : ""}
-          >
-            {t}
-          </button>
-        ))}
-        {!!id && (
+        ].map((t, i) =>
+          snapshot && (i === 2 || (shared && i > 1)) ? null : (
+            <button
+              key={t}
+              onClick={() => {
+                view(i);
+                alert("");
+              }}
+              className={i === tab ? "active" : ""}
+            >
+              {t}
+            </button>
+          ),
+        )}
+        {!!id && !snapshot && (
           <select
             aria-label="解析履歴"
             value={id}
@@ -834,7 +866,17 @@ function App() {
             {options}
           </select>
         )}
-        {g && (
+        {snapshot && (
+          <button
+            className="offline-theme"
+            aria-label="ダークモード"
+            aria-pressed={dark}
+            onClick={() => toggle(!dark)}
+          >
+            {dark ? "☀ ライト" : "☾ ダーク"}
+          </button>
+        )}
+        {g && !shared && (
           <details className="download">
             <summary>↓ 出力</summary>
             <section>
@@ -853,7 +895,9 @@ function App() {
               </label>
               <p>
                 {level === "local"
-                  ? "JSON は全履歴中の選択回の全データ（注釈除外）。図は表示名を含みます。"
+                  ? snapshot
+                    ? "画面上の変更を別のHTMLファイルとして保存できます。"
+                    : "JSONは選択回の全データ（注釈除外）。図は表示名を含みます。"
                   : level === "team"
                     ? "論理名を含みます。12桁の番号は末尾4桁のみ表示。"
                     : "元の名前・定義元・注釈を除外します。"}
@@ -880,7 +924,19 @@ function App() {
                     {format.toUpperCase()}
                   </button>
                 ))}
-              <button onClick={download}>JSON</button>
+              {!snapshot && <button onClick={download}>JSON</button>}
+              <button
+                className="primary"
+                disabled={exporting}
+                onClick={saveHtml}
+              >
+                {exporting ? "作成中…" : "HTML"}
+              </button>
+              <p>
+                {level === "local"
+                  ? "HTMLは選択した解析回の全リソース（非表示を含む）・表示名・定義元・図の編集を含みます。オフラインで図の種類とLvを変更できます。"
+                  : "HTMLには上の共有プレビューの内容だけを収録します。"}
+              </p>
             </section>
           </details>
         )}
@@ -1042,7 +1098,7 @@ function App() {
                   ))}
                 </select>
               )}
-              {tab === 0 && (
+              {tab === 0 && !shared && (
                 <select
                   aria-label="構成図の種類"
                   value={mode}
@@ -1066,7 +1122,7 @@ function App() {
                   ))}
                 </select>
               )}
-              {tab === 0 && mode <= 1 && (
+              {tab === 0 && !shared && mode <= 1 && (
                 <>
                   <select
                     aria-label="構成図の詳細度"
@@ -1094,7 +1150,7 @@ function App() {
                   </small>
                 </>
               )}
-              {tab === 0 && (
+              {tab === 0 && !shared && (
                 <label>
                   <input
                     type="checkbox"
@@ -1335,7 +1391,7 @@ function App() {
                           {n.annotation.note}
                         </p>
                       )}
-                      {g.nodes[sel] && n.id === sel && (
+                      {!snapshot && g.nodes[sel] && n.id === sel && (
                         <details key={sel + id} className="editor">
                           <summary>表示名・コメントを編集</summary>
                           <form
@@ -1472,7 +1528,7 @@ function App() {
                               <select
                                 aria-label={"推定の判定 " + (index + 1)}
                                 value={op.decision || "pending"}
-                                disabled={saving}
+                                disabled={saving || !!snapshot}
                                 onChange={(e) => review(index, e.target.value)}
                               >
                                 <option value="pending">未確認</option>
@@ -1559,7 +1615,7 @@ function App() {
                       </button>
                     ))
                   ) : (
-                    "この解析履歴にAIの推定はありません。"
+                    "この解析結果にAIの推定はありません。"
                   )
                 ) : tab === 4 ? (
                   g.comparison ? (
@@ -1603,15 +1659,22 @@ function App() {
                               {i.id || "未確定"} ・ {status[i.status]}
                               {Object.entries(i.changes).map(([field, d]) => (
                                 <div key={field}>
-                                  {field}　{String(d.design)} →{" "}
-                                  {String(d.actual)}
+                                  {field}　
+                                  {snapshot
+                                    ? "変更あり"
+                                    : String(d.design) +
+                                      " → " +
+                                      String(d.actual)}
                                 </div>
                               ))}
                             </div>
                           ))}
                           {Object.entries(x.changes).map(([field, d]) => (
                             <div key={field}>
-                              {field}　{String(d.design)} → {String(d.actual)}
+                              {field}　
+                              {snapshot
+                                ? "変更あり"
+                                : String(d.design) + " → " + String(d.actual)}
                             </div>
                           ))}
                         </button>
@@ -1619,6 +1682,8 @@ function App() {
                     </>
                   ) : g.inventory ? null : current?.error ? (
                     "この対象の取得に失敗しました。認証先と診断欄を確認してください。"
+                  ) : snapshot ? (
+                    "このファイルにAWS照合結果はありません。"
                   ) : (
                     "AWS・AI 設定から取得・照合できます。"
                   )

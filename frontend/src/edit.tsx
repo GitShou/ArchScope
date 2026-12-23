@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import type { Layout } from "./layout";
 import type { Graph, Link } from "./main";
 type Pos = { x: number; y: number };
@@ -22,12 +22,18 @@ const clear: Edit = {
   groups: [],
 };
 const keyOf = (x: Link) => JSON.stringify([x.a, x.b, x.label]);
-export function useEdits(scope: string, depth = "4") {
-  const [steps, store] = useState<Edit[]>([clear]);
+export function useEdits(scope: string, depth = "4", embedded?: Edit | null) {
+  const memory = useRef(new Map<string, Edit>());
+  const [steps, store] = useState<Edit[]>([embedded || clear]);
   const [index, go] = useState(0);
   const [error, warn] = useState(false);
   const [fileError, report] = useState(false);
   useEffect(() => {
+    if (embedded !== undefined) {
+      store([memory.current.get(scope) || embedded || clear]);
+      go(0);
+      return;
+    }
     let next = clear;
     try {
       const data = localStorage.getItem(scope);
@@ -37,7 +43,7 @@ export function useEdits(scope: string, depth = "4") {
     }
     store([next]);
     go(0);
-  }, [scope]);
+  }, [scope, embedded]);
   const data = steps[index];
   const activePins = depth === "4" ? data.pins : data.levels?.[depth] || {};
   function savePins(pins: Record<string, Pos>) {
@@ -46,6 +52,10 @@ export function useEdits(scope: string, depth = "4") {
     );
   }
   function save(x: Edit) {
+    if (embedded !== undefined) {
+      memory.current.set(scope, x);
+      return;
+    }
     try {
       localStorage.setItem(scope, JSON.stringify(x));
       warn(false);
@@ -117,7 +127,9 @@ export function useEdits(scope: string, depth = "4") {
         <summary>図を編集</summary>
         <section>
           <p>
-            ドラッグで位置を固定します。変更はこのブラウザーの図に保存されます。
+            {embedded === undefined
+              ? "ドラッグで位置を固定します。変更はこのブラウザーの図に保存されます。"
+              : "変更は元のHTMLに保存されません。編集内容の移行から配置を保存できます。"}
           </p>
           {error && <p role="alert">ブラウザーに保存できません。</p>}
           <button disabled={!index} onClick={() => move(-1)}>
@@ -350,6 +362,7 @@ export function useEdits(scope: string, depth = "4") {
   }
   return {
     apply,
+    data,
     tools,
     pins: activePins,
     pin: (id: string, p: Pos) => savePins({ ...activePins, [id]: p }),

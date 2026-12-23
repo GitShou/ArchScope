@@ -139,6 +139,7 @@ code {
   border-radius: 8px;
 }
 .diagram {
+  container-type: size;
   position: relative;
   background: radial-gradient(#d4dee8 0.9px, transparent 1px) 0 0/18px 18px;
 }
@@ -146,11 +147,18 @@ code {
   position: absolute;
   inset: 0;
   overflow: auto;
-  display: flex;
+  overflow-anchor: none;
+  cursor: grab;
+  user-select: none;
+}
+.canvas[data-panning],
+.canvas[data-panning] * {
+  cursor: grabbing !important;
 }
 .canvas svg {
-  flex: none;
-  margin: auto;
+  display: block;
+  width: calc(100cqw * var(--zoom, 1));
+  height: calc(100cqh * var(--zoom, 1));
 }
 .zoom {
   position: absolute;
@@ -350,5 +358,27 @@ body.night {
   }
   .tools {
     padding-block: 6px;
+  }
+}
+
+nav .offline-theme {
+  margin-left: auto;
+}
+body:has(#archscope-snapshot) main {
+  height: calc(100vh - 158px);
+}
+body:has(#archscope-snapshot) .tools {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 60px;
+  gap: 8px;
+  padding-block: 8px;
+}
+body:has(#archscope-snapshot) .tools h2 {
+  margin: 0;
+}
+@media (max-width: 900px) {
+  body:has(#archscope-snapshot) main {
+    height: auto;
   }
 }

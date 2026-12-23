@@ -1,0 +1,74 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { panAxis, wheelFactor, zoomAxis } from "../src/zoom.ts";
+
+test("wheel direction, line and page units and small deltas", () => {
+  assert.equal(wheelFactor(-100, 0, 600), 1.3);
+  assert.equal(wheelFactor(1, 2, 600), 1 / 1.3);
+  assert.equal(wheelFactor(-3, 1, 600), wheelFactor(-48, 0, 600));
+  assert.ok(wheelFactor(-1, 0, 600) > 1 && wheelFactor(-1, 0, 600) < 1.3);
+});
+test("cursor anchor survives scrolling and shrinking below fit at edges", () => {
+  for (const [from, to, origin] of [
+    [1, 1.3, 0],
+    [3, 2, -1200],
+    [1, 0.5, 0],
+    [0.5, 1, 225],
+    [2, 1.5, -1000],
+  ]) {
+    for (const cursor of [0, 7, 300.5, 998, 1000]) {
+      const { before, after, scroll } = zoomAxis(
+        1000,
+        origin,
+        cursor,
+        to / from,
+        to,
+      );
+      assert.ok(before >= 0 && after >= 0 && scroll >= 0);
+      assert.ok(before + 1000 * to + after >= scroll + 1000 - 1e-6);
+      assert.ok(
+        Math.abs((cursor - origin) / from - (cursor - before + scroll) / to) <
+          1e-6,
+      );
+    }
+  }
+});
+
+test("buttons preserve the canvas midpoint across zoom and scroll", () => {
+  for (const [size, initial, from] of [
+    [1115, 0, 1],
+    [578.46875, -81, 1.69],
+    [1115, 170, 0.5],
+  ]) {
+    const center = size / 2;
+    const point = (center - initial) / from;
+    let origin = initial,
+      zoom = from;
+    for (const next of [2.197, 1.3, 1, 0.5, from]) {
+      const { before, scroll } = zoomAxis(
+        size,
+        origin,
+        undefined,
+        next / zoom,
+        next,
+      );
+      origin = before - scroll;
+      zoom = next;
+      assert.ok(Math.abs(origin + point * zoom - center) < 1e-6);
+    }
+  }
+});
+
+test("panning follows the mouse at every scale and keeps the diagram reachable", () => {
+  for (const zoom of [0.5, 1, 1.3, 16]) {
+    const size = 800;
+    const origin = (size - size * zoom) / 2;
+    for (const delta of [-132, 141, 0]) {
+      const { before, scroll, after } = panAxis(size, origin, delta, zoom);
+      assert.ok(Math.abs(before - scroll - origin - delta) < 1e-6);
+      assert.ok(before + size * zoom + after >= scroll + size - 1e-6);
+    }
+    assert.equal(panAxis(size, origin, 1e6, zoom).before, size - 48);
+    assert.equal(panAxis(size, origin, -1e6, zoom).scroll, size * zoom - 48);
+  }
+});

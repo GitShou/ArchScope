@@ -72,6 +72,8 @@ export async function request<T>(
   method = "GET",
   payload?: unknown,
 ): Promise<T> {
+  if (document.getElementById("archscope-snapshot"))
+    throw Error("オフライン表示です");
   const prefix =
     path === "projects"
       ? "/"

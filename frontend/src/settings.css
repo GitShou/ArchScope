@@ -243,3 +243,18 @@ header button:first-of-type {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.download section {
+  max-height: min(75vh, 630px);
+  overflow: auto;
+}
+.download pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.night .download p {
+  color: #b8cbdf;
+}
+.night .download > summary {
+  color: #69e0cf;
+}
