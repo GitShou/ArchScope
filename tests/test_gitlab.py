@@ -74,6 +74,26 @@ def client(base, mode):
     return c
 
 
+def test_legacy_project_form(tmp_path, monkeypatch):
+    monkeypatch.delenv("ARCHSCOPE_ENVIRONMENT", raising=False)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("no credential lookup or connection for an unselected provider")
+
+    monkeypatch.setattr(git_source, "sync", unexpected)
+    c = client(tmp_path, "company")
+    repo = {"id": "main", "url": URL, "branch": "main", "path": "", "commit": ""}
+    data = {"id": "sample", "repositories": [repo]}
+    response = c.post("/api/projects", json=data)
+    assert response.status_code == 422 and "Git の接続先" in response.json()["detail"]
+    data["id"] = "123"
+    response = c.post("/api/projects", json=data)
+    assert response.status_code == 422 and "プロジェクトID" in response.json()["detail"]
+    data["id"] = "valid"
+    repo["id"] = "123"
+    assert "リポジトリID" in c.post("/api/projects", json=data).json()["detail"]
+
+
 def test_company_import(tmp_path, monkeypatch):
     monkeypatch.delenv("ARCHSCOPE_ENVIRONMENT", raising=False)
     monkeypatch.setenv("ARCHSCOPE_GITLAB_URL", SERVER)

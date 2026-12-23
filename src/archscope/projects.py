@@ -163,6 +163,15 @@ class Catalog:
                     raise ValueError
                 item = r.model_dump()
                 if r.url:
+                    if (
+                        self.company
+                        and not r.gitlab
+                        and not r.url.startswith("https://github.com/")
+                    ):
+                        raise HTTPException(
+                            422,
+                            "公開GitHub用の指定です。社内GitLabの場合は「Git の接続先」で「社内 GitLab」を選択してください。選択欄がない場合はArchScopeを再起動し画面を再読み込みしてください",
+                        )
                     if r.gitlab and not self.company:
                         raise HTTPException(422, "社内GitLabは会社モードで利用できます")
                     try:

@@ -180,7 +180,6 @@ export function Projects({ close }: { close?: () => void }) {
                   onChange={(e) =>
                     update(i, {
                       gitlab: e.target.value === "gitlab",
-                      url: "",
                       revision: undefined,
                     })
                   }
@@ -205,6 +204,15 @@ export function Projects({ close }: { close?: () => void }) {
                 onChange={(e) => update(i, { url: e.target.value })}
               />
             </label>
+            {list?.gitlab &&
+              !r.gitlab &&
+              r.url &&
+              !r.url.trim().startsWith("https://github.com/") && (
+                <p>
+                  社内リポジトリの場合は「Git の接続先」を「社内
+                  GitLab」に変更してください。
+                </p>
+              )}
             {r.gitlab && (
               <p>
                 Git Credential Manager に登録済みの認証を使います。URL

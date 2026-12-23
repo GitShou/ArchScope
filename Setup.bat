@@ -13,7 +13,7 @@ uv sync --frozen --python 3.12 || goto failed
 echo [2/3] Installing Web dependencies...
 call npm.cmd --prefix frontend ci --no-audit --no-fund || goto failed
 echo [3/3] Building Web UI...
-call npm.cmd --prefix frontend run build || goto failed
+".venv\Scripts\python.exe" -m archscope.frontend || goto failed
 echo Setup complete. Run Start.bat.
 popd
 if /i not "%~1"=="--no-pause" pause

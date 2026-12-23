@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import sqlite3
+import subprocess
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +25,7 @@ from .aws import ERRORS, read_snapshot
 from .aws import compare as compare_inventory
 from .cli import analyze_project
 from .cloud import Options, execute, preview
+from .frontend import ensure_ui
 from .investigate import Progress
 from .limits import Ledger
 from .projects import Catalog, Project, preferences
@@ -254,6 +256,23 @@ def create_app(
     def styles():
         return FileResponse(dist / "app.css", media_type="text/css")
 
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request, exc):
+        if request.url.path == "/api/projects":
+            field = exc.errors()[0]["loc"]
+            if field[-1] == "id":
+                label = "リポジトリID" if "repositories" in field else "プロジェクトID"
+                detail = (
+                    label + "は英字で始まる半角英数字・ハイフン・下線の60文字以内で入力してください"
+                )
+            else:
+                detail = "プロジェクトの入力内容を確認してください。リポジトリは1〜30件です"
+            return JSONResponse({"detail": detail}, status_code=422)
+        return JSONResponse(
+            {"detail": "入力形式を確認してください。AWSの呼び出し上限は1〜1000です。"},
+            status_code=422,
+        )
+
     if launcher:
         return app
 
@@ -271,13 +290,6 @@ def create_app(
                 "config": config.name if config else None,
                 "runs": [dict(r) for r in rows],
             }
-
-    @app.exception_handler(RequestValidationError)
-    async def invalid(request, exc):
-        return JSONResponse(
-            {"detail": "入力形式を確認してください。AWSの呼び出し上限は1〜1000です。"},
-            status_code=422,
-        )
 
     @app.get("/api/defaults")
     def defaults():
@@ -491,6 +503,10 @@ def main():
     if bool(args.snapshot) != bool(args.mapping):
         parser.error("Use --snapshot and --mapping together")
     dist = Path(__file__).resolve().parent / "static"
+    try:
+        ensure_ui(dist)
+    except (OSError, subprocess.CalledProcessError):
+        parser.error("Web UI update failed. Run Setup.bat and check the npm build log.")
     if not all((dist / name).is_file() for name in ["app.js", "app.css"]):
         parser.error("Build frontend first")
     if not args.repo and (args.config or args.snapshot):
