@@ -6,7 +6,7 @@ Webの通常解析はAI無効。ヘッダーに起動環境を表示する。「
 
 |起動環境|既定のAI|他の選択肢|確認方法|
 |---|---|---|---|
-|company（省略時）|Amazon Bedrock|モック|指定リージョン・接続先に固定文でCountTokens|
+|company（省略時）|Amazon Bedrock|モック|署名なしのHTTPS疎通確認と、指定リージョン・接続先に固定文でCountTokensを送る接続テストを分離|
 |personal|Codex CLI|OpenAI API、モック|CLIはChatGPTログイン種別、APIは指定モデルの取得|
 |両環境のモック|推定なし、調査は停止|なし|AI通信なし。AWS取得の選択は独立|
 

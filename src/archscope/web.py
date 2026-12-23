@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from .adapters import ANALYSIS_ERRORS
 from .aws import ERRORS, read_snapshot
 from .aws import compare as compare_inventory
+from .bedrock_check import explain, https_check
 from .cli import analyze_project
 from .cloud import Options, execute, preview
 from .frontend import ensure_ui
@@ -308,6 +309,25 @@ def create_app(
             "snapshot": bool(snapshot),
         }
 
+    @app.post("/api/bedrock-https")
+    def bedrock_https(opts: Options):
+        if env != "company" or not opts.ai or opts.provider != "bedrock":
+            raise HTTPException(422, "会社モードでBedrockを選択してください")
+        try:
+            return {
+                "message": https_check(
+                    opts.bedrock_endpoint or os.getenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME"),
+                    opts.bedrock_region,
+                    opts.bedrock_profile,
+                )
+            }
+        except ValueError as exc:
+            raise HTTPException(
+                422, "RuntimeのHTTPSエンドポイントとリージョンを確認してください"
+            ) from exc
+        except (*ERRORS, OSError) as exc:
+            raise HTTPException(502, explain(exc, "HTTPS")) from exc
+
     @app.post("/api/provider-check")
     def probe(opts: Options):
         runtime = opts.check(env)
@@ -316,6 +336,8 @@ def create_app(
         try:
             return {"provider": runtime.provider, "message": runtime.probe()}
         except (*ERRORS, OSError, ValueError, TypeError, KeyError) as exc:
+            if runtime.provider == "bedrock":
+                raise HTTPException(502, explain(exc, "CountTokens")) from exc
             from .codex_cli import LoginRequired, MissingCLI
 
             codex_error = "Codex CLI を実行できません。実行権限を確認してください"
@@ -328,7 +350,6 @@ def create_app(
             detail = {
                 "codex": codex_error,
                 "openai": "OPENAI_API_KEY とモデル ID を確認してください",
-                "bedrock": "AWS 認証、接続先、CountTokens 対応を確認してください",
             }
             raise HTTPException(
                 502, detail.get(runtime.provider, "接続確認に失敗しました")

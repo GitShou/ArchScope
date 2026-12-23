@@ -38,6 +38,14 @@ uv run archscope generate --repo examples/orders --ai assist --bedrock-region ap
 
 --preview は外部通信なしで候補を表示します。Python・PHP・JavaScript・TypeScriptで対応するSDK操作と一意の環境参照を照合します。--review-relations で条件付きIaC参照と動的PHP接続の確認を追加できます。確定済みの例は候補0件になります。送信するのは固定指示、仮ID、操作名だけです。上限は実行ごとの入力トークン数と最大出力1024トークンに基づく推定額です。モデルがCountTokens非対応の場合も推論を行いません。推定結果はinferredに分離し、検証済み候補のキャッシュはローカルの %LOCALAPPDATA%/ArchScope/assist.sqlite に保存します。
 
+### Bedrockの接続テストが502になる場合
+
+「AWS・AI 設定」で会社のClient VPN、Bedrockリージョン、Runtimeの接続先、Bedrock用プロファイルを確認する。構成取得用のプロファイルとは独立しており、空欄ならSDKの既定認証を使う。
+
+1. 「HTTPS疎通確認」は指定先のルートへ署名なしのHEADを1回送る。モデルID・単価は不要。403・404でもHTTP応答はあるが、Bedrockへの到達や認証成功までは保証しない。DNS、TLS、Proxy、Timeoutの表示に従って経路を確認する。
+2. 「接続テスト」は設定したモデルに固定文でCountTokensを送る。502はArchScopeが上流の失敗をまとめて返す場合がある。画面の角括弧内の分類で判断する。Credentials・SSOなら認証を更新し、AccessDeniedExceptionならbedrock:CountTokensの許可とエンドポイントポリシーを確認する。ValidationExceptionならモデルID・リージョン・[Runtimeの対応モデル](https://docs.aws.amazon.com/bedrock/latest/userguide/count-tokens.html)を確認する。
+3. どちらの確認でも推論は実行しない。CountTokens非対応時は費用上限を検証できないため推論を停止する。別の接続先への自動切替も行わない。
+
 ## 検証
 
 uv run pytest、uv run mypy src、uv run ruff check . を使用。通常試験はモックと合成データのみ。月額予算と自律調査は未実装です。生成物はローカル確認用です。再配布条件は未確認です。

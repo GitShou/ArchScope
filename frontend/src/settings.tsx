@@ -90,7 +90,7 @@ export async function request<T>(
   if (!res.ok)
     throw Error(
       (await res.json().catch(() => null))?.detail ||
-        "接続を確認し、画面を再読み込みしてください",
+        `HTTP ${res.status}　ArchScopeの応答を取得できません。ローカルサーバーとプロキシを確認してください。`,
     );
   return res.json();
 }
@@ -222,25 +222,36 @@ export function Settings({
   }
   const live = o.mode === "inventory" || o.mode === "verify";
   const [check, checked] = useState("");
-  async function probe() {
+  const [checkError, setCheckError] = useState("");
+  async function probe(httpsOnly = false) {
     wait(true);
     alert("");
     checked("");
+    setCheckError("");
     try {
       const result = await request<{ message: string }>(
-        "provider-check",
+        httpsOnly ? "bedrock-https" : "provider-check",
         "POST",
-        { ...o, mode: "offline", additional: [] },
+        httpsOnly
+          ? {
+              ai: true,
+              provider: "bedrock",
+              bedrock_profile: o.bedrock_profile,
+              bedrock_endpoint: o.bedrock_endpoint,
+              bedrock_region: o.bedrock_region,
+            }
+          : { ...o, mode: "offline", additional: [] },
       );
       checked(result.message);
     } catch (e) {
-      alert(String(e));
+      setCheckError(e instanceof Error ? e.message : String(e));
     } finally {
       wait(false);
     }
   }
   function patch(p: Partial<Options>) {
     checked("");
+    setCheckError("");
     savedMessage("");
     set({ ...o, ...p });
     show(undefined);
@@ -477,7 +488,10 @@ export function Settings({
                   defaults?.endpoint || "https://vpce-…",
                 )}
                 <p>
-                  空欄時の接続先　{defaults?.endpoint || "リージョン標準"}
+                  接続先　
+                  {o.bedrock_endpoint.trim() ||
+                    defaults?.endpoint ||
+                    "リージョン標準"}
                   。指定先で失敗しても自動で切り替えません。
                 </p>
               </>
@@ -581,10 +595,26 @@ export function Settings({
                 {field("budget_usd", "今回の推論予算 USD", "", true)}
               </div>
             )}
-            <button type="button" onClick={probe}>
+            {o.provider === "bedrock" && (
+              <>
+                <p>
+                  Bedrock
+                  プロファイルが空欄の場合は既定の認証情報を使用します。AWS構成取得用の指定は引き継ぎません。
+                </p>
+                <p>
+                  HTTPS疎通確認は署名なしで応答を確認します。接続テストは固定文で
+                  CountTokens を呼びます。どちらも推論は行いません。
+                </p>
+                <button type="button" onClick={() => probe(true)}>
+                  HTTPS疎通確認
+                </button>{" "}
+              </>
+            )}
+            <button type="button" onClick={() => probe()}>
               {o.provider === "codex" ? "ログイン確認" : "接続テスト"}
             </button>
             {check && <p role="status">{check}</p>}
+            {checkError && <p role="alert">{checkError}</p>}
             <p>
               対象は Python・PHP・JS・TS の未確定な SDK
               操作です。候補がある場合に匿名IDと操作名を送ります。入力の全文は送信しません。

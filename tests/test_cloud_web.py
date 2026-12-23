@@ -165,3 +165,89 @@ def test_review(ui, tmp_path, monkeypatch):
     assert ui.put(path, json={"decision": "pending"}).status_code == 200
     assert ui.get("/api/runs/2").json()["inferred"][0]["decision"] == "pending"
     assert ui.put(path, json={"decision": "fake"}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "code,hint",
+    [
+        ("AccessDeniedException", "bedrock:CountTokens"),
+        ("ValidationException", "モデルID"),
+        ("ResourceNotFoundException", "リージョン"),
+        ("ExpiredTokenException", "認証期限"),
+        ("ThrottlingException", "再試行"),
+        ("SECRET", "HTTP 502"),
+    ],
+)
+def test_bedrock_check_error(ui, monkeypatch, code, hint):
+    from botocore.exceptions import ClientError
+
+    session = Mock()
+    monkeypatch.setattr("boto3.Session", session)
+    monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", vpce.replace("demo", "unused"))
+    api = session.return_value.client.return_value
+    api.count_tokens.side_effect = ClientError(
+        {"Error": {"Code": code, "Message": "SECRET"}, "ResponseMetadata": {"HTTPStatusCode": 502}},
+        "CountTokens",
+    )
+    result = ui.post("/api/provider-check", json={**ai, "bedrock_profile": "company"})
+    assert result.status_code == 502 and hint in result.json()["detail"]
+    assert "SECRET" not in result.text
+    session.assert_called_once_with(profile_name="company", region_name=region)
+    assert session.return_value.client.call_args.kwargs["endpoint_url"] == vpce
+    api.count_tokens.assert_called_once()
+    api.converse.assert_not_called()
+
+
+@pytest.mark.parametrize("route", ["standard", "environment", "explicit"])
+def test_bedrock_https(ui, monkeypatch, route):
+    from archscope import bedrock_check
+
+    transport = Mock()
+    monkeypatch.setattr(bedrock_check, "URLLib3Session", transport)
+    monkeypatch.setattr(bedrock_check, "get_environ_proxies", lambda url: {})
+    monkeypatch.setattr(bedrock_check, "Session", Mock())
+    send = transport.return_value.send
+    send.return_value.status_code = 403
+    body = {"ai": True, "provider": "bedrock", "bedrock_region": region}
+    target = f"https://bedrock-runtime.{region}.amazonaws.com"
+    if route != "standard":
+        target = vpce.replace("demo", "env")
+        monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", target)
+    if route == "explicit":
+        body["bedrock_endpoint"] = target = vpce
+    result = ui.post("/api/bedrock-https", json=body)
+    assert result.status_code == 200 and "HTTP 403" in result.json()["message"]
+    request = send.call_args.args[0]
+    assert request.method == "HEAD" and request.url == target + "/"
+    assert request.body is None and "Authorization" not in request.headers
+    transport.return_value.close.assert_called_once()
+    for opts in [{"provider": "mock"}, {"ai": False}, {"bedrock_endpoint": "https://other.test"}]:
+        assert ui.post("/api/bedrock-https", json={**body, **opts}).status_code == 422
+    send.assert_called_once()
+    send.return_value.status_code = 502
+    failed = ui.post("/api/bedrock-https", json=body)
+    assert failed.status_code == 502 and "HTTP 502" in failed.json()["detail"]
+    assert send.call_count == 2
+
+
+def test_bedrock_diagnostics():
+    import socket
+
+    import botocore.exceptions as aws
+
+    from archscope.bedrock_check import explain
+
+    for error, expected in [
+        (aws.ProfileNotFound(profile="SECRET"), "ProfileNotFound"),
+        (aws.NoCredentialsError(), "Credentials"),
+        (aws.SSOTokenLoadError(error_msg="SECRET"), "SSO"),
+        (aws.SSLError(endpoint_url="SECRET", error="SECRET"), "TLS"),
+        (aws.ProxyConnectionError(proxy_url="SECRET"), "Proxy"),
+        (aws.ReadTimeoutError(endpoint_url="SECRET"), "Timeout"),
+        (aws.EndpointConnectionError(endpoint_url="SECRET"), "EndpointConnection"),
+    ]:
+        msg = explain(error, "CountTokens")
+        assert expected in msg and "SECRET" not in msg
+    error = aws.EndpointConnectionError(endpoint_url="SECRET")
+    error.__cause__ = socket.gaierror("SECRET")
+    assert "[DNS]" in explain(error, "HTTPS")

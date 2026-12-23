@@ -11,6 +11,7 @@ from botocore.config import Config
 
 from .assist import assist
 from .aws import ERRORS
+from .bedrock_check import explain
 from .limits import metered
 
 
@@ -142,7 +143,9 @@ def enrich(result, runtime, intent=()):
             {
                 "severity": "warning",
                 "code": runtime.provider.upper() + "_SKIPPED",
-                "scope": type(error).__name__,
+                "scope": explain(error, "Converse" if runtime.calls >= 2 else "CountTokens")
+                if runtime.provider == "bedrock"
+                else type(error).__name__,
             }
         )
         result["ai_usage"] = {"api_attempts": runtime.calls}
