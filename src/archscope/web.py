@@ -1,0 +1,505 @@
+"""Loopback-only workspace for explicit local and cloud analysis. Browser requests cannot select filesystem paths."""
+
+import argparse
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from threading import Lock
+from typing import Literal
+
+import uvicorn
+import yaml
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from pydantic import BaseModel, Field
+
+from .adapters import ANALYSIS_ERRORS
+from .aws import ERRORS, read_snapshot
+from .aws import compare as compare_inventory
+from .cli import analyze_project
+from .cloud import Options, execute, preview
+from .investigate import Progress
+from .limits import Ledger
+from .projects import Catalog, Project, preferences
+from .providers import available, environment
+
+
+class Review(BaseModel):
+    decision: Literal["approved", "rejected", "pending"]
+
+
+def fingerprint(item):
+    evidence = {key: value for key, value in item.items() if key != "decision"}
+    return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+
+
+class Annotation(BaseModel):
+    node: str
+    label: str = Field(max_length=80)
+    note: str = Field(max_length=1000)
+
+
+def facts(graph):
+    nodes = graph["nodes"]
+    result = {
+        ("resource", key): json.dumps(
+            [node["type"], node.get("state"), node.get("expected", {})], sort_keys=True
+        )
+        for key, node in nodes.items()
+    }
+    for edge in graph["edges"]:
+        result[
+            (edge["kind"], edge["source_id"], edge["target_id"], edge.get("operation") or "")
+        ] = edge["status"]
+    for op in graph["code_operations"]:
+        result[("code", op["from"], op["to"], op["operation"])] = op["kind"]
+    return result
+
+
+def compare(before, after):
+    if any(g["metadata"].get("partial") for g in (before, after)):
+        raise HTTPException(409, "部分解析を含むため比較できません")
+    left, right = facts(before), facts(after)
+    return [
+        {
+            "key": k,
+            "status": "added" if k not in left else "removed" if k not in right else "changed",
+            "before": left.get(k),
+            "after": right.get(k),
+        }
+        for k in sorted(left.keys() | right.keys())
+        if left.get(k) != right.get(k)
+    ]
+
+
+def create_app(
+    repo: Path,
+    config: Path | None,
+    db: Path,
+    port: int,
+    dist: Path,
+    snapshot: Path | None = None,
+    mapping: Path | None = None,
+    deployment: str | None = None,
+    *,
+    workspace_root: Path | None = None,
+    project_id=None,
+    catalog=None,
+    parent_token=None,
+):
+    env = environment(deployment)
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+    host = f"127.0.0.1:{port}"
+    token = parent_token or secrets.token_hex(32)
+    lock = Lock()
+    progress = Progress()
+
+    @app.get("/api/progress")
+    def status():
+        return {
+            "active": lock.locked(),
+            "stage": progress.stage,
+            "round": progress.round,
+            "cancelled": progress.cancel.is_set(),
+        }
+
+    @app.post("/api/cancel")
+    def cancel():
+        if lock.locked():
+            progress.cancel.set()
+        return status()
+
+    scope = hashlib.sha256(
+        json.dumps([str(repo), str(config), str(snapshot), str(mapping)]).encode()
+    ).hexdigest()
+    if env == "personal":
+        scope = "personal:" + scope
+    if project_id:
+        scope = "registered:" + catalog.key + ":" + project_id
+    db.parent.mkdir(parents=True, exist_ok=True)
+    saved = preferences(app, db, scope, env)
+    ledger = Ledger(db, scope)
+    inventory_cache: dict = {}
+    if not project_id:
+        catalog = Catalog(db, workspace_root or repo, env)
+
+        def mount(key):
+            child = create_app(
+                repo,
+                None,
+                db,
+                port,
+                dist,
+                deployment=env,
+                project_id=key,
+                catalog=catalog,
+                parent_token=token,
+            )
+            app.mount("/p/" + key, child)
+
+        for key in catalog.rows():
+            mount(key)
+
+        @app.get("/api/projects")
+        def projects():
+            return {
+                "workspace": catalog.base.name,
+                "projects": [
+                    {
+                        "id": k,
+                        "repositories": [
+                            {p: v for p, v in item.items() if p != "location"} for item in items
+                        ],
+                    }
+                    for k, items in catalog.rows().items()
+                ],
+            }
+
+        @app.post("/api/projects")
+        def save_project(project: Project):
+            if catalog.save(project):
+                mount(project.id)
+            return {"id": project.id}
+
+    def analyze_inputs(opts):
+        data = static_inputs(opts)
+        if opts.ai and opts.review_relations:
+            from .assist import with_review
+
+            return with_review(
+                data, catalog.resolve(catalog.rows()[project_id]) if project_id else repo
+            )
+        return data
+
+    def static_inputs(opts):
+        cfn = {key: item.model_dump(exclude_unset=True) for key, item in opts.cfn_inputs.items()}
+        if not project_id:
+            return analyze_project(
+                repo, config, preview=opts.ai, **({"cfn_inputs": cfn} if cfn else {})
+            )
+        from .cli import analyze_single
+        from .workspace import workspace
+
+        items = catalog.rows()[project_id]
+        paths = catalog.resolve(items)
+        settings = {
+            "cfn_inputs": cfn,
+            "project": project_id,
+            "repositories": [{"id": k, "path": k} for k in paths],
+        }
+        graph = workspace(repo, settings, analyze_single, opts.ai, registered=paths)
+        graph["metadata"]["revisions"] = {
+            i["id"]: i["revision"] for i in items if i.get("revision")
+        }
+        return graph
+
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,scope TEXT,stamp TEXT,count INTEGER,partial INTEGER,data TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS annotations(scope TEXT,node TEXT,kind TEXT,label TEXT,note TEXT,PRIMARY KEY(scope,node,kind))"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS reviews(scope TEXT,digest TEXT,decision TEXT,PRIMARY KEY(scope,digest))"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS runs_scope ON runs(scope,id)")
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        if (
+            request.headers.get("host") != host
+            or request.headers.get("origin", f"http://{host}") != f"http://{host}"
+        ):
+            return Response(status_code=403)
+        if "/api/" in request.url.path and request.headers.get("x-archscope") != token:
+            return Response(status_code=403)
+        res = await call_next(request)
+        res.headers["Cache-Control"] = "no-store"
+        res.headers["Content-Security-Policy"] = (
+            "default-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'"
+        )
+        return res
+
+    @app.get("/")
+    def home():
+        return HTMLResponse(f"""<!doctype html><html lang="ja"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="session" content="{token}"><title>ArchScope</title><link href="/app.css" rel="stylesheet">
+<div id="root"></div><script src="/app.js"></script></html>""")
+
+    @app.get("/favicon.ico")
+    def favicon():
+        return Response(status_code=204)
+
+    @app.get("/app.js")
+    def script():
+        return FileResponse(dist / "app.js", media_type="application/javascript")
+
+    @app.get("/app.css")
+    def styles():
+        return FileResponse(dist / "app.css", media_type="text/css")
+
+    @app.get("/api/runs")
+    def runs():
+        with closing(sqlite3.connect(db)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT id,stamp,count,partial FROM runs WHERE scope=? ORDER BY id DESC", (scope,)
+            )
+            return {
+                "view_key": hashlib.sha256(scope.encode()).hexdigest(),
+                "repo": project_id or repo.name,
+                "environment": env,
+                "config": config.name if config else None,
+                "runs": [dict(r) for r in rows],
+            }
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request, exc):
+        return JSONResponse(
+            {"detail": "入力形式を確認してください。AWSの呼び出し上限は1〜1000です。"},
+            status_code=422,
+        )
+
+    @app.get("/api/defaults")
+    def defaults():
+        return {
+            "environment": env,
+            "providers": available(env),
+            "saved": saved(),
+            "month_total": ledger.update(0)[1],
+            "endpoint": (os.getenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME") or "")
+            if env == "company"
+            else "",
+            "region": os.getenv("AWS_REGION")
+            or os.getenv("AWS_DEFAULT_REGION")
+            or "ap-northeast-1",
+            "model": (os.getenv("BEDROCK_MODEL_ID") or "") if env == "company" else "",
+            "snapshot": bool(snapshot),
+        }
+
+    @app.post("/api/provider-check")
+    def probe(opts: Options):
+        runtime = opts.check(env)
+        if not runtime:
+            raise HTTPException(422, "AIを有効にしてください")
+        try:
+            return {"provider": runtime.provider, "message": runtime.probe()}
+        except (*ERRORS, OSError, ValueError, TypeError, KeyError) as exc:
+            from .codex_cli import LoginRequired, MissingCLI
+
+            codex_error = "Codex CLI を実行できません。実行権限を確認してください"
+            if isinstance(exc, (MissingCLI, FileNotFoundError)):
+                codex_error = "Codex CLI が見つかりません。Codex デスクトップ版または CLI をインストールし、ArchScope を再起動してください"
+            elif isinstance(exc, LoginRequired):
+                codex_error = "Codex CLI で ChatGPT ログインを確認できません。ChatGPT アカウントでログインしてください"
+            elif isinstance(exc, TimeoutError):
+                codex_error = "Codex CLI のログイン確認がタイムアウトしました"
+            detail = {
+                "codex": codex_error,
+                "openai": "OPENAI_API_KEY とモデル ID を確認してください",
+                "bedrock": "AWS 認証、接続先、CountTokens 対応を確認してください",
+            }
+            raise HTTPException(
+                502, detail.get(runtime.provider, "接続確認に失敗しました")
+            ) from exc
+
+    @app.post("/api/preview")
+    def inspect_inputs(opts: Options):
+        runtime = opts.check(env)
+        try:
+            data = analyze_inputs(opts)
+        except (ValueError, OSError, RecursionError, yaml.YAMLError, *ANALYSIS_ERRORS) as exc:
+            raise HTTPException(422, "解析対象のファイルを確認してください") from exc
+        return preview(data, opts, runtime)
+
+    def start(opts):
+        nonlocal progress
+        runtime = opts.check(env)
+        if runtime and runtime.metered:
+            from decimal import Decimal
+
+            limits = [Decimal(v) for v in (opts.monthly_usd, saved().get("monthly_usd")) if v]
+            runtime.monthly = (ledger, min(limits, default=None))
+        if not lock.acquire(blocking=False):
+            raise HTTPException(409, "解析中です")
+        progress = Progress()
+        progress.stage = "静的解析"
+        progress.inventory = inventory_cache
+
+        if runtime:
+            runtime.check_cancel = progress.check
+
+        def work():
+            try:
+                data = analyze_inputs(opts)
+                progress.check()
+                source_base = catalog.resolve(catalog.rows()[project_id]) if project_id else repo
+                execute(data, opts, runtime, source_base, progress)
+                if not data.get("investigation"):
+                    progress.check()
+                if snapshot and mapping and opts.mode == "local":
+                    snap = read_snapshot(snapshot)
+                    ids = json.loads(mapping.read_text(encoding="utf-8-sig"))
+                    if not isinstance(ids, dict) or not all(
+                        isinstance(v, str) and v for v in ids.values()
+                    ):
+                        raise ValueError("mapping")
+                    data["comparison"] = compare_inventory(data["nodes"], snap, ids)
+                    for kind, state in snap["coverage"].items():
+                        if state != "complete":
+                            data["diagnostics"].append(
+                                {"severity": "warning", "code": "INCOMPLETE", "scope": kind}
+                            )
+            except InterruptedError:
+                raise
+            except (
+                TypeError,
+                ValueError,
+                OSError,
+                RecursionError,
+                yaml.YAMLError,
+                *ANALYSIS_ERRORS,
+            ) as exc:
+                raise HTTPException(422, "設定と解析対象のファイルを確認してください") from exc
+            progress.stage = "履歴保存"
+            with closing(sqlite3.connect(db)) as conn, conn:
+                cur = conn.execute(
+                    "INSERT INTO runs(scope,stamp,count,partial,data) VALUES (?,?,?,?,?)",
+                    (
+                        scope,
+                        datetime.now(UTC).isoformat(),
+                        len(data["nodes"]),
+                        bool(data["metadata"].get("partial")),
+                        json.dumps(data),
+                    ),
+                )
+                return {"id": cur.lastrowid}
+
+        return work, progress, lock.release
+
+    from .jobs import register
+
+    register(app, start, status)
+
+    @app.post("/api/runs")
+    def run(options: Options | None = None):
+        work, _, release = start(options or Options())
+        try:
+            return work()
+        except InterruptedError as exc:
+            raise HTTPException(409, "中断しました") from exc
+        finally:
+            release()
+
+    @app.get("/api/runs/{run_id}")
+    def read(run_id: int):
+        with closing(sqlite3.connect(db)) as conn:
+            row = conn.execute(
+                "SELECT data FROM runs WHERE scope=? AND id=?", (scope, run_id)
+            ).fetchone()
+        if not row:
+            raise HTTPException(404, "指定された履歴がありません")
+        graph = json.loads(row[0])
+        with closing(sqlite3.connect(db)) as conn:
+            for node, kind, label, note in conn.execute(
+                "SELECT node,kind,label,note FROM annotations WHERE scope=?", (scope,)
+            ):
+                resource = graph["nodes"].get(node)
+                if resource and resource["type"] == kind:
+                    resource["annotation"] = {"label": label, "note": note}
+            for item in graph.get("inferred", []):
+                prior = conn.execute(
+                    "SELECT decision FROM reviews WHERE scope=? AND digest=?",
+                    (scope, fingerprint(item)),
+                ).fetchone()
+                item["decision"] = prior[0] if prior else "pending"
+        return graph
+
+    @app.put("/api/runs/{run_id}/review/{index}")
+    def review(run_id: int, index: int, body: Review):
+        items = read(run_id).get("inferred", [])
+        if not 0 <= index < len(items):
+            raise HTTPException(404, "推定結果が見つかりません")
+        digest = fingerprint(items[index])
+        with closing(sqlite3.connect(db)) as conn, conn:
+            if body.decision == "pending":
+                conn.execute("DELETE FROM reviews WHERE scope=? AND digest=?", (scope, digest))
+            else:
+                conn.execute(
+                    "INSERT OR REPLACE INTO reviews VALUES (?,?,?)", (scope, digest, body.decision)
+                )
+        return body
+
+    @app.put("/api/runs/{run_id}/annotation")
+    def annotate(run_id: int, edit: Annotation):
+        node = read(run_id)["nodes"].get(edit.node)
+        if not node:
+            raise HTTPException(404, "対象が見つかりません")
+        label, note = edit.label.strip(), edit.note.strip()
+        with closing(sqlite3.connect(db)) as conn, conn:
+            params = (scope, edit.node, node["type"])
+            if label or note:
+                conn.execute(
+                    "INSERT OR REPLACE INTO annotations VALUES (?,?,?,?,?)", (*params, label, note)
+                )
+            else:
+                conn.execute("DELETE FROM annotations WHERE scope=? AND node=? AND kind=?", params)
+        return {"label": label, "note": note}
+
+    @app.get("/api/diff/{old}/{new}")
+    def diff(old: int, new: int):
+        return compare(read(old), read(new))
+
+    return app
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--workspace", type=Path)
+    parser.add_argument("--repo", type=Path, required=True)
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--environment", choices=["company", "personal"])
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument(
+        "--db",
+        type=Path,
+        default=Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ArchScope/history.sqlite",
+    )
+    parser.add_argument("--snapshot", type=Path)
+    parser.add_argument("--mapping", type=Path)
+    args = parser.parse_args()
+    if bool(args.snapshot) != bool(args.mapping):
+        parser.error("Use --snapshot and --mapping together")
+    dist = Path(__file__).resolve().parent / "static"
+    if not all((dist / name).is_file() for name in ["app.js", "app.css"]):
+        parser.error("Build frontend first")
+    if not args.repo.is_dir() or not 1024 <= args.port <= 65535:
+        parser.error("Invalid repository or port")
+    try:
+        environment(args.environment)
+    except ValueError:
+        parser.error("ARCHSCOPE_ENVIRONMENT conflicts with --environment")
+    app = create_app(
+        args.repo.resolve(),
+        args.config.resolve() if args.config else None,
+        args.db,
+        args.port,
+        dist,
+        args.snapshot.resolve() if args.snapshot else None,
+        args.mapping.resolve() if args.mapping else None,
+        args.environment,
+        workspace_root=args.workspace,
+    )
+    uvicorn.run(app, host="127.0.0.1", port=args.port, proxy_headers=False)
+
+
+if __name__ == "__main__":
+    main()

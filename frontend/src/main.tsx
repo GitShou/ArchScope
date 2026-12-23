@@ -1,0 +1,1707 @@
+import { shortLabel, project, type Level } from "./share";
+import { downloadFigure } from "./export";
+import { useState, useEffect } from "react";
+import { createRoot } from "react-dom/client";
+import { arrange, groups, Frames, icon, color, type Layout } from "./layout";
+import "./style.css";
+import { Settings, request as api, type Options } from "./settings";
+import "./settings.css";
+import { visible, names, overview } from "./views";
+import { position, useEdits } from "./edit";
+import { Parameters, type Inputs, type Schema } from "./cloudformation";
+import { Projects } from "./projects";
+type Job = {
+  job: string;
+  status: string;
+  stage?: string;
+  message?: string;
+  file_hits?: number;
+  analysed: number;
+  reused: number;
+  resumable: boolean;
+};
+
+type Run = { id: number; stamp: string; count: number; partial: number };
+type History = {
+  view_key?: string;
+  environment?: string;
+  repo: string;
+  config: string | null;
+  runs: Run[];
+};
+type Annotation = { label: string; note: string };
+type NodeData = {
+  instance_count?: number;
+  stack_id?: string;
+  bootstrap?: { operations: string[]; line?: number };
+  manualGroup?: string;
+  repository?: string;
+  annotation?: Annotation;
+  id: string;
+  logical_id: string;
+  type: string;
+  source: { template: string; line?: number };
+  state?: string;
+  expected?: Record<string, string>;
+};
+export type Link = {
+  a: string;
+  b: string;
+  label: string;
+  evidence?: string;
+  conditional?: boolean;
+  inferred?: boolean;
+  src?: string;
+};
+export type Graph = {
+  cfn?: Schema;
+  nested_templates?: Record<string, string>;
+  stackGroups?: boolean;
+  references?: Record<
+    string,
+    {
+      source?: { template: string; line?: number };
+      source_entity: string;
+      path: string;
+      status: string;
+      resolved_target_ids: string[];
+    }
+  >;
+  targets?: {
+    account: string;
+    region: string;
+    inventory?: Graph["inventory"];
+    comparison?: Graph["comparison"];
+    error?: string;
+  }[];
+  inventory?: {
+    account: string;
+    region: string;
+    cached?: boolean;
+    calls: number;
+    unmanaged_candidates?: { type: string; id: string }[];
+    items: { id: string; type: string; properties: Record<string, unknown> }[];
+  };
+  investigation?: {
+    reason: string;
+    intent: string[];
+    history: {
+      round: number;
+      node: string;
+      action: string;
+      result: Record<string, unknown>;
+    }[];
+  };
+  operation_summary?: Record<string, number>;
+  ai_usage?: {
+    provider?: string;
+    model?: string;
+    api_attempts: number;
+    cache_hit?: boolean;
+    estimated_usd?: string;
+    input_tokens?: number;
+    output_tokens?: number;
+    mode: string;
+  };
+  inferred?: {
+    review_edge?: string;
+    decision?: "approved" | "rejected" | "pending";
+    from: string;
+    to: string;
+    operation: string;
+    file: string;
+    line: number;
+  }[];
+  comparison?: {
+    via?: string;
+    candidates?: string[];
+    instances?: {
+      id?: string;
+      status: string;
+      changes: Record<string, { design: string; actual: string }>;
+    }[];
+    id?: string;
+    node: string;
+    status: string;
+    changes: Record<string, { design: string; actual: string }>;
+  }[];
+  nodes: Record<string, NodeData>;
+  edges: {
+    operation?: string;
+    rule_id?: string;
+    reference?: string;
+    source_id: string;
+    target_id: string;
+    kind: string;
+    status: string;
+  }[];
+  code_operations: {
+    from: string;
+    to: string;
+    operation: string;
+    source: { file: string; operation_line: number };
+  }[];
+  diagnostics: { code: string; scope?: string }[];
+};
+type Change = {
+  key: string[];
+  status: string;
+  before: string | null;
+  after: string | null;
+};
+const short = (s: string) => s.split("#").pop()!;
+const stamp = (r: Run) => new Date(r.stamp).toLocaleString("ja-JP");
+function transport(g: Graph, e: Graph["edges"][number]) {
+  if (e.kind !== "TRAFFIC") return "";
+  for (const id of [e.target_id, e.source_id]) {
+    const p = g.nodes[id]?.expected;
+    if (
+      p?.Protocol &&
+      /^(HTTPS?|TCP|UDP|TLS|TCP_UDP|GENEVE)$/i.test(p.Protocol)
+    )
+      return p.Protocol + (p.Port ? " / " + p.Port : "");
+  }
+  return "";
+}
+import { combine, positioner } from "./relations";
+function links(g: Graph, dep: boolean): Link[] {
+  return [
+    ...combine(
+      g.edges
+        .filter(
+          (e) =>
+            e.status !== "inactive" &&
+            (dep ||
+              (e.kind !== "DEPENDENCY" &&
+                !(
+                  e.kind === "CONTAINS" &&
+                  g.nodes[e.source_id]?.type === "AWS::EC2::VPC"
+                ))),
+        )
+        .map((e) => ({
+          evidence:
+            e.reference && g.references?.[e.reference]?.source
+              ? g.references[e.reference].source?.template +
+                ":" +
+                (g.references[e.reference].source?.line || "?")
+              : undefined,
+          a: e.source_id,
+          b: e.target_id,
+          label:
+            (e.status === "conditional" ? "条件付き " : "") +
+            (transport(g, e) ||
+              (
+                {
+                  CONTAINS: "包含",
+                  ASSOCIATION: "関連",
+                  DEPENDENCY: "依存",
+                  BOOTSTRAP: "起動時 " + (e.operation || ""),
+                  CONFIG_REFERENCE: "設定参照 " + (e.operation || ""),
+                  SERVICE_DNS: "サービスDNS",
+                  SELECTOR: "ラベル一致",
+                  DECLARES: "コマンド定義",
+                  NEEDS: "先行ジョブ",
+                  ROLE: "ロール",
+                  CHART: "チャート依存",
+                } as Record<string, string>
+              )[e.kind] ||
+              e.kind),
+          conditional: e.status === "conditional",
+        })),
+      !!g.cfn,
+    ),
+    ...(g.inferred || [])
+      .filter((o) => o.decision !== "rejected" && !o.review_edge)
+      .map((o) => ({
+        a: o.from,
+        b: o.to,
+        label: o.operation + " ?",
+        src:
+          (o.decision === "approved" ? "承認済みの推定 " : "推定 ") +
+          o.file +
+          ":" +
+          o.line,
+        inferred: true,
+      })),
+    ...g.code_operations.map((o) => ({
+      a: o.from,
+      b: o.to,
+      label: o.operation,
+      src: o.source.file + ":" + o.source.operation_line,
+    })),
+  ].filter((e) => g.nodes[e.a] && g.nodes[e.b]);
+}
+import { applicationGrid, detail, levels, layered, tiers } from "./levels";
+function Diagram({
+  depth,
+  graph,
+  select,
+  selected,
+  editor,
+  lines,
+}: {
+  graph: Graph;
+  depth: number;
+  select: (v: string) => void;
+  selected: string;
+  editor: ReturnType<typeof useEdits>;
+  lines: Link[];
+}) {
+  const [base, set] = useState<Layout>();
+  const layout = position(base, lines, editor.pins);
+  const [drag, dragging] = useState<{ id: string; x: number; y: number }>();
+
+  const [zoom, scale] = useState(1);
+  const [failed, fail] = useState(false);
+  const indices = new Map(Object.keys(graph.nodes).map((id, i) => [id, i]));
+  const signature = JSON.stringify([
+    groups(graph),
+    lines,
+    depth <= 2 ? tiers(graph.nodes) : null,
+    Object.fromEntries(
+      Object.values(graph.nodes).map((n) => [
+        n.id,
+        n.manualGroup ? "" : n.type,
+      ]),
+    ),
+  ]);
+  useEffect(() => {
+    let alive = true;
+    set(undefined);
+    fail(false);
+    const [ids, connections, columns, types] = JSON.parse(signature);
+    Promise.resolve(
+      applicationGrid(types, connections) ||
+        (columns && layered(columns, connections)) ||
+        arrange(ids, connections),
+    )
+      .then((g) => {
+        if (alive) set(g);
+      })
+      .catch(() => {
+        if (alive) fail(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [signature]);
+  if (!layout)
+    return (
+      <p>
+        {failed
+          ? "配置できません。リソース一覧を確認してください。"
+          : "配置を計算中…"}
+      </p>
+    );
+  const place = positioner(
+    Object.values(layout.pos),
+    layout.w - 20,
+    layout.h - 20,
+  );
+  return (
+    <div className="diagram">
+      <div className="canvas">
+        <svg
+          viewBox={`-20 -20 ${layout.w} ${layout.h}`}
+          style={{
+            width: 100 * zoom + "%",
+            height: 100 * zoom + "%",
+          }}
+        >
+          <defs>
+            <marker
+              id="arr"
+              markerWidth="7"
+              markerHeight="7"
+              refX="6"
+              refY="3"
+              orient="auto"
+            >
+              <path d="M0 0L6 3L0 6Z" fill="#66869b" />
+            </marker>
+          </defs>
+          <Frames frames={layout.frames} />
+          {layout.paths.map((path, i) => {
+            const line = lines[i];
+            if (!line) return null;
+            const { x, y } = place(path, line.label);
+            return (
+              <g key={i} data-edge={i}>
+                <polyline
+                  fill="none"
+                  strokeDasharray={
+                    line.conditional ? "2 4" : line.inferred ? "6 5" : undefined
+                  }
+                  stroke={color(line)}
+                  strokeWidth="2"
+                  points={path.map((p) => p.x + "," + p.y).join(" ")}
+                  markerEnd="url(#arr)"
+                />
+                <text
+                  x={x}
+                  y={y}
+                  stroke="white"
+                  strokeWidth="4"
+                  paintOrder="stroke"
+                  textAnchor="middle"
+                  fontSize="13"
+                  fill={color(line)}
+                >
+                  {line.label}
+                </text>
+              </g>
+            );
+          })}
+          {Object.entries(layout.pos).map(([id, p]) => {
+            const n = graph.nodes[id];
+            if (!n) return null;
+            const service = n.type.split("::")[1] || "AWS";
+            const changed = graph.comparison?.some(
+              (d) =>
+                d.node === id &&
+                (d.status === "changed" ||
+                  d.instances?.some((i) => i.status === "changed")),
+            );
+            const tone =
+              (
+                {
+                  Lambda: "#db7410",
+                  EC2: "#d97b16",
+                  S3: "#27876c",
+                  DynamoDB: "#3465cc",
+                } as Record<string, string>
+              )[service] || "#7661bb";
+            return (
+              <g
+                key={id}
+                opacity={n.state === "false" ? 0.48 : 1}
+                data-index={indices.get(id)}
+                role="button"
+                aria-label={n.annotation?.label || n.logical_id}
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") select(id);
+                }}
+                transform={`translate(${p.x} ${p.y})`}
+                onClick={() => select(id)}
+                onPointerDown={(e) => {
+                  if (n.type.startsWith("Summary::")) return;
+                  if (e.button !== 0) return;
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  dragging({ id, x: e.clientX, y: e.clientY });
+                }}
+                onPointerCancel={() => dragging(undefined)}
+                onPointerUp={(e) => {
+                  dragging(undefined);
+                  if (!drag || drag.id !== id) return;
+                  const m = e.currentTarget.ownerSVGElement?.getScreenCTM();
+                  if (
+                    m &&
+                    Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4
+                  )
+                    editor.pin(id, {
+                      x: p.x + (e.clientX - drag.x) / m.a,
+                      y: p.y + (e.clientY - drag.y) / m.d,
+                    });
+                }}
+                style={{
+                  cursor: drag?.id === id ? "grabbing" : "grab",
+                  touchAction: "none",
+                  userSelect: "none",
+                }}
+              >
+                <title>{n.annotation?.label || n.logical_id}</title>
+                <rect
+                  width="200"
+                  height="86"
+                  rx="5"
+                  stroke={id === selected ? "#05897c" : "#c6d3df"}
+                  strokeWidth={id === selected ? 3 : 1}
+                  fill={changed ? "#fff0d4" : "white"}
+                />
+                {icon(n.type) ? (
+                  <image
+                    x="10"
+                    y="8"
+                    width="32"
+                    height="32"
+                    href={icon(n.type)}
+                  />
+                ) : (
+                  <rect
+                    x="15"
+                    y="16"
+                    width="11"
+                    height="11"
+                    rx="3"
+                    fill={tone}
+                  />
+                )}
+                <text x="49" y="28" fill={tone} fontSize="13">
+                  {n.type.split("::").pop()?.slice(0, 19)}
+                </text>
+                <text
+                  x="15"
+                  y="66"
+                  fill="#192c45"
+                  fontWeight="600"
+                  fontSize="15"
+                >
+                  {shortLabel(n.annotation?.label || n.logical_id)}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+      <div className="zoom">
+        <button onClick={() => scale(Math.max(0.5, zoom / 1.3))}>−</button>
+        <button onClick={() => scale(1)}>全体表示</button>
+        <button onClick={() => scale(Math.min(16, zoom * 1.3))}>＋</button>
+      </div>
+    </div>
+  );
+}
+
+function App() {
+  const [dark, toggle] = useState(
+    () => localStorage.getItem("archscope-theme") === "dark",
+  );
+  useEffect(() => {
+    document.body.classList.toggle("night", dark);
+    localStorage.setItem("archscope-theme", dark ? "dark" : "light");
+  }, [dark]);
+  const [h, setH] = useState<History>({ repo: "", runs: [], config: null });
+  const [id, setId] = useState(0),
+    [base, setBase] = useState(0);
+  const [raw, setG] = useState<Graph>(),
+    [sel, pick] = useState(""),
+    [query, search] = useState("");
+  const [diff, changes] = useState<Change[]>([]),
+    [error, alert] = useState(""),
+    [busy, setBusy] = useState(false);
+  const [tab, view] = useState(0),
+    [dep, show] = useState(false);
+  async function refresh() {
+    const next = await api<History>("runs");
+    setH(next);
+    setId(next.runs[0]?.id || 0);
+    setBase(next.runs[1]?.id || 0);
+  }
+  useEffect(() => {
+    refresh().catch((e) => alert(e.message));
+    api<Job>("jobs")
+      .then((j) => {
+        if (j.status === "running") void run(undefined, undefined, j.job);
+        else if (j.job) setJob(j);
+      })
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (!id) return;
+    let alive = true;
+    setG(undefined);
+    alert("");
+    api<Graph>("runs/" + id)
+      .then((data) => {
+        if (alive) {
+          setG(data);
+          pickStack("");
+          if (
+            Object.keys(data.nested_templates || {}).length ||
+            data.edges.some((e) => e.rule_id === "terraform.expression")
+          )
+            show(true);
+          choose(0);
+          filterRepo("");
+          narrowBy("");
+          pick(
+            data.code_operations[0]?.from ||
+              Object.values(data.nodes).find((n) => n.state !== "false")?.id ||
+              Object.keys(data.nodes)[0] ||
+              "",
+          );
+        }
+      })
+      .catch((e) => {
+        if (alive) alert(e.message);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [id]);
+  useEffect(() => {
+    changes([]);
+    if (tab !== 2 || !base || !id) return;
+    let alive = true;
+    alert("");
+    api<Change[]>("diff/" + base + "/" + id)
+      .then((v) => {
+        if (alive) changes(v);
+      })
+      .catch((e) => {
+        if (alive) alert(e.message);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [tab, base, id]);
+  const [projects, manage] = useState(false);
+  const [job, setJob] = useState<Job>();
+  const [cfn, editCfn] = useState<Inputs>({});
+  const [dialog, setDialog] = useState(false);
+  const [inactive, showInactive] = useState(false);
+  const [stacks, groupStacks] = useState(true);
+  const [stack, pickStack] = useState("");
+  const [settings, configure] = useState(false);
+  async function run(
+    opts?: Options,
+    resume?: string,
+    existing?: string,
+    inputs = cfn,
+  ) {
+    setBusy(true);
+    alert("");
+    try {
+      const id =
+        existing ||
+        (
+          await api<{ job: string }>(
+            resume ? "jobs/" + resume + "/resume" : "jobs",
+            "POST",
+            resume
+              ? undefined
+              : {
+                  ...opts,
+                  cfn_inputs: Object.keys(inputs).length ? inputs : undefined,
+                },
+          )
+        ).job;
+      while (true) {
+        const state = await api<Job>("jobs/" + id);
+        setJob(state);
+        if (state.status === "failed") throw Error(state.message || "解析失敗");
+        if (state.status === "cancelled") return;
+        if (state.status === "completed") break;
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+      await refresh();
+      view(0);
+      search("");
+    } catch (e) {
+      if (opts) throw e;
+      alert(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const [targetIndex, choose] = useState(0);
+  const [repository, filterRepo] = useState("");
+  const current = raw?.targets?.[targetIndex];
+  const g =
+    current && raw
+      ? { ...raw, inventory: current.inventory, comparison: current.comparison }
+      : raw;
+  const repos = Array.from(
+    new Set(
+      Object.values(g?.nodes || {})
+        .map((n) => n.repository)
+        .filter(Boolean),
+    ),
+  );
+  const skippedCodex = g?.diagnostics.find((d) => d.code === "CODEX_SKIPPED");
+  const [mode, changeMode] = useState(0);
+  const [choice, setDepth] = useState<number>();
+  const depth =
+    tab === 0 && mode <= 1
+      ? (choice ??
+        (Object.keys(g?.nodes || {}).length > 60 &&
+        Object.keys(g?.nodes || {}).length <= 250
+          ? 1
+          : 4))
+      : 4;
+  const [inferred, showInferred] = useState(true);
+  const repoNodes = Object.values(g?.nodes || {}).filter(
+    (n) =>
+      (!repository || n.repository === repository) &&
+      (tab !== 0 ||
+        !g?.cfn ||
+        ((inactive || n.state !== "false") &&
+          (!stack || n.stack_id === stack))),
+  );
+  const source =
+    g && (repository || g.cfn)
+      ? {
+          ...g,
+          stackGroups: stacks,
+          nodes: Object.fromEntries(repoNodes.map((n) => [n.id, n])),
+        }
+      : g;
+  const editor = useEdits(
+    JSON.stringify(["archscope-layout-v1", h.view_key, mode, repository]),
+    String(depth),
+  );
+  const initialView =
+    source &&
+    visible(
+      source,
+      links(source, dep).filter((x) => inferred || !x.inferred),
+      tab === 0 ? mode : 0,
+      sel,
+    );
+  const [nearby, includeNearby] = useState(false);
+  const [narrow, narrowBy] = useState("");
+  const edited =
+    initialView && source && tab === 0
+      ? editor.apply({ ...source, nodes: initialView.nodes }, initialView.lines)
+      : initialView;
+  const reduced = edited && tab === 0 ? detail(edited, depth) : undefined;
+  const filtered =
+    edited && tab === 0
+      ? overview(narrow ? edited : reduced!, narrow, nearby)
+      : edited && {
+          ...edited,
+          summary: false,
+          total: Object.keys(edited.nodes).length,
+        };
+  const subset =
+    source && filtered ? { ...source, nodes: filtered.nodes } : source;
+  const nodes = Object.values(subset?.nodes || {});
+  const lines = filtered?.lines || [];
+  const n =
+    subset?.nodes[sel] ?? (depth === 1 && !narrow ? nodes[0] : undefined);
+  const members =
+    n &&
+    (filtered && "members" in filtered && filtered.members
+      ? filtered.members[n.id]
+      : reduced?.members[n.id]);
+  const state = g?.comparison?.find((d) => d.node === sel);
+  const status: Record<string, string> = {
+    present: "存在確認",
+    unknown: "判定不能",
+    changed: "設定変更",
+    not_found: "指定IDなし",
+  };
+  function download() {
+    const url = URL.createObjectURL(
+      new Blob(
+        [
+          JSON.stringify(
+            level === "local" ? raw : projection,
+            (key, value) => (key === "annotation" ? undefined : value),
+            2,
+          ),
+        ],
+        { type: "application/json" },
+      ),
+    );
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "architecture-" + id + ".json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  const [saving, setSaving] = useState(false);
+  async function review(index: number, decision: string) {
+    setSaving(true);
+    try {
+      await api("runs/" + id + "/review/" + index, "PUT", { decision });
+      const next = await api<Graph>("runs/" + id);
+      setG((prev) => (prev === raw ? next : prev));
+    } catch (e) {
+      alert(String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+  const [level, setLevel] = useState<Level>("local");
+  const projection = project(nodes, lines, level);
+  const options = h.runs.map((r) => (
+    <option key={r.id} value={r.id}>
+      #{r.id}　{stamp(r)} {r.partial ? "・部分" : ""}
+    </option>
+  ));
+  return (
+    <>
+      {projects && <Projects close={() => manage(false)} />}
+      {dialog && g?.cfn && (
+        <Parameters
+          schema={g.cfn}
+          initial={cfn}
+          close={() => setDialog(false)}
+          apply={(next) => {
+            editCfn(next);
+            setDialog(false);
+            void run(undefined, undefined, undefined, next);
+          }}
+        />
+      )}
+      {settings && (
+        <Settings
+          cfn={cfn}
+          busy={busy}
+          start={run}
+          close={() => configure(false)}
+        />
+      )}
+      <header>
+        <strong>◇ ArchScope</strong>
+        <button
+          aria-label="ダークモード"
+          aria-pressed={dark}
+          onClick={() => toggle(!dark)}
+        >
+          {dark ? "☀ ライト" : "☾ ダーク"}
+        </button>
+        <span>{h.repo}</span>
+        <small>
+          {h.environment === "personal" ? "個人環境" : "会社環境"}　 /　
+          {h.config || "自動探索"}
+        </small>
+        <button disabled={busy} onClick={() => manage(true)}>
+          プロジェクト
+        </button>
+        {g?.cfn && (
+          <button disabled={busy} onClick={() => setDialog(true)}>
+            CFn 解析条件
+          </button>
+        )}
+        <button disabled={busy} onClick={() => configure(true)}>
+          AWS・AI 設定
+        </button>
+        <button disabled={busy} onClick={() => run()}>
+          {busy ? "解析中…" : "▷　解析を実行"}
+        </button>
+      </header>
+      {job && (
+        <div className="usage" role="status">
+          {job.status === "running"
+            ? job.stage
+            : job.status === "completed"
+              ? "解析完了"
+              : job.status === "cancelled"
+                ? "中断済み"
+                : "解析失敗"}
+          　解析 {job.analysed} 件 ・ 再利用 {job.reused} 件{" "}
+          {!!job.file_hits &&
+            "・式または接続情報を再利用 " + job.file_hits + " ファイル"}
+          {job.status === "running" && (
+            <button
+              onClick={() =>
+                api("cancel", "POST").catch((e) => alert(String(e)))
+              }
+            >
+              中断
+            </button>
+          )}
+          {job.status === "cancelled" &&
+            (job.resumable ? (
+              <button disabled={busy} onClick={() => run(undefined, job.job)}>
+                再開
+              </button>
+            ) : (
+              "外部接続を再確認して実行してください"
+            ))}
+        </div>
+      )}
+      <nav>
+        {[
+          "構成図",
+          "リソース一覧",
+          "履歴比較",
+          "診断",
+          "AWS 照合",
+          "AI 推定",
+        ].map((t, i) => (
+          <button
+            key={t}
+            onClick={() => {
+              view(i);
+              alert("");
+            }}
+            className={i === tab ? "active" : ""}
+          >
+            {t}
+          </button>
+        ))}
+        {!!id && (
+          <select
+            aria-label="解析履歴"
+            value={id}
+            onChange={(e) => setId(+e.target.value)}
+          >
+            {options}
+          </select>
+        )}
+        {g && (
+          <details className="download">
+            <summary>↓ 出力</summary>
+            <section>
+              <label>
+                出力範囲
+                <select
+                  aria-label="出力範囲"
+                  value={level}
+                  onChange={(e) => setLevel(e.target.value as Level)}
+                >
+                  <option value="local">通常・ローカル用</option>
+                  <option value="team">社内共有</option>
+                  <option value="external">社外共有</option>
+                  <option value="public">公開用</option>
+                </select>
+              </label>
+              <p>
+                {level === "local"
+                  ? "JSON は全履歴中の選択回の全データ（注釈除外）。図は表示名を含みます。"
+                  : level === "team"
+                    ? "論理名を含みます。12桁の番号は末尾4桁のみ表示。"
+                    : "元の名前・定義元・注釈を除外します。"}
+              </p>
+              {level !== "local" && (
+                <details>
+                  <summary>共有内容を確認（{nodes.length}件）</summary>
+                  <pre>{JSON.stringify(projection, null, 2)}</pre>
+                </details>
+              )}
+              {tab === 0 &&
+                (["svg", "png", "drawio"] as const).map((format) => (
+                  <button
+                    key={format}
+                    onClick={() =>
+                      downloadFigure(
+                        format,
+                        id,
+                        projection,
+                        level === "local",
+                      ).catch((e) => alert(String(e)))
+                    }
+                  >
+                    {format.toUpperCase()}
+                  </button>
+                ))}
+              <button onClick={download}>JSON</button>
+            </section>
+          </details>
+        )}
+      </nav>
+      {error && <p role="alert">{error}</p>}
+      {!id ? (
+        <article>
+          <small>ARCHSCOPE　 /　 LOCAL</small>
+          <h1>{h.repo} の構成を確認</h1>
+          <p>
+            CloudFormation・Terraform と Lambda のコードを読み取ります。
+            <br />
+            AWS や AI への送信はありません。
+          </p>
+          <button className="primary" onClick={() => run()} disabled={busy}>
+            {busy ? "解析中…" : "最初の解析を開始 →"}
+          </button>
+        </article>
+      ) : (
+        g && (
+          <>
+            {g.investigation && (
+              <details className="usage">
+                <summary>
+                  AI調査履歴　{g.investigation.history.length} 操作 ・{" "}
+                  {
+                    (
+                      {
+                        complete: "完了",
+                        cancelled: "中断",
+                        limit: "ラウンド上限",
+                        rejected: "対象外または重複",
+                        error: "エラー",
+                        budget: "予算上限",
+                        no_targets: "対象なし",
+                        input_limit: "入力上限",
+                        api_limit: "AWS API 上限",
+                      } as Record<string, string>
+                    )[g.investigation.reason]
+                  }{" "}
+                  ・ {g.investigation.intent.join(" / ")}
+                </summary>
+                {g.investigation.history.map((h) => (
+                  <p key={h.round}>
+                    {h.round}　{short(h.node)}　{h.action}　
+                    {JSON.stringify(h.result)}
+                  </p>
+                ))}
+              </details>
+            )}
+            {g.ai_usage && (
+              <div className="usage" role={skippedCodex ? "alert" : "status"}>
+                {skippedCodex && (
+                  <strong>
+                    静的解析は完了しました。Codexの結果は反映されていません。
+                    {(
+                      {
+                        MissingCLI:
+                          "Codex CLI のインストールを確認してください。",
+                        LoginRequired: "ChatGPT のログインを確認してください。",
+                        TimeoutError:
+                          "タイムアウトしました。設定で制限時間を延ばしてください。",
+                        CLIExecutionFailed:
+                          "CLI が異常終了しました。モデル設定と接続を確認してください。",
+                        InvalidCLIResponse:
+                          "CLI の出力を確認できませんでした。",
+                        JSONDecodeError: "CLI の応答を読み取れませんでした。",
+                      } as Record<string, string>
+                    )[skippedCodex.scope || ""] ||
+                      "診断を確認してください。"}{" "}
+                  </strong>
+                )}
+                {g.operation_summary && (
+                  <span>
+                    操作別の推定　
+                    {Object.entries(g.operation_summary)
+                      .map(([k, v]) => k + " " + v + "件")
+                      .join(" ・ ") || "なし"}
+                    　
+                  </span>
+                )}
+                {(
+                  {
+                    codex: "Codex CLI",
+                    openai: "OpenAI API",
+                    mock: "モック",
+                  } as Record<string, string>
+                )[g.ai_usage.provider || ""] ||
+                  "Bedrock " + (g.ai_usage.mode === "private" ? "VPC" : "標準")}
+                　{g.ai_usage.model} ・{" "}
+                {g.ai_usage.input_tokens !== undefined && (
+                  <span>
+                    入力 {g.ai_usage.input_tokens} / 出力{" "}
+                    {g.ai_usage.output_tokens} tokens ・{" "}
+                  </span>
+                )}{" "}
+                {g.ai_usage.provider === "codex" ? "CLI" : "API"}{" "}
+                {g.ai_usage.api_attempts} 回 ・ 推定 {g.inferred?.length || 0}{" "}
+                件　
+                {g.ai_usage.cache_hit
+                  ? "キャッシュ利用"
+                  : g.ai_usage.estimated_usd
+                    ? "推定 USD " + g.ai_usage.estimated_usd
+                    : ""}{" "}
+                {g.diagnostics.some((x) =>
+                  ["BEDROCK_SKIPPED", "OPENAI_SKIPPED"].includes(x.code),
+                ) && "補助解析を停止しました。診断を確認してください。"}
+              </div>
+            )}
+            <div className="tools">
+              <h2>
+                {
+                  [
+                    names[mode] + "構成図",
+                    "リソース一覧",
+                    "履歴比較",
+                    "診断",
+                    "AWS 照合",
+                    "AI 推定",
+                  ][tab]
+                }
+              </h2>
+              <span>
+                {nodes.length} リソース　 /　 {g.code_operations.length}{" "}
+                コード操作
+              </span>
+              {tab < 2 && repos.length > 0 && (
+                <select
+                  aria-label="リポジトリ"
+                  value={repository}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    filterRepo(v);
+                    pick(
+                      Object.values(g.nodes).find(
+                        (x) => !v || x.repository === v,
+                      )?.id || "",
+                    );
+                  }}
+                >
+                  <option value="">全リポジトリ</option>
+                  {repos.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {g.targets && (
+                <select
+                  aria-label="AWS 対象"
+                  value={targetIndex}
+                  onChange={(e) => choose(+e.target.value)}
+                >
+                  {g.targets.map((t, i) => (
+                    <option key={i} value={i}>
+                      {t.account} / {t.region} {t.error ? "・未取得" : ""}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {tab === 0 && (
+                <select
+                  aria-label="構成図の種類"
+                  value={mode}
+                  onChange={(e) => {
+                    const k = Number(e.target.value);
+                    changeMode(k);
+                    narrowBy("");
+                    show(
+                      [6, 7, 8, 9, 10].includes(k) ||
+                        ([0, 1, 2].includes(k) &&
+                          g.edges.some(
+                            (edge) => edge.rule_id === "terraform.expression",
+                          )),
+                    );
+                  }}
+                >
+                  {names.map((name, i) => (
+                    <option key={i} value={i}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {tab === 0 && mode <= 1 && (
+                <>
+                  <select
+                    aria-label="構成図の詳細度"
+                    value={depth}
+                    onChange={(e) => {
+                      setDepth(+e.target.value);
+                      narrowBy("");
+                      pick("");
+                    }}
+                  >
+                    {levels.map((name, i) => (
+                      <option key={i} value={i + 1}>
+                        Lv.{i + 1} {name}
+                      </option>
+                    ))}
+                  </select>
+                  <small>
+                    {nodes.length} 表示 ／{" "}
+                    {Object.keys(edited?.nodes || {}).length} 件
+                    {narrow
+                      ? " ・ 全階層を検索中"
+                      : depth === 1
+                        ? " ・ ? 条件未確定"
+                        : ""}
+                  </small>
+                </>
+              )}
+              {tab === 0 && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={dep}
+                    onChange={(e) => show(e.target.checked)}
+                  />{" "}
+                  作成依存を表示
+                </label>
+              )}
+              {tab === 0 && g.cfn && (
+                <>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={inactive}
+                      onChange={(e) => showInactive(e.target.checked)}
+                    />
+                    無効も表示
+                  </label>
+                  {Object.keys(g.nodes).some((id) =>
+                    g.nodes[id].stack_id?.includes("/"),
+                  ) && (
+                    <>
+                      <label>
+                        <input
+                          type="checkbox"
+                          disabled={depth <= 2 && !narrow}
+                          checked={stacks}
+                          onChange={(e) => groupStacks(e.target.checked)}
+                        />
+                        スタック枠
+                      </label>
+                      <select
+                        aria-label="スタックを絞り込み"
+                        value={stack}
+                        onChange={(e) => {
+                          pickStack(e.target.value);
+                          narrowBy("");
+                          pick(
+                            Object.values(g.nodes).find(
+                              (n) =>
+                                (!e.target.value ||
+                                  n.stack_id === e.target.value) &&
+                                (inactive || n.state !== "false"),
+                            )?.id || "",
+                          );
+                        }}
+                      >
+                        <option value="">全スタック</option>
+                        {Array.from(
+                          new Set(
+                            Object.values(g.nodes)
+                              .map((n) => n.stack_id)
+                              .filter(
+                                (id): id is string =>
+                                  !!id && !!g.cfn?.[id.split("/")[0]],
+                              ),
+                          ),
+                        )
+                          .sort()
+                          .map((id) => (
+                            <option key={id} value={id}>
+                              {id.split("__").pop()}
+                            </option>
+                          ))}
+                      </select>
+                    </>
+                  )}
+                </>
+              )}
+              {tab === 0 && !!g.inferred?.length && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={inferred}
+                    onChange={(e) => showInferred(e.target.checked)}
+                  />{" "}
+                  推定を表示
+                </label>
+              )}
+              {tab === 0 && (repoNodes.length > 15 || narrow) && (
+                <>
+                  <input
+                    type="search"
+                    aria-label="図を絞り込み"
+                    placeholder="論理名・種類・定義元を検索"
+                    value={narrow}
+                    onChange={(e) => narrowBy(e.target.value)}
+                  />
+                  {narrow && (
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={nearby}
+                        onChange={(e) => includeNearby(e.target.checked)}
+                      />
+                      直接の接続先も表示
+                    </label>
+                  )}
+                  {filtered?.summary && (
+                    <small>
+                      {filtered.total} 件を集約中（250件以下で詳細表示）
+                    </small>
+                  )}
+                </>
+              )}
+              {tab === 0 &&
+                !filtered?.summary &&
+                depth !== 1 &&
+                editor.tools(subset || g, lines, sel)}
+              {tab === 1 && (
+                <input
+                  type="search"
+                  placeholder="名前・種類で検索"
+                  value={query}
+                  onChange={(e) => search(e.target.value)}
+                />
+              )}
+              {tab === 2 && (
+                <label>
+                  比較元　
+                  <select
+                    value={base}
+                    onChange={(e) => setBase(+e.target.value)}
+                  >
+                    <option value={0}>履歴を選択</option>
+                    {options}
+                  </select>
+                </label>
+              )}
+            </div>
+            {tab < 2 ? (
+              <main>
+                {tab === 0 ? (
+                  nodes.length === 0 ? (
+                    <p role="status">
+                      {mode === 9
+                        ? "AWS 照合で設定変更または指定IDなしとなったリソースがありません。"
+                        : "該当するリソースがありません。構成図の種類やリポジトリを変更してください。"}
+                    </p>
+                  ) : (
+                    <Diagram
+                      key={depth}
+                      depth={narrow ? 4 : depth}
+                      graph={subset || g}
+                      editor={editor}
+                      selected={n?.id || sel}
+                      select={pick}
+                      lines={lines}
+                    />
+                  )
+                ) : (
+                  <section>
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>論理名</th>
+                          <th>種類</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {nodes
+                          .filter((x) =>
+                            (
+                              (x.repository || "") +
+                              " " +
+                              x.logical_id +
+                              " " +
+                              x.type +
+                              " " +
+                              (x.annotation?.label || "")
+                            )
+                              .toLowerCase()
+                              .includes(query.trim().toLowerCase()),
+                          )
+                          .map((x) => (
+                            <tr
+                              className={x.id === sel ? "chosen" : ""}
+                              key={x.id}
+                            >
+                              <td>
+                                <button onClick={() => pick(x.id)}>
+                                  {x.repository && (
+                                    <small>{x.repository} / </small>
+                                  )}
+                                  {x.annotation?.label || x.logical_id}
+                                </button>
+                              </td>
+                              <td>{x.type}</td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </section>
+                )}
+                <aside key={n?.id}>
+                  {n && (
+                    <>
+                      <small>
+                        {n.type.startsWith("Summary::")
+                          ? "SUMMARY"
+                          : "RESOURCE"}
+                        　{n.repository}
+                      </small>
+                      {n.type.startsWith("Summary::") && (
+                        <>
+                          <h2>{n.logical_id}</h2>
+                          {members && (
+                            <p>内訳を選ぶと全リソースで表示します。</p>
+                          )}
+                        </>
+                      )}
+                      {members?.slice(0, 250).map((key) => (
+                        <button
+                          className="rel"
+                          key={key}
+                          onClick={() => {
+                            setDepth(4);
+                            pick(key);
+                            if (Object.keys(edited?.nodes || {}).length > 250)
+                              narrowBy(edited!.nodes[key].logical_id);
+                          }}
+                        >
+                          {edited?.nodes[key].logical_id} ・{" "}
+                          {edited?.nodes[key].type.split("::").pop()} →<br />
+                          <small>{edited?.nodes[key].source.template}</small>
+                        </button>
+                      ))}
+                      {(members?.length || 0) > 250 && (
+                        <p>先頭250件を表示中です。名前で絞り込めます。</p>
+                      )}
+                      {!n.type.startsWith("Summary::") && (
+                        <h2>{n.annotation?.label || n.logical_id}</h2>
+                      )}
+                      {n.annotation?.label && <code>{n.logical_id}</code>}
+                      {n.annotation?.note && (
+                        <p style={{ whiteSpace: "pre-wrap" }}>
+                          {n.annotation.note}
+                        </p>
+                      )}
+                      {g.nodes[sel] && n.id === sel && (
+                        <details key={sel + id} className="editor">
+                          <summary>表示名・コメントを編集</summary>
+                          <form
+                            onSubmit={async (e) => {
+                              e.preventDefault();
+                              const form = e.currentTarget;
+                              const fields = new FormData(form);
+                              try {
+                                const annotation = await api<Annotation>(
+                                  "runs/" + id + "/annotation",
+                                  "PUT",
+                                  {
+                                    node: sel,
+                                    label: fields.get("label"),
+                                    note: fields.get("note"),
+                                  },
+                                );
+                                setG((prev) =>
+                                  prev && prev === raw
+                                    ? {
+                                        ...prev,
+                                        nodes: {
+                                          ...prev.nodes,
+                                          [sel]: { ...n, annotation },
+                                        },
+                                      }
+                                    : prev,
+                                );
+                                form
+                                  .closest("details")
+                                  ?.removeAttribute("open");
+                              } catch (err) {
+                                alert(String(err));
+                              }
+                            }}
+                          >
+                            <label>
+                              表示名
+                              <input
+                                name="label"
+                                maxLength={80}
+                                defaultValue={n.annotation?.label}
+                              />
+                            </label>
+                            <label>
+                              コメント
+                              <textarea
+                                name="note"
+                                rows={3}
+                                maxLength={1000}
+                                defaultValue={n.annotation?.note}
+                              />
+                            </label>
+                            <p>
+                              全履歴と再解析後に反映されます。空欄で元に戻せます。
+                            </p>
+                            <button>保存</button>
+                          </form>
+                        </details>
+                      )}
+                      {!n.type.startsWith("Summary::") && <p>{n.type}</p>}
+                      {n.instance_count !== undefined && (
+                        <p>静的なインスタンス数　{n.instance_count}</p>
+                      )}
+                      {n.stack_id && g.cfn && (
+                        <p>
+                          {n.stack_id.split("__").pop()} ・{" "}
+                          {n.state === "false"
+                            ? "無効"
+                            : n.state === "unknown"
+                              ? "条件未確定"
+                              : "有効"}
+                        </p>
+                      )}
+                      {n.bootstrap && (
+                        <p>
+                          UserData（{n.bootstrap.line || "?"} 行）・{" "}
+                          {n.bootstrap.operations.join(" / ")}
+                        </p>
+                      )}
+                      {tab === 0 &&
+                        n.id === sel &&
+                        g.nodes[sel] &&
+                        repoNodes.length > 15 && (
+                          <button
+                            onClick={() => {
+                              includeNearby(true);
+                              narrowBy(n.logical_id);
+                            }}
+                          >
+                            このリソースと接続先に絞る
+                          </button>
+                        )}
+                      {!n.type.startsWith("Summary::") && (
+                        <>
+                          {" "}
+                          <h3>定義元</h3>
+                          <code>
+                            {n.source.template}:{n.source.line ?? "?"}
+                          </code>
+                        </>
+                      )}
+                      {Object.entries(n.expected || {}).map(([k, v]) => (
+                        <p key={k}>
+                          {k}　{String(v)}
+                        </p>
+                      ))}
+                      {state && n.id === sel && (
+                        <p>
+                          AWS 構成　
+                          <b>
+                            {state.instances
+                              ? "個別照合 " + state.instances.length + " 件"
+                              : status[state.status]}
+                          </b>
+                        </p>
+                      )}
+                      {g.inferred?.map((op, index) =>
+                        op.from === n.id || op.to === n.id ? (
+                          <div className="review" key={index}>
+                            <h3>
+                              {op.review_edge
+                                ? "AI が確認した条件付き関係"
+                                : "AI 推定"}
+                              　{op.operation}
+                            </h3>
+                            <p>
+                              {short(op.from)} → {short(op.to)}
+                              <br />
+                              {op.file}:{op.line}
+                            </p>
+                            <label>
+                              判定　
+                              <select
+                                aria-label={"推定の判定 " + (index + 1)}
+                                value={op.decision || "pending"}
+                                disabled={saving}
+                                onChange={(e) => review(index, e.target.value)}
+                              >
+                                <option value="pending">未確認</option>
+                                <option value="approved">
+                                  承認（推定のまま表示）
+                                </option>
+                                <option value="rejected">却下（非表示）</option>
+                              </select>
+                            </label>
+                          </div>
+                        ) : null,
+                      )}
+                      <h3>接続と根拠</h3>
+                      {lines
+                        .filter((x) => [x.a, x.b].includes(n.id))
+                        .map((x, i) => {
+                          const dest = x.a === n.id ? x.b : x.a;
+                          return (
+                            <button
+                              className="rel"
+                              key={i}
+                              onClick={() => pick(dest)}
+                            >
+                              {x.a === n.id ? "→" : "←"}{" "}
+                              {subset?.nodes[dest]?.annotation?.label ||
+                                subset?.nodes[dest]?.logical_id ||
+                                short(dest)}
+                              <br />
+                              <b>{x.label}</b> {x.src || x.evidence}
+                            </button>
+                          );
+                        })}
+                      {tab === 1 && (
+                        <button
+                          onClick={() => {
+                            setDepth(4);
+                            view(0);
+                          }}
+                        >
+                          構成図で確認 →
+                        </button>
+                      )}
+                    </>
+                  )}
+                </aside>
+              </main>
+            ) : (
+              <article>
+                {tab === 4 && g.inventory && (
+                  <>
+                    <h2>
+                      AWS　{g.inventory.account} / {g.inventory.region}
+                    </h2>
+                    <p>
+                      取得 {g.inventory.items.length} 件　API{" "}
+                      {g.inventory.calls} 回{" "}
+                      {g.inventory.cached && "・キャッシュ利用"}
+                    </p>
+                  </>
+                )}
+                {tab === 5 ? (
+                  g.inferred?.length ? (
+                    g.inferred.map((op, i) => (
+                      <button
+                        className="rel"
+                        key={i}
+                        onClick={() => {
+                          filterRepo("");
+                          narrowBy("");
+                          setDepth(4);
+                          pick(op.from);
+                          view(0);
+                        }}
+                      >
+                        <b>
+                          {op.decision === "approved"
+                            ? "承認"
+                            : op.decision === "rejected"
+                              ? "却下"
+                              : "未確認"}
+                        </b>
+                        　{short(op.from)} → {short(op.to)} ・ {op.operation}　
+                        {op.file}:{op.line}
+                      </button>
+                    ))
+                  ) : (
+                    "この解析履歴にAIの推定はありません。"
+                  )
+                ) : tab === 4 ? (
+                  g.comparison ? (
+                    <>
+                      <h2>
+                        {g.inventory
+                          ? "取得したAWS構成との比較"
+                          : "保存済みスナップショットとの比較"}
+                      </h2>
+                      <p>
+                        設定変更{" "}
+                        {
+                          g.comparison.filter(
+                            (x) =>
+                              x.status === "changed" ||
+                              x.instances?.some((i) => i.status === "changed"),
+                          ).length
+                        }{" "}
+                        件　・　薄い橙色のノードは設定変更を示します。
+                      </p>
+                      {g.comparison.map((x) => (
+                        <button
+                          key={x.node}
+                          className="rel"
+                          onClick={() => {
+                            filterRepo("");
+                            narrowBy("");
+                            setDepth(4);
+                            pick(x.node);
+                            view(0);
+                          }}
+                        >
+                          <b>
+                            {x.instances
+                              ? "Plan 個別照合 " + x.instances.length + " 件"
+                              : status[x.status]}
+                          </b>
+                          　{short(x.node)}{" "}
+                          {x.instances?.map((i, index) => (
+                            <div key={index}>
+                              {i.id || "未確定"} ・ {status[i.status]}
+                              {Object.entries(i.changes).map(([field, d]) => (
+                                <div key={field}>
+                                  {field}　{String(d.design)} →{" "}
+                                  {String(d.actual)}
+                                </div>
+                              ))}
+                            </div>
+                          ))}
+                          {Object.entries(x.changes).map(([field, d]) => (
+                            <div key={field}>
+                              {field}　{String(d.design)} → {String(d.actual)}
+                            </div>
+                          ))}
+                        </button>
+                      ))}
+                    </>
+                  ) : g.inventory ? null : current?.error ? (
+                    "この対象の取得に失敗しました。認証先と診断欄を確認してください。"
+                  ) : (
+                    "AWS・AI 設定から取得・照合できます。"
+                  )
+                ) : tab === 2 ? (
+                  !base ? (
+                    "比較元となる別の解析履歴を選択してください。"
+                  ) : error ? null : diff.length ? (
+                    diff.map((d, i) => (
+                      <p key={i}>
+                        <b>
+                          {
+                            (
+                              {
+                                added: "追加",
+                                removed: "削除",
+                                changed: "変更",
+                              } as Record<string, string>
+                            )[d.status]
+                          }
+                        </b>
+                        　{d.key.map(short).join(" / ")}
+                        <br />
+                        {d.before} → {d.after}
+                      </p>
+                    ))
+                  ) : (
+                    "比較対象の構成に変更はありません。"
+                  )
+                ) : g.diagnostics.length ? (
+                  g.diagnostics.map((d, i) => (
+                    <p key={i}>
+                      {d.code}　{d.scope}
+                    </p>
+                  ))
+                ) : (
+                  "診断項目はありません。"
+                )}
+                {tab === 4 && g.inventory && (
+                  <details open>
+                    <summary>取得したリソース</summary>
+                    {g.inventory.unmanaged_candidates && (
+                      <details>
+                        <summary>
+                          管理外候補 {g.inventory.unmanaged_candidates.length}{" "}
+                          件（未照合を含む）
+                        </summary>
+                        {g.inventory.unmanaged_candidates.map((x) => (
+                          <p key={x.type + x.id}>
+                            {x.type} ・ {x.id}
+                          </p>
+                        ))}
+                      </details>
+                    )}
+                    {g.comparison?.map((x) => (
+                      <p key={x.node}>
+                        {short(x.node)} ・ {x.via || "未照合"} {x.id}{" "}
+                        {x.candidates?.length
+                          ? "タグ・競合候補 " + x.candidates.join(", ")
+                          : ""}
+                      </p>
+                    ))}
+                    {g.inventory.items.map((x) => (
+                      <p key={x.type + x.id}>
+                        <b>{x.type}</b>
+                        <code>{x.id}</code>
+                        {Object.entries(x.properties).map(([k, v]) => (
+                          <span key={k}>
+                            {k}: {String(v)}　
+                          </span>
+                        ))}
+                      </p>
+                    ))}
+                  </details>
+                )}
+              </article>
+            )}
+            <footer>
+              青は通信、緑はデータ操作、橙は送信、紫はイベント、灰は構成上の関係です。通信実績は未確認です。
+            </footer>
+          </>
+        )
+      )}
+    </>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);

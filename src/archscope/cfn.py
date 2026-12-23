@@ -1,0 +1,309 @@
+"""Local CloudFormation evaluation. Never fetch a URL embedded in a template."""
+
+import re
+from dataclasses import replace
+from urllib.parse import urlsplit
+
+from template_diagram_generator.loader import TemplateLoader
+from template_diagram_generator.resolver import ResolveOptions, resolve
+
+
+def fields(n):
+    return n.mapping() or {} if n else {}
+
+
+def normalize(node):
+    if node.mapping() is not None:
+        children = {k: normalize(v) for k, v in fields(node).items()}
+        # String/Number parameters are represented as strings by the pinned resolver.
+        eq = children.get("Fn::Equals")
+        if (
+            eq
+            and eq.sequence()
+            and len(eq.value) == 2
+            and any("Ref" in fields(x) for x in eq.value)
+        ):
+            children["Fn::Equals"] = replace(
+                eq,
+                value=tuple(
+                    replace(x, value=str(x.value).lower())
+                    if type(x.value) in (bool, int, float)
+                    else x
+                    for x in eq.value
+                ),
+            )
+        return replace(node, value=children)
+    if node.sequence() is not None:
+        return replace(node, value=tuple(normalize(x) for x in node.value))
+    return node
+
+
+class Loader(TemplateLoader):
+    def __init__(self):
+        super().__init__()
+        self.docs = {}
+
+    def load(self, path, *, source_name=None):
+        if path not in self.docs:
+            doc = super().load(path, source_name=source_name)
+            self.docs[path] = replace(doc, root=normalize(doc.root))
+        return self.docs[path]
+
+
+def local_template(base, parent, url):
+    if not isinstance(url, str) or not url.startswith(("https://", "s3://")):
+        return None
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    if (
+        parsed.query
+        or parsed.fragment
+        or not re.fullmatch(r"/[\w./-]+\.ya?ml|/[\w./-]+\.json", parsed.path)
+    ):
+        return None
+    if parsed.scheme == "https":
+        if not re.fullmatch(
+            r"(?:[a-z0-9.-]+\.)?s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com(?:\.cn)?", parsed.netloc
+        ):
+            return None
+    elif not re.fullmatch(r"[a-z0-9.-]+", parsed.netloc):
+        return None
+    parts = parsed.path[1:].split("/")
+    if any(x in ("", ".", "..") for x in parts):
+        return None
+    for n in range(min(len(parts), 16), 0, -1):
+        matches = set()
+        for directory in (parent, base):
+            path = directory.joinpath(*parts[-n:])
+            if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(base):
+                matches.add(path.resolve().relative_to(base))
+        if matches:
+            return next(iter(matches)) if len(matches) == 1 else None
+    return None
+
+
+def descriptors(doc):
+    result = {}
+    for key, param in fields(fields(doc.root).get("Parameters")).items():
+        d = fields(param)
+        if ("NoEcho" in d and str(d["NoEcho"].value).lower() != "false") or re.search(
+            r"secret|password|passwd|token|privatekey|accesskey|apikey|credential",
+            key,
+            re.IGNORECASE,
+        ):
+            continue
+        if "Type" not in d or d["Type"].value not in (
+            "String",
+            "Number",
+            "CommaDelimitedList",
+            "List<Number>",
+        ):
+            continue
+        choices = d.get("AllowedValues")
+        allowed = (
+            [
+                str(x.value).lower() if type(x.value) is bool else str(x.value)
+                for x in (choices.sequence() or ())
+            ]
+            if choices
+            else []
+        )
+        result[key] = {"type": d["Type"].value, "required": "Default" not in d, "choices": allowed}
+    return result
+
+
+def evaluate(base, roots, inputs):
+    loader = Loader()
+    configured = []
+    schema = {}
+    for root in roots:
+        doc = loader.load(root.template, source_name=root.template.relative_to(base).as_posix())
+        params = descriptors(doc)
+        item = inputs.get(root.id, {})
+        region = item.get("region") or None
+        if region and not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d+", region):
+            raise ValueError("region")
+        values = item.get("parameters", {})
+        if not isinstance(values, dict) or len(values) > 200:
+            raise ValueError("parameters")
+        for name, value in values.items():
+            if name not in params or not isinstance(value, str) or len(value) > 1024:
+                raise ValueError("parameter")
+            if params[name]["choices"] and value not in params[name]["choices"]:
+                raise ValueError("choice")
+            if params[name]["type"] == "Number" and not re.fullmatch(r"-?\d+(?:\.\d+)?", value):
+                raise ValueError("number")
+        name = item.get("stack_name")
+        if name is not None and (
+            not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,127}", name)
+        ):
+            raise ValueError("stack_name")
+        configured.append(
+            replace(root, region=region, parameters=values, stack_name=name or root.stack_name)
+        )
+        schema[root.id] = {
+            "file": root.template.relative_to(base).as_posix(),
+            "region": region,
+            "fields": params,
+        }
+    paths = {}
+    for _ in range(25):
+        graph = resolve(configured, ResolveOptions(base, nested_stack_paths=paths), loader=loader)
+        before = len(paths)
+        for r in graph.resources.values():
+            if r.type != "AWS::CloudFormation::Stack" or r.condition_state == "false":
+                continue
+            key = r.stack_id + "/" + r.logical_id
+            if key in paths:
+                continue
+            url = r.evaluated_properties.property("TemplateURL")
+            if not url or url.kind != "literal":
+                continue
+            mapped = local_template(base, (base / r.source.template).parent, url.value)
+            if mapped:
+                paths[key] = mapped
+        if before == len(paths):
+            break
+    return graph, schema, {k: v.as_posix() for k, v in paths.items()}, loader
+
+
+def strings(node):
+    if node is None:
+        return
+    if isinstance(node.value, str):
+        yield node.value
+    for item in fields(node).values():
+        yield from strings(item)
+    for item in node.sequence() or ():
+        yield from strings(item)
+
+
+def bootstrap(base, graph, loader, result):
+    """Emit conservative startup hints, never command text or resolved parameter values."""
+    import collections
+    import hashlib
+
+    refs = collections.defaultdict(list)
+    for ref in graph.references.values():
+        if ref.status not in ("resolved", "conditional") or len(ref.resolved_target_ids) != 1:
+            continue
+        if "UserData" in ref.path:
+            refs[ref.source_entity].append(ref)
+    ssm = collections.defaultdict(list)
+    secrets = collections.defaultdict(list)
+    for r in graph.resources.values():
+        if (
+            r.type in {"AWS::SSM::Parameter", "AWS::SecretsManager::Secret"}
+            and r.condition_state != "false"
+        ):
+            name = r.evaluated_properties.property("Name")
+            if name and name.kind == "literal" and isinstance(name.value, str):
+                store = ssm if r.type == "AWS::SSM::Parameter" else secrets
+                store[r.stack_id.split("/")[0], name.value].append(r.id)
+    seen = set()
+
+    def record(r, target, op, ref=None, config=False):
+        key = (r.id, target, op, config) if config else (r.id, target, op)
+        if (
+            key in seen
+            or target not in graph.resources
+            or graph.resources[target].condition_state == "false"
+        ):
+            return
+        seen.add(key)
+        result["edges"].append(
+            {
+                "id": "startup-" + hashlib.sha256(repr(key).encode()).hexdigest()[:20],
+                "kind": "CONFIG_REFERENCE" if config else "BOOTSTRAP",
+                "operation": op,
+                "source_id": r.id,
+                "target_id": target,
+                "status": "conditional",
+                "rule_id": "cfn.dynamic_reference" if config else "cfn.userdata",
+                "origin": "automatic",
+                "reference": ref,
+                "evidence_ids": [],
+            }
+        )
+
+    dynamic = re.compile(
+        r"\{\{resolve:(ssm(?:-secure)?|secretsmanager):([A-Za-z0-9/_+=.@-]+)(?::[^{}\r\n]*)?\}\}"
+    )
+    for r in graph.resources.values():
+        if r.condition_state == "false":
+            continue
+        for value in strings(r.properties):
+            for match in dynamic.finditer(value):
+                service, name = match.groups()
+                store = secrets if service == "secretsmanager" else ssm
+                choices = store.get((r.stack_id.split("/")[0], name), [])
+                if len(choices) == 1 and choices[0] != r.id and name != "arn":
+                    record(
+                        r, choices[0], "SecretsManager" if store is secrets else "SSM", config=True
+                    )
+        if (
+            r.type
+            not in {
+                "AWS::EC2::Instance",
+                "AWS::EC2::LaunchTemplate",
+                "AWS::AutoScaling::LaunchConfiguration",
+            }
+            or r.condition_state == "false"
+        ):
+            continue
+        props = fields(r.properties)
+        if r.type == "AWS::EC2::LaunchTemplate":
+            props = fields(props.get("LaunchTemplateData"))
+        script = props.get("UserData")
+        if not script:
+            continue
+        text = "\n".join(
+            line
+            for s in strings(script)
+            for line in s.splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        ops = set()
+        if re.search(r"\bmount\s+.*(?:nfs|efs)", text):
+            ops.add("EFS")
+        if re.search(r"\baws\s+s3(?:api)?\s+|s3://", text):
+            ops.add("S3")
+        if re.search(r"\b(?:mysql|psql|DB_HOST|DATABASE_URL)\b", text, re.IGNORECASE):
+            ops.add("RDS")
+        for ref in refs[r.id]:
+            dest = ref.resolved_target_ids[0]
+            if dest not in graph.resources:
+                continue
+            service = graph.resources[dest].type.partition("::")[2].partition("::")[0]
+            if service in ops:
+                record(r, dest, service, ref.id)
+        if re.search(r"\bcfn-init\b", text):
+            ops.add("cfn-init")
+            doc = loader.docs.get(base / r.source.template)
+            if doc:
+                resources = fields(fields(doc.root).get("Resources"))
+                meta = fields(fields(resources.get(r.logical_id)).get("Metadata"))
+                for part in strings(meta.get("AWS::CloudFormation::Init")):
+                    for line in part.splitlines():
+                        if line.lstrip().startswith("#"):
+                            continue
+                        for match in re.finditer(
+                            r"\baws\s+ssm\s+get-parameters?\b.*?--names?\s+([/\w{}$.-]+)", line
+                        ):
+                            ops.add("SSM")
+
+                            def sub(m, stack=graph.stacks[r.stack_id]):
+                                val = stack.parameters.get(m[1])
+                                return str(val.value) if val and val.kind == "literal" else m[0]
+
+                            name = re.sub(r"\$\{(\w+)\}", sub, match[1])
+                            choices = ssm.get((r.stack_id.split("/")[0], name), [])
+                            if len(choices) == 1:
+                                record(r, choices[0], "SSM")
+        if ops:
+            result["nodes"][r.id]["bootstrap"] = {
+                "operations": sorted(ops),
+                "line": script.source.line,
+            }

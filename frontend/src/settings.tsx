@@ -1,0 +1,848 @@
+import { useEffect, useRef, useState } from "react";
+type Target = {
+  account: string;
+  region: string;
+  profile: string;
+  stacks?: Record<string, string>;
+  plan?: Record<string, string>;
+  mapping: Record<string, string>;
+};
+const providers = {
+  codex: "Codex CLI",
+  openai: "OpenAI API",
+  bedrock: "Amazon Bedrock",
+  mock: "モック",
+};
+type Provider = keyof typeof providers;
+export type Options = {
+  provider: Provider;
+  codex_model: string;
+  openai_model: string;
+  ai_timeout: number;
+  additional: Target[];
+  mode: string;
+  account: string;
+  region: string;
+  profile: string;
+  monthly_usd: string;
+  cache_minutes: number;
+  limit: number;
+  stacks?: Record<string, string>;
+  plan?: Record<string, string>;
+  mapping: Record<string, string>;
+  review_relations?: boolean;
+  investigation: boolean;
+  instruction: string;
+  rounds: number;
+  auto_model: boolean;
+  haiku: string;
+  sonnet: string;
+  opus: string;
+  focus: string;
+  ai: boolean;
+  bedrock_profile: string;
+  bedrock_region: string;
+  bedrock_endpoint: string;
+  bedrock_model: string;
+  input_rate: string;
+  output_rate: string;
+  budget_usd: string;
+};
+type Preview = {
+  stacks: string[];
+  model?: string;
+  intent: string[];
+  nodes: Record<string, string>;
+  endpoint: string | null;
+  requests: unknown[];
+  diagnostics: number;
+};
+type Defaults = {
+  month_total?: string;
+  saved?: Partial<Options>;
+  environment: "company" | "personal";
+  providers: Provider[];
+  region: string;
+  model: string;
+  endpoint: string;
+  snapshot: boolean;
+};
+export async function request<T>(
+  path: string,
+  method = "GET",
+  payload?: unknown,
+): Promise<T> {
+  const prefix =
+    path === "projects"
+      ? "/"
+      : location.pathname.match(/^\/p\/[a-zA-Z0-9_-]+\//)?.[0] || "/";
+  const res = await fetch(prefix + "api/" + path, {
+    method,
+    body: payload ? JSON.stringify(payload) : undefined,
+    headers: {
+      "Content-Type": "application/json",
+      "X-Archscope":
+        document.querySelector<HTMLMetaElement>("meta[name=session]")!.content,
+    },
+  });
+  if (!res.ok)
+    throw Error(
+      (await res.json().catch(() => null))?.detail ||
+        "接続を確認し、画面を再読み込みしてください",
+    );
+  return res.json();
+}
+let draft: Options | undefined;
+export function Settings({
+  cfn,
+  busy,
+  start,
+  close,
+}: {
+  cfn: import("./cloudformation").Inputs;
+  busy: boolean;
+  start: (o: Options) => Promise<void>;
+  close: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [defaults, setDefaults] = useState<Defaults>();
+  const [o, set] = useState<Options>({
+    provider: "bedrock",
+    codex_model: "",
+    openai_model: "",
+    ai_timeout: 300,
+    mode: "local",
+    additional: [],
+    account: "",
+    region: "ap-northeast-1",
+    profile: "",
+    monthly_usd: "",
+    cache_minutes: 0,
+    limit: 1000,
+    mapping: {},
+    investigation: false,
+    instruction: "",
+    rounds: 5,
+    auto_model: false,
+    haiku: "",
+    sonnet: "",
+    opus: "",
+    focus: "",
+    ai: false,
+    bedrock_profile: "",
+    bedrock_region: "ap-northeast-1",
+    bedrock_endpoint: "",
+    bedrock_model: "",
+    input_rate: "",
+    output_rate: "",
+    budget_usd: "1",
+  });
+  const [saved, savedMessage] = useState("");
+  async function saveSettings() {
+    wait(true);
+    alert("");
+    try {
+      await request("preferences", "PUT", o);
+      savedMessage("このプロジェクトに保存しました");
+    } catch (e) {
+      alert(String(e));
+    } finally {
+      wait(false);
+    }
+  }
+  const [preview, show] = useState<Preview>();
+  const [error, alert] = useState("");
+  const [waiting, wait] = useState(false);
+  useEffect(() => {
+    ref.current?.showModal();
+    request<Defaults>("defaults")
+      .then((d) => {
+        setDefaults(d);
+        set(
+          (x) =>
+            draft || {
+              ...x,
+              provider: d.providers[0],
+              region: d.region,
+              bedrock_region: d.region,
+              bedrock_model: d.model,
+              ...d.saved,
+              additional:
+                d.saved?.additional?.map((t) => ({
+                  ...t,
+                  profile: t.profile || "",
+                  mapping: {},
+                })) || [],
+              ai: false,
+              mode: "local",
+            },
+        );
+      })
+      .catch((e) => alert(e.message));
+  }, []);
+  useEffect(() => {
+    if (defaults) draft = o;
+  }, [o, defaults]);
+  const [stage, progress] = useState("");
+  useEffect(() => {
+    if (!busy) {
+      progress("");
+      return;
+    }
+    const timer = setInterval(
+      () =>
+        request<{ stage: string; round: number; cancelled: boolean }>(
+          "progress",
+        )
+          .then((p) =>
+            progress(
+              p.cancelled
+                ? "中断要求済み"
+                : p.stage + (p.round ? " ・ " + p.round + " 回目" : ""),
+            ),
+          )
+          .catch(() => {}),
+      500,
+    );
+    return () => clearInterval(timer);
+  }, [busy]);
+  function update(index: number, p: Partial<Target>) {
+    set((prev) =>
+      index === 0
+        ? { ...prev, ...p }
+        : {
+            ...prev,
+            additional: prev.additional.map((t, i) =>
+              i === index - 1 ? { ...t, ...p } : t,
+            ),
+          },
+    );
+  }
+  const live = o.mode === "inventory" || o.mode === "verify";
+  const [check, checked] = useState("");
+  async function probe() {
+    wait(true);
+    alert("");
+    checked("");
+    try {
+      const result = await request<{ message: string }>(
+        "provider-check",
+        "POST",
+        { ...o, mode: "offline", additional: [] },
+      );
+      checked(result.message);
+    } catch (e) {
+      alert(String(e));
+    } finally {
+      wait(false);
+    }
+  }
+  function patch(p: Partial<Options>) {
+    checked("");
+    savedMessage("");
+    set({ ...o, ...p });
+    show(undefined);
+    alert("");
+  }
+  function field(
+    k: keyof Options,
+    label: string,
+    placeholder = "",
+    numeric = false,
+  ) {
+    return (
+      <label>
+        {label}
+        <input
+          type={numeric ? "number" : "text"}
+          min={numeric ? 0 : undefined}
+          step="any"
+          autoComplete="off"
+          value={String(o[k])}
+          placeholder={placeholder}
+          onChange={(e) =>
+            patch({
+              ...(["account", "region", "profile"].includes(k)
+                ? { mapping: {}, plan: {}, stacks: {} }
+                : {}),
+              [k]: ["limit", "rounds", "cache_minutes", "ai_timeout"].includes(
+                k,
+              )
+                ? Number(e.target.value)
+                : e.target.value,
+            })
+          }
+        />
+      </label>
+    );
+  }
+  function changeTarget(
+    index: number,
+    key: "account" | "profile" | "region",
+    value: string,
+  ) {
+    patch({
+      additional: o.additional.map((t, j) =>
+        index === j
+          ? { ...t, [key]: value, mapping: {}, plan: {}, stacks: {} }
+          : t,
+      ),
+    });
+  }
+  const needsPreview = (live || o.ai) && !preview;
+  const localOnly =
+    o.ai && o.mode === "local" && preview?.requests.length === 0;
+  useEffect(() => {
+    if (preview || error || busy) {
+      const panel = ref.current;
+      if (panel) panel.scrollTop = panel.scrollHeight;
+    }
+  }, [preview, error, busy]);
+  async function inspect() {
+    show(undefined);
+    wait(true);
+    alert("");
+    try {
+      show(
+        await request<Preview>("preview", "POST", {
+          ...o,
+          cfn_inputs: cfn && Object.keys(cfn).length ? cfn : undefined,
+          mode: o.mode === "verify" ? "inventory" : o.mode,
+        }),
+      );
+    } catch (e) {
+      alert(String(e));
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <dialog
+      className="settings"
+      ref={ref}
+      onCancel={(e) => {
+        if (busy || waiting) e.preventDefault();
+        else close();
+      }}
+    >
+      <div className="heading">
+        <h2>
+          解析設定　
+          <small>
+            {defaults?.environment === "personal" ? "個人環境" : "会社環境"}
+          </small>
+        </h2>
+        <button disabled={busy || waiting} onClick={close}>
+          閉じる
+        </button>
+      </div>
+      <fieldset disabled={!defaults || busy || waiting}>
+        <p>
+          接続設定はプロジェクトごとに保存できます。解析方法とAIの有効化、調査指示、照合用IDは保存しません。
+        </p>
+        <h3>AWS 構成の取得</h3>
+        <label>
+          取得方法
+          <select
+            value={o.mode}
+            onChange={(e) => patch({ mode: e.target.value })}
+          >
+            <option value="local">
+              {defaults?.snapshot ? "起動時のスナップショット" : "ローカル解析"}
+            </option>
+            {defaults?.snapshot && (
+              <option value="offline">ローカル解析のみ</option>
+            )}
+            <option value="inventory">AWS から一覧取得</option>
+            <option value="verify">AWS と設計を照合</option>
+          </select>
+        </label>
+        {live && (
+          <>
+            <div className="pairs">
+              {field("account", "アカウント ID", "12桁")}
+              {field("region", "リージョン")}
+              {field("profile", "AWS プロファイル", "既定の認証情報")}
+              {field(
+                "cache_minutes",
+                "AWS キャッシュ（分・0で無効、最大1440）",
+                "",
+                true,
+              )}
+              {field("limit", "API 呼び出し上限（1〜1000）", "", true)}
+            </div>
+            {o.additional.map((t, i) => (
+              <section key={i} className="target">
+                <b>対象 {i + 2}</b>
+                <div className="pairs">
+                  {(["account", "region", "profile"] as const).map((k, j) => (
+                    <label key={k}>
+                      {["アカウント ID", "リージョン", "AWS プロファイル"][j]}
+                      <input
+                        value={t[k]}
+                        onChange={(e) => changeTarget(i, k, e.target.value)}
+                      />
+                    </label>
+                  ))}
+                </div>
+                <button
+                  onClick={() =>
+                    patch({
+                      additional: o.additional.filter((_, j) => i !== j),
+                    })
+                  }
+                >
+                  この対象を削除
+                </button>
+              </section>
+            ))}
+            <button
+              disabled={o.additional.length >= 99}
+              onClick={() =>
+                patch({
+                  additional: [
+                    ...o.additional,
+                    {
+                      account: o.account,
+                      region: "",
+                      profile: o.profile,
+                      mapping: {},
+                    },
+                  ],
+                })
+              }
+            >
+              ＋ AWS 対象を追加
+            </button>
+            <p>
+              呼び出し上限は全対象の合計です。
+              指定したアカウントとリージョンの構成情報を読み取り、履歴に保存します。
+            </p>
+          </>
+        )}
+        {o.mode === "verify" && (
+          <p>
+            物理IDの手入力を優先します。空欄の項目はスタック、Plan、明示名から照合します。タグは候補表示のみです。
+          </p>
+        )}
+        <h3>
+          <label className="inline">
+            <input
+              type="checkbox"
+              checked={o.ai}
+              onChange={(e) =>
+                patch({ ai: e.target.checked, investigation: false })
+              }
+            />{" "}
+            AI による補助解析
+          </label>
+        </h3>
+        {o.ai && (
+          <>
+            <label>
+              AIプロバイダー
+              <select
+                value={o.provider}
+                onChange={(e) =>
+                  patch({
+                    provider: e.target.value as Provider,
+                    input_rate: "",
+                    output_rate: "",
+                  })
+                }
+              >
+                {defaults?.providers.map((k) => (
+                  <option key={k} value={k}>
+                    {providers[k]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {o.provider === "bedrock" && (
+              <>
+                {" "}
+                <div className="pairs">
+                  {field(
+                    "bedrock_profile",
+                    "Bedrock プロファイル",
+                    "既定の認証情報",
+                  )}
+                  {field("bedrock_region", "Bedrock リージョン")}
+                </div>
+                {field(
+                  "bedrock_endpoint",
+                  "Runtime エンドポイント（任意）",
+                  defaults?.endpoint || "https://vpce-…",
+                )}
+                <p>
+                  空欄時の接続先　{defaults?.endpoint || "リージョン標準"}
+                  。指定先で失敗しても自動で切り替えません。
+                </p>
+              </>
+            )}
+            {o.provider === "codex" && (
+              <>
+                <p>
+                  このPCのChatGPTログインを使用します。対象ファイルは渡さず、匿名化した情報をCodexに送信します。利用量はトークン数で表示します。
+                </p>
+                {field(
+                  "codex_model",
+                  "Codex モデル（任意）",
+                  "CLI の既定モデル",
+                )}
+              </>
+            )}
+            {o.provider === "openai" && (
+              <>
+                <p>
+                  サーバー側の OPENAI_API_KEY を使用します。ChatGPT
+                  の契約とは別に課金されます。
+                </p>
+                {field("openai_model", "OpenAI モデル ID")}
+              </>
+            )}
+            {o.provider === "mock" && (
+              <p>AIへの送信はありません。推定候補を空で返します。</p>
+            )}
+            {(o.provider === "openai" || o.provider === "codex") &&
+              field("ai_timeout", "1回のタイムアウト（5〜900秒）", "", true)}
+            <label className="inline">
+              <input
+                type="checkbox"
+                checked={!!o.review_relations}
+                onChange={(e) => patch({ review_relations: e.target.checked })}
+              />
+              条件付きIaC参照とPHPの動的接続も確認（SDK候補と合わせて先頭32件まで追加）
+            </label>
+            <label className="inline">
+              <input
+                type="checkbox"
+                checked={o.investigation}
+                onChange={(e) =>
+                  patch({ investigation: e.target.checked, focus: "" })
+                }
+              />
+              自律調査（単一対象）
+            </label>
+            {field(
+              "instruction",
+              "追加指示（例　DBの接続経路を調べる、SDKの呼び出しを要約）",
+            )}
+            {o.investigation && (
+              <>
+                {field("rounds", "最大ラウンド数（1〜10）", "", true)}
+                <p>
+                  Python・PHP・JS・TSの匿名化した操作情報と、照合済みAWSリソースの構成件数を使って再調査します。指示は端末内で分類し、原文は送信しません。
+                </p>
+              </>
+            )}
+            {o.provider === "bedrock" && (
+              <>
+                {" "}
+                <label className="inline">
+                  <input
+                    type="checkbox"
+                    checked={o.auto_model}
+                    onChange={(e) => patch({ auto_model: e.target.checked })}
+                  />
+                  Claude 5.5 を用途で自動選択
+                </label>
+                {o.auto_model ? (
+                  <>
+                    {field("haiku", "Haiku 5.5 ・分類と要約用 ID")}
+                    {field("sonnet", "Sonnet 5.5 ・通常解析用 ID")}
+                    {field("opus", "Opus 5.5 ・自律調査用 ID")}
+                    <p>今回選ばれるモデルの単価を入力してください。</p>
+                  </>
+                ) : (
+                  field(
+                    "bedrock_model",
+                    "モデル ID または推論プロファイル ID",
+                    "利用可能な Claude の ID",
+                  )
+                )}
+              </>
+            )}
+            {(o.provider === "bedrock" || o.provider === "openai") && (
+              <div className="pairs">
+                {field("input_rate", "入力 USD / 100万トークン", "", true)}
+                {field("output_rate", "出力 USD / 100万トークン", "", true)}
+                {field(
+                  "monthly_usd",
+                  "月額推論予算 USD（空欄で上限なし）",
+                  "",
+                  true,
+                )}
+                <small>
+                  今月の推定・予約額（UTC） {defaults?.month_total} USD
+                </small>
+                {field("budget_usd", "今回の推論予算 USD", "", true)}
+              </div>
+            )}
+            <button type="button" onClick={probe}>
+              {o.provider === "codex" ? "ログイン確認" : "接続テスト"}
+            </button>
+            {check && <p role="status">{check}</p>}
+            <p>
+              対象は Python・PHP・JS・TS の未確定な SDK
+              操作です。候補がある場合に匿名IDと操作名を送ります。入力の全文は送信しません。
+            </p>
+          </>
+        )}
+        {preview && (
+          <section className="summary">
+            <b>送信前の確認</b>
+            <p>
+              リソース {Object.keys(preview.nodes).length} 件 ・ 診断{" "}
+              {preview.diagnostics} 件
+            </p>
+            {o.mode === "verify" &&
+              [o, ...o.additional].map((target, index) => (
+                <div key={index}>
+                  <h3>
+                    {target.account} / {target.region}
+                  </h3>
+                  {preview.stacks.map((s) => (
+                    <label key={s}>
+                      スタック名 ・ {s.split("__").pop()}
+                      <input
+                        placeholder="CloudFormation デプロイ名（任意）"
+                        value={target.stacks?.[s] || ""}
+                        onChange={(e) => {
+                          const stacks = { ...target.stacks };
+                          if (e.target.value.trim())
+                            stacks[s] = e.target.value.trim();
+                          else delete stacks[s];
+                          update(index, { stacks });
+                        }}
+                      />
+                    </label>
+                  ))}
+                  <label>
+                    Terraform Plan JSON（任意）・ ID抽出{" "}
+                    {Object.keys(target.plan || {}).length} 件
+                    <input
+                      type="file"
+                      accept=".json"
+                      onChange={async (e) => {
+                        const file = e.currentTarget.files?.[0];
+                        update(index, { plan: {} });
+                        if (!file) return;
+                        wait(true);
+                        try {
+                          const root = JSON.parse(await file.text())
+                            .planned_values.root_module;
+                          const plan: Record<string, string> = {};
+                          type Module = {
+                            resources?: {
+                              mode: string;
+                              type: string;
+                              address: string;
+                              values?: Record<string, unknown>;
+                              sensitive_values?:
+                                Record<string, unknown> | boolean;
+                            }[];
+                            child_modules?: Module[];
+                          };
+                          function visit(m: Module) {
+                            for (const r of m.resources || []) {
+                              if (
+                                r.mode !== "managed" ||
+                                !r.type.startsWith("aws_") ||
+                                r.sensitive_values === true
+                              )
+                                continue;
+                              for (const k of ["arn", "id"]) {
+                                const v = r.values?.[k];
+                                if (
+                                  typeof v === "string" &&
+                                  v &&
+                                  !(r.sensitive_values && r.sensitive_values[k])
+                                ) {
+                                  plan[r.address] = v;
+                                  break;
+                                }
+                              }
+                            }
+                            m.child_modules?.forEach(visit);
+                          }
+                          visit(root);
+                          update(index, { plan });
+                          alert("");
+                        } catch {
+                          alert("Plan JSON を読み込めません");
+                        } finally {
+                          wait(false);
+                        }
+                      }}
+                    />
+                  </label>
+                  {Object.entries(preview.nodes).map(([id, label]) => (
+                    <label key={id}>
+                      {label} ・ {id.split("#")[0]}
+                      <input
+                        placeholder="物理 ID または ARN（空欄は自動）"
+                        value={target.mapping[id] || ""}
+                        onChange={(e) => {
+                          const m = { ...target.mapping };
+                          if (e.target.value.trim())
+                            m[id] = e.target.value.trim();
+                          else delete m[id];
+                          set(
+                            index === 0
+                              ? { ...o, mapping: m }
+                              : {
+                                  ...o,
+                                  additional: o.additional.map((t, j) =>
+                                    j === index - 1 ? { ...t, mapping: m } : t,
+                                  ),
+                                },
+                          );
+                        }}
+                      />
+                    </label>
+                  ))}
+                </div>
+              ))}
+            {live && (
+              <p>
+                AWS　
+                {[o, ...o.additional]
+                  .map((t) => t.account + " / " + t.region)
+                  .join("、")}{" "}
+                ・ 合計最大 {o.limit} 回
+              </p>
+            )}
+            {o.ai && (
+              <>
+                <p>
+                  {providers[o.provider]}　{preview.model} ・{" "}
+                  {preview.intent.join(" / ")} ・ {preview.endpoint} ・ 候補{" "}
+                  {preview.requests.length} 件
+                </p>
+                {o.investigation && (
+                  <label>
+                    調査対象
+                    <select
+                      value={o.focus}
+                      onChange={(e) => set({ ...o, focus: e.target.value })}
+                    >
+                      <option value="">全候補</option>
+                      {Object.entries(preview.nodes).map(([id, label]) => (
+                        <option key={id} value={id}>
+                          {label} ・ {id.split("#")[0]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {preview.requests.length ? (
+                  <pre>{JSON.stringify(preview.requests, null, 2)}</pre>
+                ) : (
+                  <p>
+                    {o.investigation
+                      ? "コード候補なし。照合済みの対応リソースがあれば調査します。"
+                      : "候補がないため推論しません。"}
+                  </p>
+                )}
+              </>
+            )}
+          </section>
+        )}
+      </fieldset>
+      {saved && <p role="status">{saved}</p>}
+      {busy && (
+        <div role="status">
+          {!o.ai && !live && stage}
+          <button
+            onClick={() =>
+              request("cancel", "POST").catch(() =>
+                alert("中断できませんでした"),
+              )
+            }
+          >
+            {o.investigation ? "AI調査を中断" : "解析を中断"}
+          </button>
+        </div>
+      )}
+      {error && <p role="alert">{error}</p>}
+      <div className="heading run-actions">
+        {(o.ai || live) && !error && (
+          <div className="run-note" role="status">
+            {busy ? (
+              stage || "解析を開始しています…"
+            ) : waiting ? (
+              "確認中…"
+            ) : needsPreview ? (
+              "まずプレビューで対象を確認してください。外部への送信はありません。"
+            ) : localOnly ? (
+              <>
+                AI候補は0件です。ローカル解析のみ実行できます。
+                {!o.review_relations && (
+                  <button
+                    type="button"
+                    onClick={() => patch({ review_relations: true })}
+                  >
+                    条件付きIaC参照とPHPの動的接続を確認対象に追加
+                  </button>
+                )}
+              </>
+            ) : o.ai ? (
+              <>
+                AI候補 {preview?.requests.length}{" "}
+                件。送信内容を確認してから実行してください。
+              </>
+            ) : (
+              "照会対象を確認してから実行してください。"
+            )}
+          </div>
+        )}
+        <button disabled={busy || waiting || !defaults} onClick={saveSettings}>
+          設定を保存
+        </button>
+        <button
+          className={needsPreview ? "primary" : ""}
+          onClick={inspect}
+          disabled={!defaults || busy || waiting}
+        >
+          {waiting ? "確認中…" : "プレビュー（通信なし）"}
+        </button>
+        {!needsPreview && (
+          <button
+            className="primary"
+            disabled={busy || waiting || !defaults}
+            onClick={async () => {
+              alert("");
+              try {
+                await start(
+                  localOnly
+                    ? {
+                        ...o,
+                        ai: false,
+                        investigation: false,
+                        focus: "",
+                        review_relations: false,
+                      }
+                    : o,
+                );
+                close();
+              } catch (e) {
+                alert(String(e));
+              }
+            }}
+          >
+            {busy
+              ? "解析中…"
+              : localOnly
+                ? "AIなしで解析を実行"
+                : live || o.ai
+                  ? live
+                    ? "AWS を利用して実行"
+                    : providers[o.provider] + " で実行"
+                  : "ローカル解析を実行"}
+          </button>
+        )}
+      </div>
+    </dialog>
+  );
+}

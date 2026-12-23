@@ -1,0 +1,11 @@
+project: storefront
+environment: dev
+repositories:
+  - id: network
+    path: network
+    roots:
+      - {id: infra, kind: cfn, path: network.yaml}
+  - id: orders
+    path: orders
+    roots:
+      - {id: infra, kind: terraform, path: tf}

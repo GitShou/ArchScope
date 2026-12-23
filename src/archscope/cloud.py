@@ -1,0 +1,215 @@
+"""Web-only settings. Never accept credentials or endpoint URLs from analyzed files."""
+
+import os
+import re
+from typing import Literal
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+
+from .assist import prepare
+from .aws import ERRORS, collect, compare
+from .bedrock import enrich
+from .investigate import Progress, intent, investigate
+from .limits import inventory
+from .providers import record, select
+
+
+class Target(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    account: str = ""
+    region: str = ""
+    profile: str | None = None
+    stacks: dict[str, str] = Field(default_factory=dict, max_length=100)
+    plan: dict[str, str] = Field(default_factory=dict)
+    mapping: dict[str, str] = Field(default_factory=dict)
+
+    def validate_target(self):
+        if not re.fullmatch(r"[0-9]{12}", self.account) or not re.fullmatch(
+            r"[a-z]{2}(-[a-z]+)+-[0-9]+", self.region
+        ):
+            raise HTTPException(
+                422, "AWSアカウントは12桁、リージョンは ap-northeast-1 等で指定してください"
+            )
+
+
+class CfnInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    region: str = Field(default="", max_length=40)
+    parameters: dict[str, str] = Field(default_factory=dict, max_length=200)
+
+
+class Options(Target):
+    cfn_inputs: dict[str, CfnInput] = Field(default_factory=dict, max_length=200)
+    cache_minutes: int = Field(default=0, ge=0, le=1440)
+    monthly_usd: str = Field(default="", pattern=r"^(?:[0-9]{1,7}(?:\.[0-9]{1,6})?)?$")
+    mode: Literal["local", "offline", "inventory", "verify"] = "local"
+    limit: int = Field(default=1000, ge=1, le=1000)
+    additional: list[Target] = Field(default_factory=list, max_length=99)
+    provider: Literal["bedrock", "openai", "codex", "mock", ""] = ""
+    codex_model: str = ""
+    openai_model: str = ""
+    ai_timeout: int = Field(default=300, ge=5, le=900)
+    ai: bool = False
+    bedrock_profile: str | None = None
+    bedrock_region: str = ""
+    bedrock_endpoint: str | None = None
+    bedrock_model: str = ""
+    input_rate: str = ""
+    output_rate: str = ""
+    budget_usd: str = ""
+
+    review_relations: bool = False
+    investigation: bool = False
+    instruction: str = Field(default="", max_length=500)
+    rounds: int = Field(default=5, ge=1, le=10)
+    focus: str = ""
+    auto_model: bool = False
+    haiku: str = ""
+    sonnet: str = ""
+    opus: str = ""
+
+    def check(self, env="company"):
+        if self.mode in ("inventory", "verify"):
+            targets = [self, *self.additional]
+            for target in targets:
+                target.validate_target()
+                if self.mode == "verify" and (
+                    not all(target.mapping.values())
+                    or any(
+                        not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,127}", x)
+                        for x in target.stacks.values()
+                    )
+                ):
+                    raise HTTPException(422, "物理IDまたはスタック名を確認してください")
+            if len({(t.account, t.region) for t in targets}) != len(targets):
+                raise HTTPException(422, "同じアカウントとリージョンが重複しています")
+            if self.limit < len(targets):
+                raise HTTPException(422, "API上限を対象数以上に設定してください")
+        if self.investigation and (not self.ai or self.additional):
+            raise HTTPException(422, "自律調査ではAIを有効にして単一対象を指定してください")
+        if self.ai:
+            model = self.bedrock_model
+            if self.auto_model:
+                model = (
+                    self.opus
+                    if self.investigation
+                    else self.haiku
+                    if "summary" in intent(self.instruction)
+                    else self.sonnet
+                )
+            effective = self.model_copy(
+                update={
+                    "bedrock_model": model,
+                    "bedrock_endpoint": self.bedrock_endpoint
+                    or os.getenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME"),
+                    "bedrock_profile": self.bedrock_profile or None,
+                }
+            )
+            try:
+                return select(effective, env)
+            except ValueError as exc:
+                raise HTTPException(
+                    422, "この環境で許可されたAI接続先・モデル・単価・予算を確認してください"
+                ) from exc
+        return None
+
+
+def preview(data, opts, runtime):
+    return {
+        "stacks": sorted(
+            {
+                n["stack_id"]
+                for n in data["nodes"].values()
+                if n.get("stack_id") and not n.get("input_type")
+            }
+        ),
+        "nodes": {
+            k: n["logical_id"] for k, n in data["nodes"].items() if not n["type"].startswith("CI::")
+        },
+        "endpoint": (runtime.url or "リージョン標準") if runtime else None,
+        "provider": runtime.provider if runtime else None,
+        "model": runtime.model if runtime else None,
+        "intent": intent(opts.instruction),
+        "requests": prepare(data.get("candidates", [])) if opts.ai else [],
+        "diagnostics": len(data["diagnostics"]),
+    }
+
+
+def execute(data, opts, runtime, repo=None, progress=None):
+    progress = progress or Progress()
+    progress.stage = "AWS 構成取得"
+    if opts.focus and opts.investigation and opts.focus not in data["nodes"]:
+        raise HTTPException(422, "調査対象を選び直してください")
+    if opts.mode in ("inventory", "verify"):
+        targets = [opts, *opts.additional]
+        if opts.mode == "verify" and any(set(t.mapping) - data["nodes"].keys() for t in targets):
+            raise HTTPException(422, "照合対象が変わりました。再度プレビューしてください")
+        remaining = opts.limit
+        results = []
+        for index, target in enumerate(targets):
+            progress.check()
+            # Divide remaining calls fairly. Reserve the full slice on a failed attempt.
+            allowance = remaining // (len(targets) - index)
+            scope = f"{target.account}/{target.region}"
+            try:
+                snap = inventory(collect, opts, target, allowance, progress)
+            except InterruptedError:
+                raise
+            except (ValueError, *ERRORS) as exc:
+                if len(targets) == 1:
+                    if isinstance(exc, ValueError):
+                        raise HTTPException(
+                            422, "AWSアカウントが認証先と一致しません。照会を中止しました"
+                        ) from exc
+                    raise HTTPException(
+                        502, "AWSの認証先、プロファイルまたは接続を確認してください"
+                    ) from exc
+                data["diagnostics"].append(
+                    {"severity": "warning", "code": "AWS_TARGET_FAILED", "scope": scope}
+                )
+                results.append(
+                    {
+                        "account": target.account,
+                        "region": target.region,
+                        "error": type(exc).__name__,
+                    }
+                )
+                remaining -= allowance
+                continue
+            remaining -= snap.get("calls", allowance)
+            item = {"account": target.account, "region": target.region, "inventory": snap}
+            if opts.mode == "verify":
+                item["comparison"] = compare(
+                    data["nodes"], snap, target.mapping, target.stacks, target.plan
+                )
+            for kind, state in snap["coverage"].items():
+                if state != "complete":
+                    data["diagnostics"].append(
+                        {"severity": "warning", "code": "INCOMPLETE", "scope": scope + " " + kind}
+                    )
+            results.append(item)
+        if opts.additional:
+            data["targets"] = results
+        else:
+            data["inventory"] = results[0]["inventory"]
+            if "comparison" in results[0]:
+                data["comparison"] = results[0]["comparison"]
+    if runtime:
+        progress.check()
+        progress.stage = runtime.provider + " 解析"
+        if opts.investigation:
+            runtime.check_cancel = progress.check
+            investigate(data, opts, runtime, repo, progress)
+        else:
+            if opts.instruction:
+                enrich(data, runtime, intent(opts.instruction))
+            else:
+                enrich(data, runtime)
+            if "summary" in intent(opts.instruction):
+                from collections import Counter
+
+                data["operation_summary"] = dict(
+                    Counter(item["operation"] for item in data["inferred"])
+                )
+        record(data, runtime)

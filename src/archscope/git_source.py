@@ -1,0 +1,150 @@
+"""Explicit HTTPS-only public GitHub snapshots. No checkout, project hooks or builds."""
+
+import hashlib
+import os
+import re
+import subprocess
+import tempfile
+import zipfile
+from pathlib import Path
+
+URL = r"https://github\.com/[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,99}"
+SHA = r"[a-f0-9]{40}"
+
+
+def run_git(root, *args, out=None):
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper()
+        in {"PATH", "SYSTEMROOT", "TEMP", "TMP", "WINDIR", "LOCALAPPDATA", "PROGRAMFILES"}
+    }
+    env.update(
+        HOME=str(root),
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_TERMINAL_PROMPT="0",
+        GIT_ALLOW_PROTOCOL="https",
+        GIT_LFS_SKIP_SMUDGE="1",
+    )
+    proc = subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.hooksPath=" + os.devnull,
+            "-c",
+            "http.followRedirects=false",
+            "-c",
+            "credential.helper=",
+            *args,
+        ],
+        cwd=root,
+        env=env,
+        timeout=120,
+        check=True,
+        stdin=subprocess.DEVNULL,
+        stdout=out or subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    return proc.stdout.decode().strip() if out is None else ""
+
+
+def export(archive, base):
+    total = 0
+    with zipfile.ZipFile(archive) as z:
+        if len(z.infolist()) > 100000:
+            raise ValueError
+        for item in z.infolist():
+            name = item.filename
+            if item.is_dir() or (item.external_attr >> 16) & 0o170000 == 0o120000:
+                continue
+            parts = name.split("/")
+            if (
+                "\\" in name
+                or ":" in name
+                or any(
+                    not p
+                    or p in {".", ".."}
+                    or p.rstrip(" .") != p
+                    or re.fullmatch(
+                        r"(con|prn|aux|nul|com\d|lpt\d)", p.split(".")[0], re.IGNORECASE
+                    )
+                    for p in parts
+                )
+            ):
+                raise ValueError
+            if any(
+                p.lower() in {".git", ".aws", "node_modules", ".terraform", ".venv"} for p in parts
+            ):
+                continue
+            if (
+                Path(name).suffix.lower()
+                not in {
+                    ".tf",
+                    ".py",
+                    ".js",
+                    ".ts",
+                    ".php",
+                    ".json",
+                    ".yaml",
+                    ".yml",
+                    ".toml",
+                    ".ini",
+                    ".sh",
+                    ".ps1",
+                    ".sql",
+                }
+                and parts[-1] != "Dockerfile"
+            ):
+                continue
+            if item.file_size > 4 * 1024**2:
+                continue
+            total += item.file_size
+            if total > 256 * 1024**2:
+                raise ValueError
+            dest = base / name
+            if not dest.resolve().is_relative_to(base):
+                raise ValueError
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with dest.open("xb") as f:
+                f.write(z.read(item))
+
+
+def sync(root, url, branch, commit):
+    if (
+        not re.fullmatch(URL, url)
+        or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,119}", branch)
+        or ".." in branch
+        or commit
+        and not re.fullmatch(SHA, commit)
+    ):
+        raise ValueError
+    url = url.removesuffix(".git") + ".git"
+    cache = root / hashlib.sha256(url.encode()).hexdigest()
+    cache.mkdir(exist_ok=True, parents=True)
+    bare = cache / "mirror.git"
+    if not bare.exists():
+        with tempfile.TemporaryDirectory(dir=cache) as temp:
+            run_git(Path(temp), "clone", "--bare", "--no-tags", "--", url, "mirror.git")
+            (Path(temp) / "mirror.git").rename(bare)
+    else:
+        run_git(bare, "fetch", "--no-tags", url, "+refs/heads/*:refs/heads/*", "--prune")
+    ref = "refs/heads/" + branch
+    head = run_git(bare, "rev-parse", "--verify", ref + "^{commit}")
+    if not re.fullmatch(SHA, head):
+        raise ValueError
+    if commit:
+        run_git(bare, "merge-base", "--is-ancestor", commit, head)
+    sha = commit or head
+    dest = cache / sha
+    if not dest.exists():
+        with tempfile.TemporaryDirectory(dir=cache) as folder:
+            archive = Path(folder) / "files.zip"
+            with archive.open("wb") as file:
+                run_git(bare, "archive", "--format=zip", sha, out=file)
+            tree = Path(folder) / "tree"
+            tree.mkdir()
+            export(archive, tree)
+            tree.rename(dest)
+    return dest, sha

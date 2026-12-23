@@ -1,0 +1,6 @@
+project: demoA
+repositories:
+  - {id: infra, path: infra}
+  - {id: api, path: api}
+  - {id: client, path: client}
+

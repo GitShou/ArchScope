@@ -1,0 +1,173 @@
+import type { Graph, Link } from "./main";
+export const names = [
+  "システム",
+  "AWS",
+  "ネットワーク",
+  "アプリケーション",
+  "データフロー",
+  "外部接続",
+  "IAM 関連",
+  "監視",
+  "CI/CD",
+  "AWS 設定差分",
+  "影響範囲",
+];
+const types: Record<number, RegExp> = {
+  1: /^AWS::/,
+  2: /^AWS::(EC2|ElasticLoadBalancingV2?|Route53|CloudFront|NetworkFirewall|GlobalAccelerator|DirectConnect)::/,
+  3: /^CI::(Code|Endpoint|Kubernetes)::|^AWS::(Lambda|Serverless|ECS|EKS|ApiGatewayV2?|AppRunner|StepFunctions|Batch|ElasticBeanstalk|EC2::Instance)/,
+  5: /^AWS::(CloudFront|Route53|ApiGatewayV2?|GlobalAccelerator|DirectConnect|EC2::(InternetGateway|VPNConnection|VPCPeeringConnection))|^External::|^CI::Endpoint::(HTTP|DB)/,
+  6: /^AWS::(IAM|SSO|IdentityStore)::/,
+  7: /^AWS::(CloudWatch|Logs|XRay|CloudTrail|Config|Grafana|APS|ApplicationInsights|Synthetics)::/,
+  8: /^AWS::(CodePipeline|CodeBuild|CodeDeploy|CodeCommit|CodeStar|ECR)::|^CI::(?!Code::|Endpoint::|Kubernetes::)/,
+};
+export function visible(
+  g: Graph,
+  lines: Link[],
+  view: number,
+  selected: string,
+) {
+  const keep = new Set<string>();
+  if (view === 4) {
+    lines = lines.filter(
+      (x) =>
+        x.src ||
+        /^(条件付き )?(起動時|DATA_ACCESS|TRAFFIC|EVENT|TRIGGER|PUBLISH|HTTP|TCP|UDP|TLS|DB|SQL|サービスDNS|ラベル一致)/.test(
+          x.label,
+        ),
+    );
+    for (const x of lines) {
+      keep.add(x.a);
+      keep.add(x.b);
+    }
+  } else if (view === 9) {
+    for (const c of g.comparison || [])
+      if (
+        ["changed", "not_found"].includes(c.status) ||
+        c.instances?.some((i) => i.status === "changed")
+      )
+        keep.add(c.node);
+  } else if (view === 10) {
+    if (g.nodes[selected]) keep.add(selected);
+    for (const direction of ["a", "b"] as const) {
+      const next = new Map<string, string[]>();
+      for (const x of lines) {
+        const key = x[direction];
+        if (!next.has(key)) next.set(key, []);
+        next.get(key)!.push(x[direction === "a" ? "b" : "a"]);
+      }
+      const reached = new Set(keep.has(selected) ? [selected] : []);
+      for (const id of reached)
+        for (const dest of next.get(id) || []) {
+          reached.add(dest);
+          keep.add(dest);
+        }
+    }
+  } else {
+    for (const n of Object.values(g.nodes))
+      if (!view || types[view]?.test(n.type)) keep.add(n.id);
+  }
+  if ([3, 5, 6, 7, 8, 9].includes(view)) {
+    const seeds = new Set(keep);
+    for (const x of lines)
+      if (seeds.has(x.a) || seeds.has(x.b)) {
+        keep.add(x.a);
+        keep.add(x.b);
+      }
+  }
+  const nodes = Object.fromEntries(
+    Object.entries(g.nodes).filter(([id]) => keep.has(id)),
+  );
+  return { nodes, lines: lines.filter((x) => nodes[x.a] && nodes[x.b]) };
+}
+
+export function overview(
+  input: { nodes: Graph["nodes"]; lines: Link[] },
+  query: string,
+  nearby = false,
+) {
+  const q = query.trim().toLowerCase();
+  const entries = Object.values(input.nodes).filter(
+    (n) =>
+      !q ||
+      [
+        n.logical_id,
+        n.type,
+        n.annotation?.label,
+        n.repository,
+        n.source?.template,
+      ].some((v) => v?.toLowerCase().includes(q)),
+  );
+  if (nearby && q) {
+    const matches = new Set(entries.map((n) => n.id));
+    const neighbors = new Set<string>();
+    for (const { a, b } of input.lines) {
+      if (matches.has(a) && !matches.has(b)) neighbors.add(b);
+      if (matches.has(b) && !matches.has(a)) neighbors.add(a);
+    }
+    for (const id of neighbors)
+      if (input.nodes[id]) entries.push(input.nodes[id]);
+  }
+  const total = entries.length;
+  if (total <= 250) {
+    if (!q) return { ...input, total, summary: false };
+    const nodes = Object.fromEntries(entries.map((n) => [n.id, n]));
+    return {
+      nodes,
+      lines: input.lines.filter((x) => nodes[x.a] && nodes[x.b]),
+      total,
+      summary: false,
+    };
+  }
+  const nodes: Graph["nodes"] = {};
+  const ids = new Map<string, string>();
+  const counts = new Map<string, number>();
+  const keys = new Map<string, string>();
+  const members: Record<string, string[]> = {};
+  for (const n of entries) {
+    const split = n.type.split("::");
+    const key =
+      split[0] === "AWS"
+        ? split[1] || "AWS"
+        : split[0] === "CI"
+          ? split[1]
+          : "その他";
+    const category = keys.has(key) || keys.size < 48 ? key : "その他";
+    const id = keys.get(category) || "aggregate-" + keys.size;
+    keys.set(category, id);
+    ids.set(n.id, id);
+    (members[id] ??= []).push(n.id);
+    counts.set(id, (counts.get(id) || 0) + 1);
+    if (!nodes[id])
+      nodes[id] = {
+        id,
+        logical_id: category,
+        type: "Summary::" + category + "::集約",
+        source: { template: "サービス集約" },
+      };
+  }
+  for (const n of Object.values(nodes))
+    n.logical_id += " ・ " + counts.get(n.id) + " 件";
+  const edges = new Map<string, Link>();
+  const totals = new Map<string, number>();
+  for (const x of input.lines) {
+    const a = ids.get(x.a),
+      b = ids.get(x.b);
+    if (!a || !b || a === b) continue;
+    const key = a + "/" + b;
+    totals.set(key, (totals.get(key) || 0) + 1);
+    if (!edges.has(key)) edges.set(key, { a, b, label: "" });
+    const item = edges.get(key)!;
+    if (x.conditional) item.conditional = true;
+    if (x.inferred) item.inferred = true;
+  }
+  const lines = Array.from(edges, ([key, x]) => ({
+    ...x,
+    label:
+      totals.get(key) +
+      " 件" +
+      (x.conditional ? " 条件含む" : "") +
+      (x.inferred ? " 推定含む" : ""),
+  }));
+  return { nodes, lines, total, summary: true, members };
+}

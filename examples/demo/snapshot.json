@@ -1,0 +1,7 @@
+{
+ "coverage":{"AWS::EC2::Instance":"complete","AWS::EC2::VPC":"complete","AWS::EC2::Subnet":"partial"},
+ "items":[
+ {"type":"AWS::EC2::Instance","id":"i-demo","properties":{"InstanceType":"t3.large"}},
+ {"type":"AWS::EC2::VPC","id":"vpc-demo","properties":{"CidrBlock":"10.1.0.0/16"}}
+ ]
+}

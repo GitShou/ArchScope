@@ -1,0 +1,253 @@
+{
+  "repos": {
+    "retail": [
+      "aws-containers/retail-store-sample-app",
+      "d7a380b843e0759e58754f74188ea18252a51415"
+    ],
+    "vpc": [
+      "terraform-aws-modules/terraform-aws-vpc",
+      "de96717ffa9ef9315ea14687055c0d53f85db5c6"
+    ],
+    "patterns": [
+      "aws-samples/serverless-patterns",
+      "d6b7ed3ad50f89a72dcb2f922d395b85be749f9b"
+    ],
+    "wordpress": [
+      "aws-samples/aws-refarch-wordpress",
+      "ad192b9605b988643e8cb381fc7293da05d0ffad"
+    ],
+    "moodle": [
+      "aws-samples/aws-refarch-moodle",
+      "dbb43e629d207b148ab4c69dd9c42283f6549702"
+    ],
+    "wordpress-core": [
+      "WordPress/WordPress",
+      "ba9e7f97f08a7fbb88fbfa35641bcc230500b37a"
+    ],
+    "moodle-core": [
+      "moodle/moodle",
+      "1b2d270397613a3889a24f59be0ee6d0292a7556"
+    ]
+  },
+  "cases": [
+    {
+      "id": "retail",
+      "repo": "retail",
+      "prefix": "terraform/",
+      "sha256": "c3bec34795b30fcebfe8ddc920ab5892d70a508b046d9efc60abb6cbc53fa7ab"
+    },
+    {
+      "id": "vpc",
+      "repo": "vpc",
+      "prefix": "",
+      "sha256": "ed9319d9359a772d5f51981fc9eb4852d547923d888716afa846c97c7e18526a"
+    },
+    {
+      "id": "apigw-lambda-dynamodb-python",
+      "repo": "patterns",
+      "path": "apigw-lambda-dynamodb/python/sam/template.yaml",
+      "sha256": "a05ff27ce01786257699d7ebd5df94d98667ff1481fb306763950e5b115748ed",
+      "gold": {
+        "nodes": [
+          "LambdaFunction",
+          "DynamoDBTable"
+        ],
+        "edges": [
+          [
+            "LambdaFunction",
+            "DynamoDBTable"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "eventbridge-lambda-nodejs",
+      "repo": "patterns",
+      "path": "eventbridge-lambda/nodejs/sam/template.yaml",
+      "sha256": "00fa87a05d86473eaaa3b0fc1644781e25fdd659cd67ab01b07b5ba395d80a23",
+      "gold": {
+        "nodes": [
+          "ConsumerFunction"
+        ],
+        "edges": []
+      }
+    },
+    {
+      "id": "lambda-dynamodb-nodejs",
+      "repo": "patterns",
+      "path": "lambda-dynamodb/nodejs/sam/template.yaml",
+      "sha256": "9c1b86a21079c6dab296cdc8ab8ca0707fc94518fe5404a74dbbbb4d528fb3d3",
+      "gold": {
+        "nodes": [
+          "LambdaPutDynamoDB",
+          "DynamoTable"
+        ],
+        "edges": [
+          [
+            "LambdaPutDynamoDB",
+            "DynamoTable"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "lambda-sns-nodejs",
+      "repo": "patterns",
+      "path": "lambda-sns/nodejs/sam/template.yaml",
+      "sha256": "ad1385655cdef6dd27a525c272a26b8cdde2a989acc9b193b87a3878f414ec61",
+      "gold": {
+        "nodes": [
+          "TopicPublisherFunction",
+          "MySnsTopic"
+        ],
+        "edges": [
+          [
+            "TopicPublisherFunction",
+            "MySnsTopic"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "lambda-sqs-nodejs",
+      "repo": "patterns",
+      "path": "lambda-sqs/nodejs/sam/template.yaml",
+      "sha256": "ac70553f4ba6f026d6f2965c186ac8a8bd9df181f6e243d768f56fda1ff49390",
+      "gold": {
+        "nodes": [
+          "QueuePublisherFunction",
+          "MySqsQueue"
+        ],
+        "edges": [
+          [
+            "QueuePublisherFunction",
+            "MySqsQueue"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "sqs-lambda-nodejs",
+      "repo": "patterns",
+      "path": "sqs-lambda/nodejs/sam/template.yaml",
+      "sha256": "bebf157df4f99b8f0eec82a8dee92d18b7662877a1dc7df894396db389bc85c3",
+      "gold": {
+        "nodes": [
+          "ProcessorFunction",
+          "ProcessingQueue",
+          "ProcessingDLQ"
+        ],
+        "edges": [
+          [
+            "ProcessorFunction",
+            "ProcessingQueue"
+          ],
+          [
+            "ProcessorFunction",
+            "ProcessingDLQ"
+          ],
+          [
+            "ProcessingQueue",
+            "ProcessingDLQ"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "sqs-lambda-python",
+      "repo": "patterns",
+      "path": "sqs-lambda/python/sam/template.yaml",
+      "sha256": "c0f6871ac15e4a12418997c816306a5286bf1216a9f189faaf975b5fe0bcea06",
+      "gold": {
+        "nodes": [
+          "ProcessorFunction",
+          "ProcessingQueue",
+          "ProcessingDLQ"
+        ],
+        "edges": [
+          [
+            "ProcessorFunction",
+            "ProcessingQueue"
+          ],
+          [
+            "ProcessorFunction",
+            "ProcessingDLQ"
+          ],
+          [
+            "ProcessingQueue",
+            "ProcessingDLQ"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "wordpress",
+      "repo": "wordpress",
+      "prefix": "templates/",
+      "entry": "aws-refarch-wordpress-master-newvpc.yaml",
+      "region": "us-east-1",
+      "sha256": "4f205bea97a774b87d6f71cca04587f059cdaa7cfa5cce69996678d10e9ec830"
+    },
+    {
+      "id": "moodle",
+      "repo": "moodle",
+      "prefix": "templates/",
+      "entry": "00-main.yaml",
+      "region": "us-east-1",
+      "sha256": "6ebe152b986af4f6b94b3d2f0ec8c05ad45b4f01a3b3c5b3e579cdd57e9e2b6f"
+    },
+    {
+      "id": "wordpress-core",
+      "repo": "wordpress-core",
+      "sha256": "dd326b063053bf3a2fb7fa693e381cabed626c9fde34a444e174febe704fbcb8",
+      "php_files": 1650,
+      "checks": [
+        [
+          "wp-config-sample.php",
+          "DB",
+          32
+        ],
+        [
+          "wp-includes/update.php",
+          "HTTP",
+          213
+        ],
+        [
+          "wp-includes/class-wpdb.php",
+          "DB",
+          1988
+        ]
+      ]
+    },
+    {
+      "id": "moodle-core",
+      "repo": "moodle-core",
+      "sha256": "8ee7fc00c95aa11a9b4a02394b039655834985d9a925e6c3b2280e2b5d3e4a78",
+      "php_files": 17661,
+      "checks": [
+        [
+          "config-dist.php",
+          "DB",
+          43
+        ],
+        [
+          "lib/dml/mysqli_native_moodle_database.php",
+          "DB",
+          573
+        ],
+        [
+          "lib/filelib.php",
+          "HTTP",
+          3829
+        ]
+      ],
+      "exclude": [
+        [
+          "lib/filelib.php",
+          "HTTP",
+          1641
+        ]
+      ]
+    }
+  ]
+}

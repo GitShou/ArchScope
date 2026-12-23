@@ -1,0 +1,173 @@
+# ArchScope 開発版
+
+Windows / Python 3.12 / Git / uv。初回セットアップには依存取得の通信が必要です。作業ディレクトリはこのリポジトリのルートです。
+
+## オフライン解析
+
+```powershell
+uv sync --frozen
+uv run archscope generate --repo examples/orders
+uv run archscope generate --repo examples/orders --config examples/orders/architecture.yaml --snapshot examples/demo/snapshot.json --mapping examples/demo/mapping.json
+uv run archscope generate --repo examples/orders --preview
+```
+
+- 既定はJSONのみ。HTMLも生成するには generate に `--dot "C:\Program Files\Graphviz\bin\dot.exe"` のように信頼できるGraphvizの絶対パスを追加します。出力は diagram-output。JSONだけの再実行では前回HTMLは更新されません。
+- 設定なしでは候補を再帰探索します。ローカル子モジュール等の除外は簡易判定です。確実な対象指定には設定例を使用してください。roots.path はrepo基準です。project、repository、environment、root IDは英字開始の英数字・下線・ハイフンで指定します。
+- edgesは設定依存も含みます。code_operationsはルート直下の単一ファイルのLambdaハンドラーを起点にPython boto3、JavaScript・TypeScriptのAWS SDK v3、PHPのAWS SDKでGetItem、PutItem、GetObject、PutObject、SendMessageを限定的に検出します。動的解決、複数ファイル間の追跡、任意の別名・再代入は未対応です。結果は通信実績を意味しません。
+- 読み込みに失敗したルートを除外した場合は診断に記録します。警告時の非ゼロ終了には --fail-on-warning を指定します。
+
+## AWS照合
+
+CLIからの実環境への照会は --aws-account と --region の両方を指定した場合のみ。必要に応じて --profile と --max-api-calls を使用します。アカウント確認後に指定リージョンの[台帳](src/archscope/services.yaml)にある53型を取得します。Bedrock専用URLはこれらには適用しません。
+
+--snapshot は保存済みJSONのinventoryまたはサンプル形式でのオフライン照合です。--mapping は生成済みnodesのキーから物理IDへの対応表。取得範囲が不完全または未対応なら不在と断定しません。比較対象は台帳とIaC側の両方で取得できた設定項目です。異なるアカウントや環境の対応表を混在させないでください。
+
+## Bedrock Runtime と Client VPN
+
+既定は --ai off。接続先を指定しなければリージョン標準のBedrock Runtimeを使います。社内環境では先にClient VPNに接続し、Bedrock Runtimeのインターフェイスエンドポイントに表示されるDNS名を使います。以下のURLは架空の例です。モデルIDと100万トークンあたりの入出力単価（USD）は環境に合わせて設定してください。
+
+```powershell
+$env:AWS_ENDPOINT_URL_BEDROCK_RUNTIME = "https://vpce-0123456789abcdef0-example.bedrock-runtime.ap-northeast-1.vpce.amazonaws.com"
+uv run archscope generate --repo examples/orders --preview
+uv run archscope generate --repo examples/orders --ai assist --bedrock-region ap-northeast-1 --bedrock-model $env:BEDROCK_MODEL_ID --input-rate $env:INPUT_USD_PER_M --output-rate $env:OUTPUT_USD_PER_M --budget-usd 1
+```
+
+--bedrock-endpoint が環境変数より優先です。--bedrock-profile は構成収集用の --profile と独立しています。明示指定ではリージョン一致のHTTPSのvpce専用DNS名と標準URLを受け付けます。標準の自動選択に戻す場合はCLI指定を省略し、PowerShellで $env:AWS_ENDPOINT_URL_BEDROCK_RUNTIME = $null とします。独自CNAMEと通常の公開ホスト名は対象外です。TLS証明書検証を維持し、CountTokensとConverseで同じ接続先を使います。失敗しても公開先への切替は行いません。認証情報の取得元やVPNルーティングの制御は環境側で行います。
+
+--preview は外部通信なしで候補を表示します。Python・PHP・JavaScript・TypeScriptで対応するSDK操作と一意の環境参照を照合します。--review-relations で条件付きIaC参照と動的PHP接続の確認を追加できます。確定済みの例は候補0件になります。送信するのは固定指示、仮ID、操作名だけです。上限は実行ごとの入力トークン数と最大出力1024トークンに基づく推定額です。モデルがCountTokens非対応の場合も推論を行いません。推定結果はinferredに分離し、検証済み候補のキャッシュはローカルの %LOCALAPPDATA%/ArchScope/assist.sqlite に保存します。
+
+## 検証
+
+uv run pytest、uv run mypy src、uv run ruff check . を使用。通常試験はモックと合成データのみ。月額予算と自律調査は未実装です。生成物はローカル確認用です。再配布条件は未確認です。
+
+
+## ローカルWebアプリ
+
+この作業フォルダでは .\Start-Demo.ps1 を起動し http://127.0.0.1:8765/ を開きます。画面の「解析を実行」でサンプルを読み込みます。停止は起動元で Ctrl+C。別環境の初回セットアップには Node.js 24 と npm が必要です。
+
+    uv sync --frozen
+    cd frontend
+    npm ci
+    npm run lint
+    npm run typecheck
+    npm test
+    npm run build
+    cd ..
+    .\Start-Demo.ps1
+
+任意のローカルリポジトリでは .venv\Scripts\python.exe -m archscope.web --repo PATH を使用します。--config で入力設定、--snapshot と --mapping の組で照合用の保存済みデータ、--port でポート、--db で履歴ファイルを指定できます。通常の解析ボタンでは外部へ接続しません。AWS・AI 設定から別途実行できます。
+
+履歴は %LOCALAPPDATA%/ArchScope/history.sqlite に保存します。機密情報を含み得るため社外共有は避けてください。履歴比較は同じ起動対象内でノード、比較対象の設定項目、関係、コード操作を比較します。部分解析を含む比較は行いません。JSONボタンは表示中の履歴をダウンロードします。ローカルのアプリは実行中のみ利用可能です。
+
+### AWS・AI 設定
+
+起動環境の既定は会社用（Bedrock）です。個人用は以下のように起動します。
+
+    uv run archscope-web --environment personal --repo examples/ai-demo --port 8767
+
+[個人用デモ](http://127.0.0.1:8767/)ではCodex CLI、OpenAI API、モックを選べます。[プロバイダー設定と送信制限](docs/09-providers.md)を参照してください。
+
+#### 会社環境の手順
+
+1. 接続前に利用するAWSプロファイルを準備してください。会社のVPCエンドポイントを使う場合はClient VPNに接続します。画面ではプロファイル名だけを入力します。
+2. ヘッダーの「AWS・AI 設定」を開きます。構成の取得とAI補助は独立に選べます。「設定を保存」で接続設定をプロジェクトごとに保存できます。再読み込み後は外部実行を無効に戻します。
+3. AWSは「一覧取得」または「照合」を選び、対象アカウント・リージョン・プロファイル・呼び出し上限を入力します。照合時はプレビュー後にスタック名やPlan JSONを指定できます。個別の物理IDやARNが自動照合より優先です。起動時のサンプル用マッピングは実AWSに適用しません。
+4. Bedrockを有効にする場合は、モデルID、入力と出力の単価、今回の予算、リージョンを指定します。接続先は画面指定 → サーバーの AWS_ENDPOINT_URL_BEDROCK_RUNTIME → SDK標準の順です。会社では実行前に表示されたVPC接続先を確認してください。指定先が失敗しても別の宛先へ再送しません。
+5. 「プレビュー（通信なし）」で対象と匿名化された候補を確認し「AWS を利用して実行」を選びます。実行時はファイルを読み直します。通常補助は候補0件では推論しません。キャッシュ利用時も推論不要です。結果は「AWS 照合」、構成図の推定線、診断欄で確認できます。
+6. 表示名とコメントは別テーブルに保存し同じ対象の過去・将来の表示に反映します。空欄を保存すると解除します。通常モードの図には表示名、通常JSONにはAWS取得結果や物理IDが含まれます。
+
+Web版は1回1モデルの指定です。実サービスへの検証は未実施です。設定可能なエンドポイント形式・費用の扱いは上のBedrock Runtime節も参照してください。
+
+## 複数対象での実行
+
+    uv run archscope generate --repo examples/multi --config examples/multi/project.yaml --output diagram-output/multi
+    .venv\Scripts\python.exe -m archscope.web --repo examples/multi --config examples/multi/project.yaml --port 8766
+
+[設定例](examples/multi/project.yaml) の repositories にローカルのリポジトリを列挙します。path は --repo からの相対パスで、互いに包含しないディレクトリを指定します。id はプロジェクト内で一意にし、履歴を通して固定してください。roots のパスは各リポジトリ基準で、省略すると自動探索します。各入力を独立に解析して一覧・構成図を結合します。別リポジトリの同名ノードは自動接続しません。コードとテンプレートを別リポジトリ間で自動対応付けする機能は未対応です。
+
+Web画面で「AWS 対象を追加」を押すと、アカウントとリージョンの組ごとに別のプロファイル・物理IDを指定できます。全体の構成API上限を残り対象数で割って順番に収集します。取得失敗時はその対象の割当枠を消費扱いとし「診断」に残します。照合結果と図の色は選択中の対象に連動します。CLIの実環境収集は単一対象です。
+
+## AI 推定の確認
+
+「AI 推定」一覧から対象を選択し、右欄で未確認・承認・却下を選びます。却下は線を隠し、承認は推定線のまま表示します。通常JSONには却下した候補も判定とともに残ります。再解析時は同じプロジェクト・候補・参照ID・Pythonファイルの内容が一致すれば判定を引き継ぎます。コードファイルの無関係な行だけを変更した場合も再確認になります。
+
+## 共有出力
+
+構成図の「出力」でSVG、PNG、DRAWIO、JSONを選べます。DRAWIOは図形・接続を個別に編集できるXML形式です。共有モードのJSONは図のノードと接続に限定します。元の詳細なJSONを取得するには通常を選びます。
+
+|モード|範囲|
+|---|---|
+|通常|ローカル用。全設定履歴ではなく選択した解析回の情報。図は表示中の範囲、JSONは全対象|
+|社内共有|論理名と種類を保持し、12桁の数字は末尾4桁のみ表示。自由記述は除外|
+|社外共有|許可したサービス名と連番で仮名化。許可した操作名は残す|
+|公開用|サービス名と接続に簡略化。推定の区別は維持|
+
+共有前に「共有内容を確認」で表示データを点検してください。図からは接続関係や規模、設定変更を示す色などを読み取れます。CLIのHTMLとJSONにはこの共有モードが適用されません。
+
+## 優先度Sのサンプル
+
+    uv run archscope-web --repo examples/priority-s --port 8766
+
+ブラウザで http://127.0.0.1:8766/ を開き「最初の解析を開始」を押します。AWS接続は不要です。[対応範囲・自動照合・AI調査・制限事項](docs/08-priority-s.md) を参照してください。
+
+## 優先度Aの試用
+
+`uv run --frozen python -m archscope.web --repo examples/orders --workspace examples` で起動し、ヘッダーの「プロジェクト」で multi/orders と multi/network を別々のリポジトリIDで登録できます。--workspace の既定値は --repo。解析を許可する親ディレクトリだけを指定してください。公開GitHubは登録・更新時にGitが必要です。
+
+[公開リポジトリの検証手順と実測値](docs/10-benchmarks.md) ・ [画面操作](docs/04-screen-design.md)
+
+### 優先度Aのデモ
+
+`uv run --frozen python -m archscope.web --repo examples/priority-a --config examples/priority-a/project.yaml --port 8768` でTerraform、Kubernetes、接続設定の3リポジトリを解析できます。サービスDNSによるリポジトリ間の候補は「データフロー」、添字とlocalsの依存は「ネットワーク」で確認できます。
+
+### CloudFormation の複数スタックを試す
+
+[公開検証の固定版と手順](docs/10-benchmarks.md)に従い、初回は `uv run --frozen archscope benchmark run --suite public`、再実行は末尾に `--offline` を付ける。WordPress と Moodle の基盤と本体を含む13ケースを実行する。
+
+手元の WordPress リポジトリを開く場合は次の内容を roots.yaml として保存する。
+
+```yaml
+roots:
+  - kind: cfn
+    id: wordpress
+    path: templates/aws-refarch-wordpress-master-newvpc.yaml
+    region: us-east-1
+    stack_name: wordpress
+    parameters: {}
+```
+
+`uv run --frozen archscope-web --repo .\aws-refarch-wordpress --config .\roots.yaml` で起動する。Moodle はリポジトリを aws-refarch-moodle、id と stack_name を moodle、path を templates/00-main.yaml に変える。解析後に「CFn 解析条件」でリージョンやパラメータを変更できる。秘密情報は設定しない。
+
+### 構成図の詳細度
+
+「システム」「AWS」の構成図で概要・論理構成・物理構成・全リソースを切り替えられます。概要のカードを選び、右側の内訳を押すと個別の定義に移ります。検索時は全階層を対象にします。操作と制限は[画面設計](docs/04-screen-design.md)、公開例の表示件数は[検証記録](docs/10-benchmarks.md)を参照してください。
+
+AWS環境がなくても[個人用Codexの検証手順](docs/09-providers.md)で、補助解析・自律調査・模擬RDS照会を確認できます。実推論は `--live` 指定時に限ります。
+
+### PHPアプリケーションをローカルで検証する
+
+公開検証の初回実行後にリポジトリのルートから実行する。出力先は新規ディレクトリを指定する。Web用には関係を検出したファイルだけを複製する。対象のPHPは実行しない。
+
+```powershell
+uv run --frozen python tools/verify_applications.py
+uv run --frozen python tools/mock_inventory.py
+uv run --frozen python tools/application_demo.py wordpress-core "$env:TEMP\archscope-wp-demo"
+uv run --frozen python tools/application_demo.py moodle-core "$env:TEMP\archscope-md-demo"
+uv run --frozen archscope-web --environment personal --repo "$env:TEMP\archscope-wp-demo" --port 8773
+# 別の端末で起動する
+uv run --frozen archscope-web --environment personal --repo "$env:TEMP\archscope-md-demo" --port 8774
+```
+
+個人環境で実際にCodexへ匿名化した候補を送る場合のみ、verify_applications.py に `--live` を付ける。[検証記録](docs/10-benchmarks.md) と [AIの利用条件](docs/09-providers.md) を参照。
+
+### Windowsでwheelを検証する
+
+フロントエンドをビルド後、リポジトリのルートから実行する。固定したGit依存の指定を含むため、wheelと一緒に依存一覧も使用する。
+
+```powershell
+uv build --wheel --out-dir diagram-output/wheel
+uv export --frozen --no-dev --no-emit-project --output-file diagram-output/wheel/deps.txt
+uv venv --python 3.12 .venv-check
+uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.0-py3-none-any.whl
+uv pip check --python .venv-check/Scripts/python.exe
+```

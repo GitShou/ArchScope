@@ -1,0 +1,245 @@
+.settings {
+  border: 0;
+  border-radius: 18px;
+  color: #17304b;
+  padding: 0;
+  width: min(680px, 94vw);
+  max-height: 92vh;
+  box-shadow: 0 24px 80px #102c4d33;
+}
+.settings::backdrop {
+  background: #11283e70;
+  backdrop-filter: blur(4px);
+}
+.settings .heading {
+  padding: 14px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: white;
+  position: sticky;
+  top: 0;
+  border-bottom: 1px solid #dfe7ed;
+}
+.settings .heading:last-child {
+  top: auto;
+  bottom: 0;
+  border-top: 1px solid #dfe7ed;
+}
+.settings h2 {
+  margin: 0;
+}
+.settings fieldset {
+  border: 0;
+  background: #f5f8fc;
+  margin: 0;
+  padding: 0 24px 18px;
+  min-width: 0;
+}
+.settings label {
+  display: block;
+  font-size: 13px;
+  margin: 12px 0 0;
+  overflow-wrap: anywhere;
+}
+.settings input:not([type="checkbox"]),
+.settings select {
+  background: white;
+  border: 1px solid #d7e0eb;
+  color: inherit;
+  width: 100%;
+  border-radius: 8px;
+  font: inherit;
+  padding: 10px;
+  margin-top: 5px;
+}
+.settings .pairs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.settings p {
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.settings h3 {
+  font-size: 15px;
+  margin: 20px 0 6px;
+}
+.settings .inline {
+  font-size: 15px;
+}
+.summary {
+  padding: 16px;
+  border-radius: 12px;
+  height: auto;
+  max-height: 340px;
+  margin-top: 16px;
+}
+.usage {
+  background: #dbf5ef;
+  padding: 10px 24px;
+}
+article {
+  overflow-wrap: anywhere;
+}
+header button:first-of-type {
+  color: white;
+  border: 1px solid #63788e;
+  background: transparent;
+}
+@media (max-width: 600px) {
+  .settings .pairs {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .settings .heading {
+    padding: 12px;
+  }
+}
+.editor {
+  margin: 15px 0;
+}
+.editor summary {
+  color: #08786e;
+  cursor: pointer;
+}
+.editor input,
+.editor textarea {
+  display: block;
+  width: 100%;
+  font: inherit;
+  border: 1px solid #d7e0eb;
+  border-radius: 8px;
+  padding: 8px;
+  margin: 6px 0 12px;
+}
+.editor form {
+  padding: 14px 0;
+  font-size: 13px;
+}
+.download {
+  position: relative;
+  z-index: 2;
+}
+.download summary {
+  cursor: pointer;
+  color: #08796f;
+  font-weight: bold;
+}
+.download section {
+  position: absolute;
+  top: 28px;
+  right: 0;
+  width: 265px;
+  height: auto;
+  border: 1px solid #dce5ed;
+  border-radius: 12px;
+  padding: 12px;
+  box-shadow: 0 10px 32px #16364b1c;
+}
+.download p {
+  font-size: 12px;
+  margin: 4px;
+  color: #5b7085;
+}
+.download button {
+  padding: 10px;
+}
+.tools label + label {
+  margin-left: 0;
+}
+.target {
+  height: auto;
+  background: #fff;
+  border: 1px solid #d8e1e9;
+  padding: 14px;
+  margin: 10px 0;
+  border-radius: 10px;
+}
+.target button,
+.pairs + button {
+  margin-top: 8px;
+}
+.tools {
+  height: auto;
+  min-height: 60px;
+  flex-wrap: wrap;
+}
+.tools select {
+  max-width: 260px;
+}
+.download section {
+  width: min(340px, 90vw);
+  max-height: 70vh;
+  overflow: auto;
+}
+.download select {
+  margin: 6px;
+}
+.download pre {
+  max-height: 190px;
+  overflow: auto;
+  font-size: 12px;
+}
+.review {
+  padding: 10px 12px;
+  background: #edf6f6;
+  border-radius: 10px;
+  margin: 12px 0;
+}
+.review h3 {
+  margin-top: 0;
+}
+.review select {
+  width: 100%;
+}
+
+.cfn-field {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 4px;
+  margin-top: 12px;
+}
+.cfn-field label {
+  margin: 0;
+}
+.cfn-field button {
+  padding: 3px 9px;
+  font-size: 12px;
+}
+.cfn-field button[aria-pressed="true"] {
+  background: #067b71;
+  color: #fff;
+}
+.cfn-field :is(input, select) {
+  grid-column: 1/-1;
+}
+
+.settings .run-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.settings .run-note {
+  flex-basis: 100%;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.settings .run-note button {
+  margin-top: 4px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+.settings button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.settings .summary {
+  overflow: auto;
+}
+.settings .summary pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

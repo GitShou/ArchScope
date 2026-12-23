@@ -1,0 +1,10 @@
+Resources:
+  Orders:
+    Type: AWS::DynamoDB::Table
+  CreateOrder:
+    Type: AWS::Lambda::Function
+    Properties:
+      Handler: create_order.handler
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref Orders

@@ -1,0 +1,1 @@
+"""ArchScope offline architecture analysis."""

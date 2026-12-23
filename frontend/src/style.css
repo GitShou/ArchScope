@@ -1,0 +1,354 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  color: #17304b;
+  background: #f5f8fc;
+  font:
+    14px system-ui,
+    "Yu Gothic UI",
+    sans-serif;
+}
+header,
+nav,
+.tools,
+footer,
+.zoom {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 24px;
+}
+header {
+  background: #12263c;
+  color: white;
+  height: 64px;
+}
+strong {
+  font-size: 21px;
+  letter-spacing: -0.6px;
+  color: #69e0cf;
+}
+header span {
+  border-left: 1px solid #627588;
+  padding-left: 18px;
+}
+header small {
+  color: #c3d6e5;
+  margin-left: auto;
+}
+button,
+select,
+input[type="search"] {
+  font: inherit;
+  border: 1px solid #dbe4ee;
+  border-radius: 8px;
+  background: white;
+  padding: 9px 14px;
+  color: inherit;
+}
+button {
+  cursor: pointer;
+  font-weight: 600;
+}
+button:hover,
+.chosen {
+  background: #eff9f8;
+}
+header button,
+.primary {
+  background: #4be0bd;
+  color: #113449;
+  border: 0;
+}
+nav,
+.tools,
+aside,
+footer,
+article,
+section {
+  background: white;
+}
+nav,
+.tools {
+  height: 60px;
+  border-bottom: 1px solid #dde5ed;
+}
+nav button {
+  height: 100%;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+}
+nav select,
+.tools label,
+.tools input[type="search"] {
+  margin-left: auto;
+}
+.active,
+b {
+  color: #067b71;
+  border-color: currentColor;
+}
+h2 {
+  font-size: 19px;
+}
+h3 {
+  margin-top: 26px;
+  font-size: 13px;
+}
+small,
+.tools span,
+footer {
+  color: #63768c;
+  font-size: 12px;
+}
+article {
+  margin: 5vh auto;
+  padding: 35px;
+  max-width: 850px;
+  border: 1px solid #e1e8f0;
+  border-radius: 16px;
+  line-height: 2;
+}
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 325px;
+  height: calc(100vh - 222px);
+  min-height: 450px;
+}
+aside {
+  border-left: 1px solid #dee6ef;
+  padding: 25px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.rel {
+  display: block;
+  width: 100%;
+  text-align: left;
+  line-height: 1.9;
+  margin-bottom: 9px;
+  font-size: 13px;
+}
+code {
+  display: block;
+  padding: 10px;
+  background: #f2f6fa;
+  border-radius: 8px;
+}
+.diagram {
+  position: relative;
+  background: radial-gradient(#d4dee8 0.9px, transparent 1px) 0 0/18px 18px;
+}
+.canvas {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  display: flex;
+}
+.canvas svg {
+  flex: none;
+  margin: auto;
+}
+.zoom {
+  position: absolute;
+  bottom: 15px;
+  right: 0;
+  gap: 5px;
+}
+footer {
+  height: 38px;
+  border-top: 1px solid #dce5ed;
+}
+section {
+  overflow: auto;
+}
+table {
+  width: 100%;
+  text-align: left;
+  border-collapse: collapse;
+}
+td,
+th {
+  padding: 14px;
+  border-bottom: 1px solid #e5ebf2;
+}
+p[role="alert"] {
+  background: #fff2dc;
+  padding: 15px;
+  margin: 0;
+  color: #934608;
+}
+input {
+  accent-color: teal;
+}
+@media (max-width: 900px) {
+  main {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+  .diagram,
+  section {
+    height: 480px;
+  }
+  nav,
+  header,
+  .tools,
+  footer {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 10px;
+    gap: 6px;
+  }
+  nav button {
+    padding: 7px;
+  }
+  article {
+    margin: 12px;
+    padding: 20px;
+  }
+  select {
+    max-width: 225px;
+  }
+}
+
+.edits {
+  position: relative;
+}
+.edits summary {
+  cursor: pointer;
+  white-space: nowrap;
+  color: #006358;
+  font-weight: 600;
+}
+.edits section {
+  position: absolute;
+  z-index: 10;
+  right: 0;
+  top: 32px;
+  border: 1px solid #cbd9e4;
+  border-radius: 12px;
+  padding: 14px;
+  box-shadow: 0 10px 28px #203e5630;
+  width: min(380px, 86vw);
+  max-height: 56vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.edits button,
+.edits select {
+  max-width: 100%;
+  margin: 3px;
+  padding: 6px 10px;
+}
+.tools {
+  flex-wrap: wrap;
+  min-height: 60px;
+  height: auto;
+  gap: 10px;
+}
+header {
+  height: auto;
+  min-height: 64px;
+  flex-wrap: wrap;
+}
+
+.edits input:not([type="checkbox"]) {
+  padding: 8px 10px;
+  border: 1px solid #91a4b9;
+  border-radius: 7px;
+  max-width: 100%;
+}
+.edits section details {
+  padding: 10px 0;
+}
+body.night {
+  background: #101a28;
+  color: #dce6f4;
+  color-scheme: dark;
+}
+.night
+  :is(
+    nav,
+    aside,
+    article,
+    section,
+    .tools,
+    footer,
+    .settings,
+    .settings .heading,
+    .settings fieldset
+  ) {
+  background: #162536;
+  color: #deebfa;
+  border-color: #304661;
+}
+.night
+  :is(
+    button,
+    code,
+    input,
+    select,
+    textarea,
+    .settings input:not([type="checkbox"]),
+    .settings select,
+    .chosen,
+    .target
+  ) {
+  background: #223850;
+  color: #e8f4ff;
+  border-color: #49627e;
+}
+.night :is(button:hover, .active, .primary) {
+  background: #105951;
+  color: #acffe9;
+}
+.night :is(b, .edits summary, a) {
+  color: #63e9cd;
+}
+.night :is(small, .tools span, footer) {
+  color: #a7bdd4;
+}
+.night .diagram {
+  background: radial-gradient(#34495e 0.9px, transparent 1px) 0 0/18px 18px;
+}
+.night .canvas svg rect {
+  fill: #182a40;
+}
+.night .canvas svg g[data-index] rect {
+  fill: #243d57;
+}
+.night .canvas svg g[data-index] rect[fill="#fff0d4"] {
+  fill: #805123;
+}
+.night .canvas svg text {
+  fill: #dcebf8;
+}
+.night .canvas svg g[data-edge] text {
+  stroke: #162536;
+}
+.night .canvas svg polyline {
+  filter: brightness(1.75);
+}
+
+@media (min-width: 1050px) {
+  #root:has(> main .diagram) {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+  }
+  #root:has(> main .diagram) > main {
+    flex: 1;
+    min-height: 450px;
+    height: auto;
+  }
+  #root:has(> main .diagram) > main aside {
+    height: 0;
+    min-height: 100%;
+  }
+  .tools {
+    padding-block: 6px;
+  }
+}

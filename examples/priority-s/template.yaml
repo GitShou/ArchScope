@@ -1,0 +1,77 @@
+# Synthetic input for the offline diagram, not a deployment template.
+Resources:
+  Core:
+    Type: AWS::EC2::VPC
+    Properties: {CidrBlock: 10.0.0.0/16}
+  Edge:
+    Type: AWS::EC2::Subnet
+    Properties: {VpcId: !Ref Core, AvailabilityZone: ap-northeast-1a, CidrBlock: 10.0.1.0/24}
+  App:
+    Type: AWS::EC2::Subnet
+    Properties: {VpcId: !Ref Core, AvailabilityZone: ap-northeast-1c, CidrBlock: 10.0.2.0/24}
+  Gateway:
+    Type: AWS::EC2::InternetGateway
+  Nat:
+    Type: AWS::EC2::NatGateway
+    Properties: {SubnetId: !Ref Edge}
+  InternetRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties: {VpcId: !Ref Core}
+  BackendRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties: {VpcId: !Ref Core}
+  EdgeTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref Edge, RouteTableId: !Ref InternetRoutes}
+  AppTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref App, RouteTableId: !Ref BackendRoutes}
+  Internet:
+    Type: AWS::EC2::Route
+    Properties: {RouteTableId: !Ref InternetRoutes, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Gateway}
+  Outbound:
+    Type: AWS::EC2::Route
+    Properties: {RouteTableId: !Ref BackendRoutes, DestinationCidrBlock: 0.0.0.0/0, NatGatewayId: !Ref Nat}
+  Worker:
+    Type: AWS::EC2::Instance
+    Properties: {SubnetId: !Ref App, InstanceType: t3.medium}
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties: {Subnets: [!Ref Edge, !Ref App]}
+  WebGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref Core
+      Protocol: HTTP
+      Port: 8080
+      Targets: [{Id: !Ref Worker}]
+  Https:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Protocol: HTTPS
+      Port: 443
+      DefaultActions: [{Type: forward, TargetGroupArn: !Ref WebGroup}]
+  Upload:
+    Type: AWS::Lambda::Function
+    Properties:
+      Handler: upload.php
+      Environment:
+        Variables:
+          DEST: !Ref Archive
+  Archive:
+    Type: AWS::S3::Bucket
+  Documents:
+    Type: AWS::DocDB::DBCluster
+    Properties: {EngineVersion: "5.0.0", StorageEncrypted: true}
+  Sessions:
+    Type: AWS::ElastiCache::ReplicationGroup
+    Properties: {Engine: valkey}
+  Accounts:
+    Type: AWS::Cognito::UserPool
+  Alarms:
+    Type: AWS::CloudWatch::Alarm
+    Properties: {Namespace: AWS/EC2, MetricName: CPUUtilization, Period: 60}
+  Orders:
+    Type: AWS::RDS::DBCluster
+    Properties: {Engine: aurora-postgresql, Port: 5432}

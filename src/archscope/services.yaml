@@ -1,0 +1,580 @@
+{
+  "AWS::EC2::Instance": {
+    "terraform": "aws_instance",
+    "service": "ec2",
+    "api": "describe_instances",
+    "rows": "Reservations",
+    "id": "InstanceId",
+    "fields": [
+      "InstanceType",
+      "SubnetId",
+      "VpcId"
+    ]
+  },
+  "AWS::EC2::VPC": {
+    "terraform": "aws_vpc",
+    "service": "ec2",
+    "api": "describe_vpcs",
+    "rows": "Vpcs",
+    "id": "VpcId",
+    "fields": [
+      "CidrBlock"
+    ]
+  },
+  "AWS::EC2::Subnet": {
+    "terraform": "aws_subnet",
+    "service": "ec2",
+    "api": "describe_subnets",
+    "rows": "Subnets",
+    "id": "SubnetId",
+    "fields": [
+      "VpcId",
+      "AvailabilityZone",
+      "CidrBlock",
+      "MapPublicIpOnLaunch"
+    ]
+  },
+  "AWS::EC2::SecurityGroup": {
+    "terraform": "aws_security_group",
+    "service": "ec2",
+    "api": "describe_security_groups",
+    "rows": "SecurityGroups",
+    "id": "GroupId",
+    "fields": [
+      "VpcId"
+    ]
+  },
+  "AWS::ElasticLoadBalancingV2::LoadBalancer": {
+    "terraform": "aws_lb",
+    "service": "elbv2",
+    "api": "describe_load_balancers",
+    "rows": "LoadBalancers",
+    "id": "LoadBalancerArn",
+    "fields": [
+      "VpcId",
+      "Scheme",
+      "Type"
+    ]
+  },
+  "AWS::ElasticLoadBalancingV2::TargetGroup": {
+    "terraform": "aws_lb_target_group",
+    "service": "elbv2",
+    "api": "describe_target_groups",
+    "rows": "TargetGroups",
+    "id": "TargetGroupArn",
+    "fields": [
+      "VpcId",
+      "Port",
+      "Protocol",
+      "TargetType"
+    ]
+  },
+  "AWS::AutoScaling::AutoScalingGroup": {
+    "terraform": "aws_autoscaling_group",
+    "service": "autoscaling",
+    "api": "describe_auto_scaling_groups",
+    "rows": "AutoScalingGroups",
+    "id": "AutoScalingGroupName",
+    "fields": [
+      "DesiredCapacity",
+      "MaxSize",
+      "MinSize"
+    ]
+  },
+  "AWS::RDS::DBInstance": {
+    "terraform": "aws_db_instance",
+    "service": "rds",
+    "api": "describe_db_instances",
+    "rows": "DBInstances",
+    "id": "DBInstanceIdentifier",
+    "fields": [
+      "DBInstanceClass",
+      "Engine",
+      "EngineVersion",
+      "MultiAZ",
+      "AvailabilityZone",
+      "DBClusterIdentifier",
+      "StorageEncrypted",
+      "AllocatedStorage",
+      "BackupRetentionPeriod"
+    ]
+  },
+  "AWS::RDS::DBCluster": {
+    "terraform": "aws_rds_cluster",
+    "service": "rds",
+    "api": "describe_db_clusters",
+    "rows": "DBClusters",
+    "id": "DBClusterIdentifier",
+    "fields": [
+      "Engine",
+      "EngineVersion",
+      "MultiAZ",
+      "Port",
+      "StorageEncrypted",
+      "DBSubnetGroup",
+      "BackupRetentionPeriod"
+    ]
+  },
+  "AWS::RDS::DBProxy": {
+    "terraform": "aws_db_proxy",
+    "service": "rds",
+    "api": "describe_db_proxies",
+    "rows": "DBProxies",
+    "id": "DBProxyName",
+    "fields": [
+      "EngineFamily",
+      "VpcId",
+      "RequireTLS"
+    ]
+  },
+  "AWS::RDS::DBSubnetGroup": {
+    "terraform": "aws_db_subnet_group",
+    "service": "rds",
+    "api": "describe_db_subnet_groups",
+    "rows": "DBSubnetGroups",
+    "id": "DBSubnetGroupName",
+    "fields": [
+      "VpcId"
+    ]
+  },
+  "AWS::RDS::DBParameterGroup": {
+    "terraform": "aws_db_parameter_group",
+    "service": "rds",
+    "api": "describe_db_parameter_groups",
+    "rows": "DBParameterGroups",
+    "id": "DBParameterGroupName",
+    "fields": [
+      "DBParameterGroupFamily"
+    ]
+  },
+  "AWS::RDS::DBClusterParameterGroup": {
+    "terraform": "aws_rds_cluster_parameter_group",
+    "service": "rds",
+    "api": "describe_db_cluster_parameter_groups",
+    "rows": "DBClusterParameterGroups",
+    "id": "DBClusterParameterGroupName",
+    "fields": [
+      "DBParameterGroupFamily"
+    ]
+  },
+  "AWS::DocDB::DBCluster": {
+    "terraform": "aws_docdb_cluster",
+    "service": "docdb",
+    "api": "describe_db_clusters",
+    "rows": "DBClusters",
+    "id": "DBClusterIdentifier",
+    "fields": [
+      "Engine",
+      "EngineVersion",
+      "MultiAZ",
+      "Port",
+      "StorageEncrypted",
+      "DBSubnetGroup",
+      "BackupRetentionPeriod"
+    ]
+  },
+  "AWS::DocDB::DBInstance": {
+    "terraform": "aws_docdb_cluster_instance",
+    "service": "docdb",
+    "api": "describe_db_instances",
+    "rows": "DBInstances",
+    "id": "DBInstanceIdentifier",
+    "fields": [
+      "DBInstanceClass",
+      "Engine",
+      "EngineVersion",
+      "AvailabilityZone",
+      "DBClusterIdentifier"
+    ]
+  },
+  "AWS::DocDB::DBSubnetGroup": {
+    "terraform": "aws_docdb_subnet_group",
+    "service": "docdb",
+    "api": "describe_db_subnet_groups",
+    "rows": "DBSubnetGroups",
+    "id": "DBSubnetGroupName",
+    "fields": [
+      "VpcId"
+    ]
+  },
+  "AWS::ElastiCache::ReplicationGroup": {
+    "terraform": "aws_elasticache_replication_group",
+    "service": "elasticache",
+    "api": "describe_replication_groups",
+    "rows": "ReplicationGroups",
+    "id": "ReplicationGroupId",
+    "fields": [
+      "Engine",
+      "CacheNodeType",
+      "MultiAZ",
+      "AutomaticFailover",
+      "ClusterEnabled",
+      "TransitEncryptionEnabled"
+    ]
+  },
+  "AWS::ElastiCache::CacheCluster": {
+    "terraform": "aws_elasticache_cluster",
+    "service": "elasticache",
+    "api": "describe_cache_clusters",
+    "rows": "CacheClusters",
+    "id": "CacheClusterId",
+    "fields": [
+      "Engine",
+      "EngineVersion",
+      "CacheNodeType",
+      "NumCacheNodes",
+      "ReplicationGroupId",
+      "CacheSubnetGroupName"
+    ]
+  },
+  "AWS::ElastiCache::ServerlessCache": {
+    "terraform": "aws_elasticache_serverless_cache",
+    "service": "elasticache",
+    "api": "describe_serverless_caches",
+    "rows": "ServerlessCaches",
+    "id": "ServerlessCacheName",
+    "fields": [
+      "Engine",
+      "MajorEngineVersion"
+    ]
+  },
+  "AWS::ElastiCache::SubnetGroup": {
+    "terraform": "aws_elasticache_subnet_group",
+    "service": "elasticache",
+    "api": "describe_cache_subnet_groups",
+    "rows": "CacheSubnetGroups",
+    "id": "CacheSubnetGroupName",
+    "fields": [
+      "VpcId"
+    ]
+  },
+  "AWS::Cognito::UserPool": {
+    "terraform": "aws_cognito_user_pool",
+    "service": "cognito-idp",
+    "api": "list_user_pools",
+    "rows": "UserPools",
+    "id": "Id",
+    "fields": []
+  },
+  "AWS::Cognito::IdentityPool": {
+    "terraform": "aws_cognito_identity_pool",
+    "service": "cognito-identity",
+    "api": "list_identity_pools",
+    "rows": "IdentityPools",
+    "id": "IdentityPoolId",
+    "fields": []
+  },
+  "AWS::Cognito::UserPoolClient": {
+    "terraform": "aws_cognito_user_pool_client",
+    "service": "cognito-idp",
+    "api": "list_user_pool_clients",
+    "rows": "UserPoolClients",
+    "id": "ClientId",
+    "fields": [
+      "UserPoolId"
+    ]
+  },
+  "AWS::CloudWatch::Alarm": {
+    "terraform": "aws_cloudwatch_metric_alarm",
+    "service": "cloudwatch",
+    "api": "describe_alarms",
+    "rows": "MetricAlarms",
+    "id": "AlarmName",
+    "fields": [
+      "Namespace",
+      "MetricName",
+      "Period",
+      "EvaluationPeriods",
+      "Threshold",
+      "ComparisonOperator",
+      "Statistic"
+    ]
+  },
+  "AWS::CloudWatch::CompositeAlarm": {
+    "terraform": "aws_cloudwatch_composite_alarm",
+    "service": "cloudwatch",
+    "api": "describe_alarms",
+    "rows": "CompositeAlarms",
+    "id": "AlarmName",
+    "fields": [
+      "ActionsEnabled"
+    ]
+  },
+  "AWS::CloudWatch::Dashboard": {
+    "terraform": "aws_cloudwatch_dashboard",
+    "service": "cloudwatch",
+    "api": "list_dashboards",
+    "rows": "DashboardEntries",
+    "id": "DashboardName",
+    "fields": []
+  },
+  "AWS::Logs::LogGroup": {
+    "terraform": "aws_cloudwatch_log_group",
+    "service": "logs",
+    "api": "describe_log_groups",
+    "rows": "logGroups",
+    "id": "logGroupName",
+    "fields": [
+      "retentionInDays",
+      "logGroupClass"
+    ]
+  },
+  "AWS::Lambda::Function": {
+    "terraform": "aws_lambda_function",
+    "service": "lambda",
+    "api": "list_functions",
+    "rows": "Functions",
+    "id": "FunctionName",
+    "fields": [
+      "Runtime",
+      "MemorySize",
+      "Timeout",
+      "PackageType"
+    ]
+  },
+  "AWS::ApiGateway::RestApi": {
+    "terraform": "aws_api_gateway_rest_api",
+    "service": "apigateway",
+    "api": "get_rest_apis",
+    "rows": "items",
+    "id": "id",
+    "fields": [
+      "apiKeySource",
+      "disableExecuteApiEndpoint"
+    ]
+  },
+  "AWS::ApiGatewayV2::Api": {
+    "terraform": "aws_apigatewayv2_api",
+    "service": "apigatewayv2",
+    "api": "get_apis",
+    "rows": "Items",
+    "id": "ApiId",
+    "fields": [
+      "ProtocolType",
+      "DisableExecuteApiEndpoint"
+    ]
+  },
+  "AWS::ECS::Cluster": {
+    "terraform": "aws_ecs_cluster",
+    "service": "ecs",
+    "api": "list_clusters",
+    "rows": "clusterArns",
+    "id": ".",
+    "fields": []
+  },
+  "AWS::ECS::Service": {
+    "terraform": "aws_ecs_service",
+    "service": "ecs",
+    "api": "list_services",
+    "rows": "serviceArns",
+    "id": ".",
+    "fields": []
+  },
+  "AWS::ECR::Repository": {
+    "terraform": "aws_ecr_repository",
+    "service": "ecr",
+    "api": "describe_repositories",
+    "rows": "repositories",
+    "id": "repositoryName",
+    "fields": [
+      "imageTagMutability"
+    ]
+  },
+  "AWS::S3::Bucket": {
+    "terraform": "aws_s3_bucket",
+    "service": "s3",
+    "api": "list_buckets",
+    "rows": "Buckets",
+    "id": "Name",
+    "fields": [
+      "BucketRegion"
+    ]
+  },
+  "AWS::DynamoDB::Table": {
+    "terraform": "aws_dynamodb_table",
+    "service": "dynamodb",
+    "api": "list_tables",
+    "rows": "TableNames",
+    "id": ".",
+    "fields": []
+  },
+  "AWS::SQS::Queue": {
+    "terraform": "aws_sqs_queue",
+    "service": "sqs",
+    "api": "list_queues",
+    "rows": "QueueUrls",
+    "id": ".",
+    "fields": []
+  },
+  "AWS::SNS::Topic": {
+    "terraform": "aws_sns_topic",
+    "service": "sns",
+    "api": "list_topics",
+    "rows": "Topics",
+    "id": "TopicArn",
+    "fields": []
+  },
+  "AWS::Events::EventBus": {
+    "terraform": "aws_cloudwatch_event_bus",
+    "service": "events",
+    "api": "list_event_buses",
+    "rows": "EventBuses",
+    "id": "Name",
+    "fields": []
+  },
+  "AWS::Events::Rule": {
+    "terraform": "aws_cloudwatch_event_rule",
+    "service": "events",
+    "api": "list_rules",
+    "rows": "Rules",
+    "id": "Arn",
+    "fields": [
+      "State",
+      "EventBusName"
+    ]
+  },
+  "AWS::CloudFront::Distribution": {
+    "terraform": "aws_cloudfront_distribution",
+    "service": "cloudfront",
+    "api": "list_distributions",
+    "rows": "DistributionList.Items",
+    "id": "Id",
+    "fields": [
+      "Enabled",
+      "PriceClass",
+      "HttpVersion"
+    ]
+  },
+  "AWS::Route53::HostedZone": {
+    "terraform": "aws_route53_zone",
+    "service": "route53",
+    "api": "list_hosted_zones",
+    "rows": "HostedZones",
+    "id": "Id",
+    "fields": [
+      "ResourceRecordSetCount"
+    ]
+  },
+  "AWS::IAM::Role": {
+    "terraform": "aws_iam_role",
+    "service": "iam",
+    "api": "list_roles",
+    "rows": "Roles",
+    "id": "RoleName",
+    "fields": [
+      "MaxSessionDuration"
+    ]
+  },
+  "AWS::IAM::Policy": {
+    "terraform": "aws_iam_policy",
+    "service": "iam",
+    "api": "list_policies",
+    "rows": "Policies",
+    "id": "Arn",
+    "fields": [
+      "AttachmentCount"
+    ]
+  },
+  "AWS::IAM::User": {
+    "terraform": "aws_iam_user",
+    "service": "iam",
+    "api": "list_users",
+    "rows": "Users",
+    "id": "UserName",
+    "fields": []
+  },
+  "AWS::EC2::Volume": {
+    "terraform": "aws_ebs_volume",
+    "service": "ec2",
+    "api": "describe_volumes",
+    "rows": "Volumes",
+    "id": "VolumeId",
+    "fields": [
+      "AvailabilityZone",
+      "VolumeType",
+      "Size",
+      "Encrypted",
+      "Iops"
+    ]
+  },
+  "AWS::EFS::FileSystem": {
+    "terraform": "aws_efs_file_system",
+    "service": "efs",
+    "api": "describe_file_systems",
+    "rows": "FileSystems",
+    "id": "FileSystemId",
+    "fields": [
+      "Encrypted",
+      "PerformanceMode",
+      "ThroughputMode"
+    ]
+  },
+  "AWS::EC2::NatGateway": {
+    "terraform": "aws_nat_gateway",
+    "service": "ec2",
+    "api": "describe_nat_gateways",
+    "rows": "NatGateways",
+    "id": "NatGatewayId",
+    "fields": [
+      "VpcId",
+      "SubnetId",
+      "ConnectivityType"
+    ]
+  },
+  "AWS::EC2::InternetGateway": {
+    "terraform": "aws_internet_gateway",
+    "service": "ec2",
+    "api": "describe_internet_gateways",
+    "rows": "InternetGateways",
+    "id": "InternetGatewayId",
+    "fields": []
+  },
+  "AWS::EC2::RouteTable": {
+    "terraform": "aws_route_table",
+    "service": "ec2",
+    "api": "describe_route_tables",
+    "rows": "RouteTables",
+    "id": "RouteTableId",
+    "fields": [
+      "VpcId"
+    ]
+  },
+  "AWS::EC2::VPCEndpoint": {
+    "terraform": "aws_vpc_endpoint",
+    "service": "ec2",
+    "api": "describe_vpc_endpoints",
+    "rows": "VpcEndpoints",
+    "id": "VpcEndpointId",
+    "fields": [
+      "VpcId",
+      "VpcEndpointType",
+      "PrivateDnsEnabled"
+    ]
+  },
+  "AWS::EC2::TransitGateway": {
+    "terraform": "aws_ec2_transit_gateway",
+    "service": "ec2",
+    "api": "describe_transit_gateways",
+    "rows": "TransitGateways",
+    "id": "TransitGatewayId",
+    "fields": [
+      "State"
+    ]
+  },
+  "AWS::EKS::Cluster": {
+    "terraform": "aws_eks_cluster",
+    "service": "eks",
+    "api": "list_clusters",
+    "rows": "clusters",
+    "id": ".",
+    "fields": []
+  },
+  "AWS::EKS::Nodegroup": {
+    "terraform": "aws_eks_node_group",
+    "service": "eks",
+    "api": "list_nodegroups",
+    "rows": "nodegroups",
+    "id": ".",
+    "fields": []
+  }
+}

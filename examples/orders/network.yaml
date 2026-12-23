@@ -1,0 +1,15 @@
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties: {CidrBlock: 10.1.0.0/16}
+  Private:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.1.1.0/24
+  Web:
+    Type: AWS::EC2::Instance
+    Properties:
+      SubnetId: !Ref Private
+      InstanceType: t3.medium
+      ImageId: ami-demo

@@ -1,0 +1,5 @@
+project: orders
+environment: dev
+roots:
+  - {id: network, kind: cfn, path: network.yaml}
+  - {id: app, kind: terraform, path: tf}

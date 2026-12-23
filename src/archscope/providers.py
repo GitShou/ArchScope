@@ -1,0 +1,213 @@
+"""AI policy and provider adapters. Only accept the already anonymised prompt."""
+
+import http.client
+import json
+import os
+import re
+from decimal import Decimal
+
+from .bedrock import Runtime, prices
+from .limits import metered
+
+NAMES = ("bedrock", "codex", "openai", "mock")
+
+
+def environment(requested=None):
+    locked = os.getenv("ARCHSCOPE_ENVIRONMENT")
+    value = locked or requested or "company"
+    if value not in ("personal", "company") or (locked and requested and requested != locked):
+        raise ValueError("environment")
+    return value
+
+
+def available(env):
+    return ("codex", "openai", "mock") if env == "personal" else ("bedrock", "mock")
+
+
+def select(args, env):
+    provider = args.provider or available(env)[0]
+    if provider not in available(env):
+        raise ValueError("provider")
+    if provider == "bedrock":
+        return Runtime(args)
+    return Adapter(provider, args)
+
+
+def response_schema(plan):
+    proposal = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["from", "to", "operation", "evidence_ids"],
+        "properties": {
+            "from": {"type": "string"},
+            "to": {"type": "string"},
+            "operation": {"type": "string"},
+            "evidence_ids": {"type": "array", "items": {"type": "string"}},
+        },
+    }
+    props = {"proposals": {"type": "array", "items": proposal}}
+    if plan:
+        props["action"] = {"type": "string"}
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": props,
+        "required": list(props),
+    }
+
+
+def api_request(path, body, timeout):
+    key = os.getenv("OPENAI_API_KEY")
+    if not key:
+        raise ValueError("credentials")
+    conn = http.client.HTTPSConnection("api.openai.com", timeout=timeout)
+    try:
+        conn.request(
+            "GET" if body is None else "POST",
+            "/v1/" + path,
+            body=json.dumps(body).encode() if body is not None else None,
+            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+        )
+        res = conn.getresponse()
+        if res.status != 200:
+            raise ValueError("request")
+        data = json.loads(res.read(2_000_000))
+        if not isinstance(data, dict):
+            raise TypeError("response")
+        return data
+    except http.client.HTTPException:
+        raise ValueError("transport") from None
+    finally:
+        conn.close()
+
+
+def openai_call(runtime, prompt, schema, maximum):
+    base = {
+        "model": runtime.model,
+        "input": prompt,
+        "text": {
+            "format": {
+                "type": "json_schema",
+                "name": "analysis_result",
+                "strict": True,
+                "schema": schema,
+            }
+        },
+    }
+    runtime.calls += 1
+    count = api_request("responses/input_tokens", base, runtime.timeout)["input_tokens"]
+    if type(count) is not int or count < 0:
+        raise ValueError("tokens")
+    if (runtime.input_rate * count + runtime.output_rate * maximum) / 1000000 > runtime.limit:
+        raise ValueError("budget")
+    if runtime.check_cancel:
+        runtime.check_cancel()
+    runtime.calls += 1
+    reply = metered(
+        runtime,
+        (runtime.input_rate * count + runtime.output_rate * maximum) / 1000000,
+        lambda: api_request(
+            "responses", {**base, "store": False, "max_output_tokens": maximum}, runtime.timeout
+        ),
+    )
+    if reply["status"] != "completed":
+        raise ValueError("incomplete")
+    values = [
+        p["text"]
+        for item in reply["output"]
+        if item["type"] == "message"
+        for p in item["content"]
+        if p["type"] == "output_text"
+    ]
+    if len(values) != 1:
+        raise ValueError("response")
+    return values[0], reply["usage"]
+
+
+class Adapter:
+    def __init__(self, provider, args):
+        self.provider = provider
+        self.model = {
+            "mock": "offline",
+            "codex": args.codex_model or "default",
+            "openai": args.openai_model,
+        }[provider]
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,159}", self.model):
+            raise ValueError("model")
+        self.region = provider
+        self.profile = None
+        self.url = {
+            "codex": "Codex CLI · ChatGPT",
+            "openai": "https://api.openai.com/v1",
+            "mock": "オフライン",
+        }[provider]
+        self.timeout = args.ai_timeout
+        if not 5 <= self.timeout <= 900:
+            raise ValueError("timeout")
+        self.metered = provider == "openai"
+        self.input_rate, self.output_rate, self.limit = (
+            prices(args) if self.metered else (Decimal(0), Decimal(0), Decimal(0))
+        )
+        self.calls = 0
+        self.check_cancel = None
+
+    def probe(self):
+        if self.provider == "codex":
+            from .codex_cli import login
+
+            login()
+            return "Codex CLI の ChatGPT ログインを確認しました。推論は行っていません。"
+        if self.provider == "openai":
+            if api_request("models/" + self.model, None, self.timeout).get("id") != self.model:
+                raise ValueError("model")
+            return "OpenAI API でモデルを確認しました。推論は行っていません。"
+        return "モックを利用できます。外部への通信はありません。"
+
+    def converse(self, *, modelId, messages, inferenceConfig, plan=False):
+        if modelId != self.model or self.calls:
+            raise ValueError("request")
+        prompt = messages[0]["content"][0]["text"]
+
+        schema = response_schema(plan)
+        if self.provider == "mock":
+            text = json.dumps({"action": "stop", "proposals": []} if plan else {"proposals": []})
+            tokens = {"input_tokens": 0, "output_tokens": 0}
+        elif self.provider == "openai":
+            text, tokens = openai_call(self, prompt, schema, inferenceConfig["maxTokens"])
+        else:
+            from .codex_cli import infer
+
+            self.calls += 1
+            text, tokens = infer(self, prompt, schema)
+        if not isinstance(text, str) or not all(
+            type(tokens[k]) is int and tokens[k] >= 0 for k in ("input_tokens", "output_tokens")
+        ):
+            raise ValueError("usage")
+        return {
+            "output": {"message": {"content": [{"text": text}]}},
+            "usage": {
+                "inputTokens": tokens["input_tokens"],
+                "outputTokens": tokens["output_tokens"],
+            },
+        }
+
+
+def record(data, runtime):
+    usage = data["ai_usage"]
+    usage.update(
+        provider=runtime.provider,
+        model=runtime.model,
+        mode=("private" if runtime.url and "vpce-" in runtime.url else "standard")
+        if runtime.provider == "bedrock"
+        else runtime.provider,
+    )
+    if not runtime.metered:
+        usage.pop("estimated_usd", None)
+    elif "input_tokens" in usage:
+        usage["estimated_usd"] = str(
+            (
+                usage["input_tokens"] * runtime.input_rate
+                + usage["output_tokens"] * runtime.output_rate
+            )
+            / 1000000
+        )

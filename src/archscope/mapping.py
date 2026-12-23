@@ -1,0 +1,122 @@
+"""Conservative joins: manual pins > scoped CloudFormation / plan > unique explicit names."""
+
+import re
+from collections import Counter, defaultdict
+
+_INDEX = re.compile(r'\[(?:0|[1-9][0-9]*|"(?:[^"\\\r\n]|\\.)*")\]')
+_IDENT = r"[A-Za-z_][\w-]*"
+_ADDRESS = re.compile(
+    rf"(?:module\.{_IDENT}(?:{_INDEX.pattern})?\.)*aws_[\w-]+\.{_IDENT}(?:{_INDEX.pattern})?"
+)
+
+
+def block_address(node):
+    logical = node.get("logical_id", "")
+    if not node.get("input_type") or node["input_type"] != logical.partition(".")[0]:
+        return None
+    modules = node.get("stack_id", "").split("/")[1:]
+    return "".join("module." + part + "." for part in modules) + logical
+
+
+def instances(nodes, mapping, plan):
+    """Project indexed Plan IDs onto unique blocks for comparison only."""
+    grouped = defaultdict(list)
+    for address, value in sorted((plan or {}).items()):
+        if not value or len(address) > 4096 or "[" not in address:
+            continue
+        block = _INDEX.sub("", address)
+        if _ADDRESS.fullmatch(address):
+            grouped[block].append(value)
+    counts = Counter(block_address(n) for n in nodes.values())
+    result = {}
+    owners = {}
+    pins = dict(mapping)
+    for key, node in nodes.items():
+        block = block_address(node)
+        if (
+            not block
+            or block not in grouped
+            or counts[block] != 1
+            or block in plan
+            or key in mapping
+            or node.get("state") in ("false", "inactive")
+        ):
+            result[key] = node
+            continue
+        for i, value in enumerate(grouped[block]):
+            virtual = (key, i)
+            owners[virtual] = key
+            result[virtual] = node
+            pins[virtual] = value
+    return result, pins, owners
+
+
+def plan_hints(plan):
+    hints = {}
+
+    def visit(module):
+        for r in module.get("resources", []):
+            if r.get("mode") != "managed" or not r.get("type", "").startswith("aws_"):
+                continue
+            values = r.get("values") or {}
+            secret = r.get("sensitive_values") or {}
+            if not isinstance(secret, dict):
+                continue
+            for field in ("arn", "id"):
+                value = values.get(field)
+                if isinstance(value, str) and value and not secret.get(field):
+                    hints[r["address"]] = value
+                    break
+        for child in module.get("child_modules", []):
+            visit(child)
+
+    visit(plan["planned_values"]["root_module"])
+    return hints
+
+
+def correlate(nodes, snapshot, mapping, bindings=None, plan=None, owners=None):
+    index = defaultdict(list)
+    tags = defaultdict(list)
+    for item in snapshot["items"]:
+        kind = item["type"]
+        for v in {item["id"], item.get("arn")}:
+            if v:
+                index[kind, v].append(item)
+        for k, v in item.get("tags", {}).items():
+            if k in {"Name", "aws:cloudformation:logical-id"}:
+                tags[kind, v].append(item["id"])
+    counts = Counter(block_address(n) for n in nodes.values())
+    pairs = {}
+    for key, n in nodes.items():
+        kind = n["type"]
+        logical = n.get("logical_id", "")
+        stack = (bindings or {}).get(n.get("stack_id"))
+        resource = snapshot.get("stacks", {}).get(stack, {}).get(logical)
+        block = block_address(n)
+        hint = (plan or {}).get(block)
+        identity = mapping.get(key)
+        via = "plan" if owners and key in owners else "manual" if identity else None
+        if not identity and n.get("state", "true") == "true":
+            if resource and resource[0] == kind:
+                identity, via = resource[1], "stack"
+            elif hint and block and counts[block] == 1:
+                identity, via = hint, "plan"
+            elif n.get("physical_name") and (kind, n["physical_name"]) in index:
+                identity, via = n["physical_name"], "name"
+        matches = index[kind, identity]
+        actual = matches[0] if len(matches) == 1 else None
+        pairs[key] = (identity, via, actual, sorted(set(tags[kind, logical])))
+    claimed = Counter((i["type"], i["id"]) for _, _, i, _ in pairs.values() if i)
+    used = set()
+    for key, (identity, via, i, candidates) in pairs.items():
+        if i and via != "manual" and claimed[i["type"], i["id"]] > 1:
+            candidates.append(i["id"])
+            identity, via, i = None, None, None
+        if i:
+            used.add((i["type"], i["id"]))
+        yield key, identity, via, i, candidates
+    snapshot["unmanaged_candidates"] = [
+        {"type": i["type"], "id": i["id"]}
+        for i in snapshot["items"]
+        if (i["type"], i["id"]) not in used
+    ]

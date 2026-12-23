@@ -1,0 +1,11 @@
+Resources:
+  Orders:
+    Type: AWS::DynamoDB::Table
+  Save:
+    Type: AWS::Lambda::Function
+    Properties:
+      Handler: app.handler
+      Environment:
+        Variables:
+          TABLE: !Ref Orders
+
