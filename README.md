@@ -186,7 +186,29 @@ uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/d
 uv pip check --python .venv-check/Scripts/python.exe
 ```
 
-### 公開GitHubのコミット指定
+### 会社のセルフホストGitLab
+
+1. 必要に応じて社内VPNに接続する。GitLabで対象プロジェクトのHTTPSクローンURLをコピーする。例は `https://gitlab.example.co.jp:8443/group/team/orders.git`。
+2. 非公開リポジトリは同じWindowsユーザーで、Git Credential Manager（`manager`）に認証を登録しておく。最初にPowerShellから次を実行し、会社指定の方法で認証してブランチを確認する。URLには認証情報を含めない。
+
+   ```powershell
+   git credential-manager --version
+   git ls-remote --symref "https://gitlab.example.co.jp:8443/group/team/orders.git" HEAD
+   ```
+
+3. **Start.bat** で会社モードを起動し、プロジェクトIDを入力する。ローカルフォルダーは空欄のまま「Git の接続先」から「社内 GitLab（セルフホスト）」を選択する。
+4. HTTPSクローンURLと対象ブランチを入力する。初期値は `main`。必要ならコミットを固定し、「Git 取得・保存して開く」→「解析を実行」を押す。再取得は「編集・更新」から保存する。既存プロジェクトを開くだけでは更新しない。
+
+接続先を限定する場合は起動前にPowerShellで以下を実行する。GitLabをサブパスに設置した場合はそのパスまで指定する。未設定時は画面で指定したHTTPS接続先を使用する。
+
+```powershell
+$env:ARCHSCOPE_GITLAB_URL = "https://gitlab.example.co.jp:8443"
+.\Start.bat
+```
+
+取得時はWindowsの証明書ストアと登録済みのGit Credential Managerを利用する。対話認証、SSH、HTTP、リダイレクト、個人のGit設定によるURL書き換えや独自ヘルパーには対応しない。取得できない場合は社内CA、VPN、認証とブランチ名を確認する。社内のGit設定が必須なら、別途クローンした作業フォルダーを選択できる。取得したGit履歴と解析用ファイルは `%LOCALAPPDATA%\ArchScope\sources` に保存される。
+
+### 公開GitHub・社内GitLabのコミット指定
 
 「プロジェクト」でURLとブランチを入力し、コミットを空欄にすると保存時の最新版を取得します。固定する場合はSHA-1の40桁またはSHA-256の64桁を省略せず入力してください。「編集・更新」で取得済みのIDを確認できます。SHA-256リポジトリを取得するには対応するGitが必要です。
 

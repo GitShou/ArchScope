@@ -4,6 +4,7 @@ type Repo = {
   id: string;
   path: string;
   url: string;
+  gitlab?: boolean;
   branch: string;
   commit: string;
   revision?: string;
@@ -22,6 +23,7 @@ type Catalog = {
   projects: Project[];
   launcher: boolean;
   picker: boolean;
+  gitlab: boolean;
 };
 export function Projects({ close }: { close?: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -80,6 +82,7 @@ export function Projects({ close }: { close?: () => void }) {
           id: r.id,
           path: r.path,
           url: r.url,
+          gitlab: !!r.gitlab,
           branch: r.branch,
           commit: r.commit,
         })),
@@ -162,24 +165,54 @@ export function Projects({ close }: { close?: () => void }) {
               <input
                 placeholder="例　orders または ."
                 value={r.path}
-                disabled={!!r.url}
+                disabled={!!r.url || r.gitlab}
                 onChange={(e) => update(i, { path: e.target.value })}
               />
             </label>
-            {list?.picker && !r.url && (
+            {list?.picker && !r.url && !r.gitlab && (
               <button className="browse" onClick={() => pick(i)}>
                 フォルダーを選択
               </button>
             )}
+            {list?.gitlab && !r.path && (
+              <label>
+                Git の接続先
+                <select
+                  value={r.gitlab ? "gitlab" : "github"}
+                  onChange={(e) =>
+                    update(i, {
+                      gitlab: e.target.value === "gitlab",
+                      url: "",
+                      revision: undefined,
+                    })
+                  }
+                >
+                  <option value="github">公開 GitHub</option>
+                  <option value="gitlab">社内 GitLab（セルフホスト）</option>
+                </select>
+              </label>
+            )}
             <label>
-              または公開 GitHub URL
+              {r.gitlab ? "GitLab HTTPS クローンURL" : "または公開 GitHub URL"}
               <input
-                placeholder="https://github.com/owner/repo"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={
+                  r.gitlab
+                    ? "https://gitlab.example.co.jp/group/team/repo.git"
+                    : "https://github.com/owner/repo"
+                }
                 value={r.url}
                 disabled={!!r.path}
                 onChange={(e) => update(i, { url: e.target.value })}
               />
             </label>
+            {r.gitlab && (
+              <p>
+                Git Credential Manager に登録済みの認証を使います。URL
+                にユーザー名・パスワード・トークンを含めないでください。
+              </p>
+            )}
             {r.url && (
               <>
                 <div className="pairs">
@@ -240,7 +273,7 @@ export function Projects({ close }: { close?: () => void }) {
         </button>
         {remote && (
           <p>
-            保存時に登録した公開リポジトリを取得・更新します。作業中のファイルは変更しません。
+            保存時に指定したリポジトリを取得・更新します。作業中のファイルは変更しません。
           </p>
         )}
       </fieldset>

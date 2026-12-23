@@ -23,6 +23,7 @@ class Source(BaseModel):
     id: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,59}$")
     path: str = ""
     url: str = ""
+    gitlab: bool = False
     branch: str = "main"
     commit: str = ""
 
@@ -67,6 +68,7 @@ try {
 
 class Catalog:
     def __init__(self, db, base, env, *, allow_external=False) -> None:
+        self.company = env == "company"
         self.external = allow_external
         self.picked: set[str] = set()
         self.picker = Lock()
@@ -166,9 +168,28 @@ class Catalog:
                     raise ValueError
                 item = r.model_dump()
                 if r.url:
-                    path, sha = git_source.sync(self.remote, r.url, r.branch, r.commit)
+                    if r.gitlab and not self.company:
+                        raise HTTPException(422, "社内GitLabは会社モードで利用できます")
+                    try:
+                        path, sha = git_source.sync(
+                            self.remote, r.url, r.branch, r.commit, gitlab=r.gitlab
+                        )
+                    except git_source.InvalidGitLab as exc:
+                        raise HTTPException(
+                            422,
+                            "社内GitLabのHTTPSクローンURLと許可された接続先を確認してください。認証情報はURLに含めません",
+                        ) from exc
+                    except (OSError, subprocess.SubprocessError) as exc:
+                        if not r.gitlab:
+                            raise
+                        raise HTTPException(
+                            422,
+                            "GitLabの取得に失敗しました。VPN・証明書・Git Credential Managerの認証・URL・ブランチを確認してください",
+                        ) from exc
                     item.update(location=path.relative_to(self.remote).as_posix(), revision=sha)
                 else:
+                    if r.gitlab:
+                        raise ValueError
                     item["location"] = r.path
                     if self.external and Path(r.path).is_absolute():
                         if r.path not in self.picked and not any(
@@ -193,7 +214,7 @@ class Catalog:
             ) from exc
         except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
             raise HTTPException(
-                422, "パスの範囲・重複、GitHubのURL、ブランチ、コミットを確認してください"
+                422, "パスの範囲・重複、GitのURL、ブランチ、コミットを確認してください"
             ) from exc
         finally:
             self.lock.release()

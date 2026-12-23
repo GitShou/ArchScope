@@ -343,7 +343,7 @@ Claude Opus 5.5、Sonnet 5.5、Haiku 5.5が利用できる前提で、分類・�
 
 - [x] 引数なしでのツール起動（WindowsのSetup.batとStart.bat、Web版の --repo 省略）
 - [x] 初回プロジェクト作成画面（ローカル選択・登録済み一覧・公開GitHub）
-- [ ] 非公開Gitリポジトリ対応
+- [ ] 非公開Gitリポジトリ対応（会社モードのセルフホストGitLabはHTTPSとGit Credential Managerで実装済み。社内実機検証、非公開GitHubなどが残る）
 - [ ] Gitブランチ・コミット一覧
 - [ ] プロジェクトの複製・削除
 - [ ] 設定のエクスポート・インポート

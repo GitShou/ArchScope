@@ -1,4 +1,4 @@
-"""Explicit HTTPS-only public GitHub snapshots. No checkout, project hooks or builds."""
+"""Explicit HTTPS snapshots from public GitHub or company GitLab. No checkout, project hooks or builds."""
 
 import hashlib
 import os
@@ -7,16 +7,64 @@ import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 URL = r"https://github\.com/[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,99}"
 COMMIT_ID = re.compile(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})")
+
+
+class InvalidGitLab(ValueError):
+    """Invalid project URL or disallowed GitLab instance."""
+
+
+def gitlab_url(url):
+    """Accept HTTPS clone paths, including a GitLab relative URL root and subgroups."""
+
+    def split(value):
+        if not re.fullmatch(
+            r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?(?:/[a-zA-Z0-9_.-]+)*/?", value
+        ):
+            raise InvalidGitLab
+        parts = urlsplit(value)
+        host = parts.hostname or ""
+        try:
+            port = parts.port
+        except ValueError as exc:
+            raise InvalidGitLab from exc
+        if (
+            port == 0
+            or host in {"github.com", "localhost"}
+            or any(
+                not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                for label in host.split(".")
+            )
+        ):
+            raise InvalidGitLab
+        path = parts.path.strip("/").split("/") if parts.path.strip("/") else []
+        if any(
+            not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9._-]*", p) or p.endswith(".") for p in path
+        ):
+            raise InvalidGitLab
+        return host, port or 443, path
+
+    host, port, path = split(url)
+    base = os.environ.get("ARCHSCOPE_GITLAB_URL")
+    prefix = []
+    if base:
+        server, expected, prefix = split(base)
+        if (host, port) != (server, expected) or path[: len(prefix)] != prefix:
+            raise InvalidGitLab
+    if len(path) < len(prefix) + 2:
+        raise InvalidGitLab
+    authority = host if port == 443 else f"{host}:{port}"
+    return f"https://{authority}/" + "/".join(path).removesuffix(".git") + ".git"
 
 
 class InvalidCommit(ValueError):
     """An abbreviated or incompatible Git object ID."""
 
 
-def run_git(root, *args, out=None):
+def run_git(root, *args, out=None, gitlab=False):
     env = {
         k: v
         for k, v in os.environ.items()
@@ -31,6 +79,20 @@ def run_git(root, *args, out=None):
         GIT_ALLOW_PROTOCOL="https",
         GIT_LFS_SKIP_SMUDGE="1",
     )
+    options = []
+    if gitlab:
+        # Use only the installed manager for this explicit network request.
+        env.update(
+            {
+                k: v
+                for k, v in os.environ.items()
+                if k.upper() in {"USERPROFILE", "APPDATA", "PROGRAMDATA", "PROGRAMFILES(X86)"}
+            }
+        )
+        env["GCM_INTERACTIVE"] = "never"
+        options = ["-c", "credential.helper=manager", "-c", "credential.interactive=false"]
+        if os.name == "nt":
+            options.extend(["-c", "http.sslBackend=schannel"])
     proc = subprocess.run(
         [
             "git",
@@ -43,6 +105,7 @@ def run_git(root, *args, out=None):
             "http.followRedirects=false",
             "-c",
             "credential.helper=",
+            *options,
             *args,
         ],
         cwd=root,
@@ -118,9 +181,11 @@ def export(archive, base):
                 f.write(z.read(item))
 
 
-def sync(root, url, branch, commit):
+def sync(root, url, branch, commit, *, gitlab=False):
+    if gitlab:
+        url = gitlab_url(url)
     if (
-        not re.fullmatch(URL, url)
+        (not gitlab and not re.fullmatch(URL, url))
         or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,119}", branch)
         or ".." in branch
     ):
@@ -132,12 +197,13 @@ def sync(root, url, branch, commit):
     cache = root / hashlib.sha256(url.encode()).hexdigest()
     cache.mkdir(exist_ok=True, parents=True)
     bare = cache / "mirror.git"
+    network = {"gitlab": True} if gitlab else {}
     if not bare.exists():
         with tempfile.TemporaryDirectory(dir=cache) as temp:
-            run_git(Path(temp), "clone", "--bare", "--no-tags", "--", url, "mirror.git")
+            run_git(Path(temp), "clone", "--bare", "--no-tags", "--", url, "mirror.git", **network)
             (Path(temp) / "mirror.git").rename(bare)
     else:
-        run_git(bare, "fetch", "--no-tags", url, "+refs/heads/*:refs/heads/*", "--prune")
+        run_git(bare, "fetch", "--no-tags", url, "+refs/heads/*:refs/heads/*", "--prune", **network)
     ref = "refs/heads/" + branch
     head = run_git(bare, "rev-parse", "--verify", ref + "^{commit}")
     if not COMMIT_ID.fullmatch(head):

@@ -313,13 +313,13 @@ Claude 5.5 系は利用を想定したモデル。実際のモデルID・利用�
 | Bedrock設定のプロジェクト別保存 | ✅ |
 | 複数リポジトリ解析 | ✅ |
 | 非公開GitHub | ⬜ |
-| GitLab / Bitbucket | ⬜ |
+| GitLab / Bitbucket | ⬜ 基準時点。以降の更新で会社のセルフホストGitLab（HTTPS）に対応。Bitbucketは未対応 |
 | ブランチ一覧からの選択 | ⬜ |
 | コミット一覧からの選択 | ⬜ |
 | プロジェクト削除 | ⬜ |
 | リポジトリ未登録での起動 | ⬜ 基準時点。以降の更新で [Windows起動とWeb選択](../README.md) を実装済み |
 
-Git URL は公開 GitHub が対象。接続設定は保存可能な項目に限る。
+基準時点のGit URLは公開 GitHub が対象。現在の[社内GitLabの登録手順](../README.md)も参照。接続設定は保存可能な項目に限る。
 
 ### A-5. 解析実行管理
 

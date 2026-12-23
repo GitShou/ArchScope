@@ -156,6 +156,7 @@ def create_app(
             return {
                 "workspace": str(catalog.base) if launcher else catalog.base.name,
                 "launcher": launcher,
+                "gitlab": env == "company",
                 "picker": launcher and os.name == "nt",
                 "projects": [
                     {
