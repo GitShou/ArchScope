@@ -17,16 +17,22 @@ const initial = (): Repo => ({
   commit: "",
 });
 const url = (id: string) => "/p/" + encodeURIComponent(id) + "/";
-export function Projects({ close }: { close: () => void }) {
+type Catalog = {
+  workspace: string;
+  projects: Project[];
+  launcher: boolean;
+  picker: boolean;
+};
+export function Projects({ close }: { close?: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [list, set] = useState<{ workspace: string; projects: Project[] }>();
+  const [list, set] = useState<Catalog>();
   const [item, edit] = useState<Project>({ id: "", repositories: [initial()] });
   const [existing, lock] = useState(false);
   const [busy, wait] = useState(false);
   const [error, alert] = useState("");
   useEffect(() => {
     ref.current?.showModal();
-    request<{ workspace: string; projects: Project[] }>("projects")
+    request<Catalog>("projects")
       .then(set)
       .catch((e) => alert(String(e)));
   }, []);
@@ -38,6 +44,29 @@ export function Projects({ close }: { close: () => void }) {
         i === j ? { ...r, ...patch } : r,
       ),
     });
+  }
+  const [picking, setPicking] = useState(false);
+  async function pick(i: number) {
+    setPicking(true);
+    alert("");
+    try {
+      const { path } = await request<{ path: string }>(
+        "projects/folder",
+        "POST",
+      );
+      if (!path) return;
+      const name = path.split(/[\\/]/).pop() || "";
+      edit({
+        id: item.id || (/^[A-Za-z][\w-]{0,59}$/.test(name) ? name : ""),
+        repositories: item.repositories.map((r, j) =>
+          i === j ? { ...r, path } : r,
+        ),
+      });
+    } catch (e) {
+      alert(String(e));
+    } finally {
+      setPicking(false);
+    }
   }
   async function save() {
     wait(true);
@@ -61,23 +90,26 @@ export function Projects({ close }: { close: () => void }) {
       wait(false);
     }
   }
-  return (
-    <dialog
-      className="settings"
-      ref={ref}
-      onCancel={(e) => (busy ? e.preventDefault() : close())}
-    >
+  const content = (
+    <>
       <div className="heading">
-        <h2>プロジェクト</h2>
-        <button disabled={busy} onClick={close}>
-          閉じる
-        </button>
+        <h2>{close ? "プロジェクト" : "リポジトリを選択"}</h2>
+        {close && (
+          <button disabled={busy || picking} onClick={close}>
+            閉じる
+          </button>
+        )}
       </div>
-      <fieldset disabled={busy || !list}>
+      <fieldset disabled={busy || picking || !list}>
         <p>
           作業フォルダー　{list?.workspace}　
-          <a href="/">起動時のプロジェクト</a>
+          {close && (
+            <a href="/">
+              {list?.launcher ? "選択画面へ" : "起動時のプロジェクト"}
+            </a>
+          )}
         </p>
+        {!!list?.projects.length && <h3>登録済みのプロジェクト</h3>}
         {list?.projects.map((x) => (
           <div key={x.id} className="heading">
             <a href={url(x.id)}>
@@ -124,7 +156,9 @@ export function Projects({ close }: { close: () => void }) {
               />
             </label>
             <label>
-              ローカル相対パス
+              {list?.picker
+                ? "ローカルフォルダー（選択または相対パス）"
+                : "ローカル相対パス"}
               <input
                 placeholder="例　orders または ."
                 value={r.path}
@@ -132,6 +166,11 @@ export function Projects({ close }: { close: () => void }) {
                 onChange={(e) => update(i, { path: e.target.value })}
               />
             </label>
+            {list?.picker && !r.url && (
+              <button className="browse" onClick={() => pick(i)}>
+                フォルダーを選択
+              </button>
+            )}
             <label>
               または公開 GitHub URL
               <input
@@ -206,10 +245,18 @@ export function Projects({ close }: { close: () => void }) {
         )}
       </fieldset>
       <div className="heading">
-        <span role="alert">{error}</span>
+        <span role="alert">
+          {picking ? "Windowsの画面でフォルダーを選択してください" : error}
+        </span>
         <button
           className="primary"
-          disabled={!list || busy || !item.id}
+          disabled={
+            !list ||
+            busy ||
+            picking ||
+            !item.id ||
+            item.repositories.some((r) => !r.id || (!r.path && !r.url))
+          }
           onClick={save}
         >
           {busy
@@ -219,6 +266,25 @@ export function Projects({ close }: { close: () => void }) {
               : "保存して開く"}
         </button>
       </div>
+    </>
+  );
+  if (!close)
+    return (
+      <div className="launcher">
+        <header>
+          <strong>◇ ArchScope</strong>
+          <span>プロジェクト</span>
+        </header>
+        <div className="settings">{content}</div>
+      </div>
+    );
+  return (
+    <dialog
+      className="settings"
+      ref={ref}
+      onCancel={(e) => (busy || picking ? e.preventDefault() : close())}
+    >
+      {content}
     </dialog>
   );
 }

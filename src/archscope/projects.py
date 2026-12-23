@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import sqlite3
 import subprocess
 import zipfile
@@ -32,17 +33,83 @@ class Project(BaseModel):
     repositories: list[Source] = Field(min_length=1, max_length=30)
 
 
+def choose_folder():
+    """Only a local OS dialog may grant access outside the startup directory."""
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    script = """
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$dialog = New-Object Windows.Forms.FolderBrowserDialog
+$dialog.Description = 'ArchScope - Select repository'
+$dialog.ShowNewFolderButton = $false
+$owner = New-Object Windows.Forms.Form
+$owner.TopMost = $true
+try {
+    if ($dialog.ShowDialog($owner) -eq 'OK') {
+        [Console]::Write($dialog.SelectedPath)
+    }
+} finally {
+    $dialog.Dispose()
+    $owner.Dispose()
+}
+"""
+    return subprocess.run(
+        [str(shell), "-NoProfile", "-STA", "-NonInteractive", "-Command", script],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+        timeout=300,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout
+
+
 class Catalog:
-    def __init__(self, db, base, env):
+    def __init__(self, db, base, env, *, allow_external=False) -> None:
+        self.external = allow_external
+        self.picked: set[str] = set()
+        self.picker = Lock()
         self.db = db
         self.base = base.resolve(strict=True)
-        self.key = hashlib.sha256((env + str(self.base)).encode()).hexdigest()
+        prefix = "picker:" if allow_external else ""
+        self.key = hashlib.sha256((prefix + env + str(self.base)).encode()).hexdigest()
         self.remote = db.parent / "sources" / self.key
         self.lock = Lock()
         with closing(sqlite3.connect(db)) as c, c:
             c.execute(
                 "CREATE TABLE IF NOT EXISTS projects(workspace TEXT,name TEXT,content TEXT,PRIMARY KEY(workspace,name))"
             )
+
+    def pick(self):
+        if not self.picker.acquire(False):
+            raise HTTPException(409, "フォルダー選択画面が既に開いています")
+        try:
+            selected = choose_folder()
+            if not selected:
+                return {"path": ""}
+            path = Path(selected).resolve(strict=True)
+            if (
+                not path.is_dir()
+                or path == path.parent
+                or any(
+                    part.lower() in {".git", ".aws", ".codex", ".venv", "node_modules"}
+                    for part in path.parts
+                )
+            ):
+                raise HTTPException(422, "リポジトリのフォルダーを選択してください")
+            if path.is_relative_to(self.base):
+                return {"path": str(path.relative_to(self.base))}
+            if not self.external:
+                raise HTTPException(422, "指定した作業フォルダー内から選択してください")
+            self.picked.add(str(path))
+            return {"path": str(path)}
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise HTTPException(
+                422, "フォルダー選択に失敗しました。相対パスを入力してください"
+            ) from exc
+        finally:
+            self.picker.release()
 
     def rows(self):
         with closing(sqlite3.connect(self.db)) as c:
@@ -58,6 +125,11 @@ class Catalog:
         for item in items:
             base = self.remote if item["url"] else self.base
             rel = Path(item["location"])
+            if self.external and item.get("selected") and not item["url"]:
+                if not rel.is_absolute() or rel.resolve(strict=True) != rel:
+                    raise ValueError
+                base = rel
+                rel = Path(".")
             if (
                 rel.anchor
                 or ".." in rel.parts
@@ -98,6 +170,14 @@ class Catalog:
                     item.update(location=path.relative_to(self.remote).as_posix(), revision=sha)
                 else:
                     item["location"] = r.path
+                    if self.external and Path(r.path).is_absolute():
+                        if r.path not in self.picked and not any(
+                            i.get("selected") and i["location"] == r.path for i in old or []
+                        ):
+                            raise HTTPException(
+                                422, "絶対パスは「フォルダーを選択」で指定してください"
+                            )
+                        item["selected"] = True
                 items.append(item)
             self.resolve(items)
             with closing(sqlite3.connect(self.db)) as c, c:

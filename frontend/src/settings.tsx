@@ -75,7 +75,7 @@ export async function request<T>(
   if (document.getElementById("archscope-snapshot"))
     throw Error("オフライン表示です");
   const prefix =
-    path === "projects"
+    path === "projects" || path === "projects/folder"
       ? "/"
       : location.pathname.match(/^\/p\/[a-zA-Z0-9_-]+\//)?.[0] || "/";
   const res = await fetch(prefix + "api/" + path, {

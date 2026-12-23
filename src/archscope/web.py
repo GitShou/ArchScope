@@ -1,4 +1,4 @@
-"""Loopback-only workspace for explicit local and cloud analysis. Browser requests cannot select filesystem paths."""
+"""Loopback-only workspace for explicit local and cloud analysis."""
 
 import argparse
 import hashlib
@@ -92,6 +92,8 @@ def create_app(
     project_id=None,
     catalog=None,
     parent_token=None,
+    launcher=False,
+    allow_external=False,
 ):
     env = environment(deployment)
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
@@ -127,7 +129,10 @@ def create_app(
     ledger = Ledger(db, scope)
     inventory_cache: dict = {}
     if not project_id:
-        catalog = Catalog(db, workspace_root or repo, env)
+        catalog = Catalog(db, workspace_root or repo, env, allow_external=allow_external)
+
+        if launcher and os.name == "nt":
+            app.post("/api/projects/folder")(catalog.pick)
 
         def mount(key):
             child = create_app(
@@ -149,7 +154,9 @@ def create_app(
         @app.get("/api/projects")
         def projects():
             return {
-                "workspace": catalog.base.name,
+                "workspace": str(catalog.base) if launcher else catalog.base.name,
+                "launcher": launcher,
+                "picker": launcher and os.name == "nt",
                 "projects": [
                     {
                         "id": k,
@@ -232,7 +239,7 @@ def create_app(
         return HTMLResponse(f"""<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="session" content="{token}"><title>ArchScope</title><link href="/app.css" rel="stylesheet">
-<div id="root"></div><script src="/app.js"></script></html>""")
+<div id="root" data-launcher="{int(launcher)}"></div><script src="/app.js"></script></html>""")
 
     @app.get("/favicon.ico")
     def favicon():
@@ -245,6 +252,9 @@ def create_app(
     @app.get("/app.css")
     def styles():
         return FileResponse(dist / "app.css", media_type="text/css")
+
+    if launcher:
+        return app
 
     @app.get("/api/runs")
     def runs():
@@ -464,7 +474,8 @@ def create_app(
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--workspace", type=Path)
-    parser.add_argument("--repo", type=Path, required=True)
+    parser.add_argument("--repo", type=Path)
+    parser.add_argument("--open-browser", action="store_true")
     parser.add_argument("--config", type=Path)
     parser.add_argument("--environment", choices=["company", "personal"])
     parser.add_argument("--port", type=int, default=8765)
@@ -481,14 +492,19 @@ def main():
     dist = Path(__file__).resolve().parent / "static"
     if not all((dist / name).is_file() for name in ["app.js", "app.css"]):
         parser.error("Build frontend first")
-    if not args.repo.is_dir() or not 1024 <= args.port <= 65535:
+    if not args.repo and (args.config or args.snapshot):
+        parser.error("--config and --snapshot require --repo")
+    if args.workspace and not args.workspace.is_dir():
+        parser.error("Invalid workspace")
+    repo = args.repo or args.workspace or Path.cwd()
+    if not repo.is_dir() or not 1024 <= args.port <= 65535:
         parser.error("Invalid repository or port")
     try:
         environment(args.environment)
     except ValueError:
         parser.error("ARCHSCOPE_ENVIRONMENT conflicts with --environment")
     app = create_app(
-        args.repo.resolve(),
+        repo.resolve(),
         args.config.resolve() if args.config else None,
         args.db,
         args.port,
@@ -497,8 +513,19 @@ def main():
         args.mapping.resolve() if args.mapping else None,
         args.environment,
         workspace_root=args.workspace,
+        launcher=args.repo is None,
+        allow_external=args.repo is None and args.workspace is None,
     )
-    uvicorn.run(app, host="127.0.0.1", port=args.port, proxy_headers=False)
+
+    class LocalServer(uvicorn.Server):
+        async def startup(self, sockets=None):
+            await super().startup(sockets)
+            if self.started and args.open_browser:
+                import webbrowser
+
+                webbrowser.open(f"http://127.0.0.1:{args.port}/")
+
+    LocalServer(uvicorn.Config(app, host="127.0.0.1", port=args.port, proxy_headers=False)).run()
 
 
 if __name__ == "__main__":

@@ -7,6 +7,37 @@
   max-height: 92vh;
   box-shadow: 0 24px 80px #102c4d33;
 }
+.launcher {
+  min-height: 100vh;
+  background: linear-gradient(155deg, #e1f3f2, #f5f8fc 50%);
+  padding-bottom: 36px;
+}
+.launcher .settings {
+  margin: 32px auto 0;
+  max-height: none;
+  overflow: clip;
+  background: white;
+}
+.launcher .settings fieldset .heading {
+  position: static;
+  border-radius: 10px;
+  padding: 10px 14px;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.launcher a {
+  color: #046b68;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.settings .browse {
+  color: #08685d;
+  margin-top: 8px;
+}
+.settings button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
 .settings::backdrop {
   background: #11283e70;
   backdrop-filter: blur(4px);
