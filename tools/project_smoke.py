@@ -62,7 +62,7 @@ if __name__ == "__main__":
                 if not server.started:
                     raise RuntimeError("Server startup failed")
                 result = subprocess.run(
-                    ["node", str(Path(__file__).with_suffix(".cjs")), str(port)],
+                    ["node", str(Path(__file__).with_suffix(".cjs")), str(port), sys.executable],
                     check=False,
                     timeout=90,
                 )

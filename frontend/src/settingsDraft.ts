@@ -10,6 +10,7 @@ export const providers = {
 export type Provider = Exclude<keyof typeof providers, "">;
 
 export type ActiveSettings = {
+  mcp_enabled?: boolean;
   settings_revision?: string;
   active_provider?: Provider | "";
 };

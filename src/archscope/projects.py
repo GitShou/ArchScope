@@ -737,7 +737,7 @@ def preference_values(opts: Options, env: str) -> dict:
     return data
 
 
-def preferences(app, db, scope, env, begin_write):
+def preferences(app, db, scope, env, begin_write, *, on_disable=None):
     with closing(sqlite3.connect(db)) as c, c:
         c.execute("CREATE TABLE IF NOT EXISTS preferences(scope TEXT PRIMARY KEY,content TEXT)")
 
@@ -768,6 +768,8 @@ def preferences(app, db, scope, env, begin_write):
                         422, "AWSアカウント・リージョン・プロファイル名を確認してください"
                     ) from exc
             store_settings(c, scope, data)
+        if on_disable and not data.get("mcp_enabled"):
+            on_disable()
         return {"saved": True, "settings_revision": settings_revision(scope, data)}
 
     return read

@@ -38,7 +38,7 @@ function role(t: string) {
   if (/^(External|Manual|CI::Endpoint)::/.test(t)) return 0;
   if (["Route53", "CloudFront", "GlobalAccelerator"].includes(s)) return 1;
   if (
-    /^(ELB|ElasticLoadBalancingV2?|ApiGatewayV2?|AppSync|Cognito|WAFv2)$/.test(
+    /^(ELB|ElasticLoadBalancing(?:V2)?|ApiGateway(?:V2)?|AppSync|Cognito|WAFv2)$/.test(
       s,
     )
   )
@@ -76,7 +76,7 @@ function physical(n: Item) {
     /^aws_(security_group|vpc|subnet|route|apprunner_vpc|eks_addon|service_discovery|nat_gateway|internet_gateway)/.test(
       n.type,
     ) ||
-    /^AWS::(EC2|AutoScaling|ElasticLoadBalancingV2?|EFS|RDS|DocDB|ElastiCache|ECS|EKS|NetworkFirewall|DirectConnect|TransitGateway)::/.test(
+    /^AWS::(EC2|AutoScaling|ElasticLoadBalancing(?:V2)?|EFS|RDS|DocDB|ElastiCache|ECS|EKS|NetworkFirewall|DirectConnect|TransitGateway)::/.test(
       n.type,
     )
   );

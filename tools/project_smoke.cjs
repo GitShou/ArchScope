@@ -67,6 +67,8 @@ const root = "http://127.0.0.1:" + process.argv[2];
     );
     assert.equal(await label("AWS プロファイル").inputValue(), "test");
     await label("AWS プロファイル").fill("changed");
+    await page.locator("summary").filter({ hasText: "図の共有" }).click();
+    await label("このプロジェクトで MCP を使う設定を保存する").check();
     await button("設定を保存").click();
     await page
       .getByText("設定を保存しました。通常の解析では AI を使いません。")
@@ -96,6 +98,92 @@ const root = "http://127.0.0.1:" + process.argv[2];
     await work.getByText("適用前に戻しました。").waitFor();
     await adjust("閉じる").click();
     console.log("proposal, discard, apply, reload and restore ok");
+    await label("構成図の詳細度").selectOption("2");
+    await button("図を調整").click();
+    await adjust("全選択").click();
+    await adjust("選択範囲を共有").click();
+    await work.getByText("接続情報", { exact: true }).click();
+    const secret = await label("MCP 一時キー").inputValue();
+    const child = require("node:child_process").spawn(
+      process.argv[3],
+      ["-B", "-m", "archscope.diagram_mcp", "--port", process.argv[2]],
+      {
+        windowsHide: true,
+        env: { ...process.env, ARCHSCOPE_MCP_TOKEN: secret },
+      },
+    );
+    try {
+      const replies = require("node:readline")
+        .createInterface({ input: child.stdout })
+        [Symbol.asyncIterator]();
+      let seq = 0;
+      async function rpc(method, params, notify = false) {
+        child.stdin.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            ...(!notify ? { id: ++seq } : {}),
+            method,
+            params,
+          }) + "\n",
+        );
+        if (notify) return;
+        const item = await replies.next();
+        assert.ok(!item.done);
+        const reply = JSON.parse(item.value);
+        assert.equal(reply.id, seq);
+        assert.ok(reply.result && !reply.result.isError, method);
+        return reply.result;
+      }
+      const tool = async (name, args) =>
+        JSON.parse(
+          (await rpc("tools/call", { name, arguments: args })).content[0].text,
+        );
+      await rpc("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "fixture", version: "1" },
+      });
+      await rpc("notifications/initialized", {}, true);
+      assert.equal((await rpc("tools/list", {})).tools.length, 5);
+      const { nodes, view_id } = await tool("get_view", {});
+      assert.ok(nodes.length >= 2);
+      const ids = nodes.map((n) => n.id);
+      assert.ok(!JSON.stringify(nodes).includes("alpha"));
+      await tool("inspect_neighborhood", { view_id, ids: ids.slice(0, 1) });
+      const preview = async (ops) => {
+        const { proposal_id } = await tool("preview_edits", { view_id, ops });
+        const ref = { proposal_id, view_id };
+        for (let i = 0; i < 25; i++) {
+          await page.waitForTimeout(200);
+          const after = await tool("get_preview", ref);
+          if (after.status === "ready") {
+            assert.equal(after.blocked, 0);
+            return ref;
+          }
+        }
+        throw Error("No layout preview returned");
+      };
+      await preview([{ kind: "pin", ids: [ids[0]] }]);
+      const proposal = await preview(
+        ids.slice(0, 2).map((id) => ({ kind: "pin", ids: [id] })),
+      );
+      await tool("submit_proposal", proposal);
+      await work.getByText(/提案を受信しました/).waitFor();
+      await work
+        .getByRole("group", { name: "採用する操作" })
+        .getByRole("checkbox")
+        .last()
+        .uncheck();
+      await adjust("まとめて保存").click();
+      await work.getByText("まとめて保存しました。").waitFor();
+      await adjust("適用前に戻す").click();
+      await work.getByText("適用前に戻しました。").waitFor();
+    } finally {
+      child.stdin.end();
+    }
+    await adjust("閉じる").click();
+    await label("構成図の詳細度").selectOption("4");
+    console.log("stdio MCP, preview, refine, partial adoption and undo ok");
     for (const tab of ["リソース一覧", "構成図"]) {
       await button(tab).click();
       const results =

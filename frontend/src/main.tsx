@@ -1681,6 +1681,7 @@ function App() {
                     instances={instanceView}
                     ready={editor.synced && !busy}
                     initial={selectedCards}
+                    mcp={!!h.mcp_enabled}
                     render={(scene, ids, choose) => (
                       <Diagram
                         mode={mode}

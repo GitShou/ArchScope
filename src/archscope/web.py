@@ -130,9 +130,12 @@ def create_app(
     project_id=None,
     catalog=None,
     parent_token=None,
+    bridge=None,
     launcher=False,
     allow_external=False,
 ):
+    from . import diagram_mcp
+
     env = environment(deployment)
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     host = f"127.0.0.1:{port}"
@@ -181,11 +184,20 @@ def create_app(
 
     if project_id:
         layout_store.register(app, db, scope, view_key, begin_write)
-        diagram_store.register(app, db, scope, view_key, begin_write)
-    saved = preferences(app, db, scope, env, begin_write)
+        diagram_store.register(app, db, scope, view_key, begin_write, bridge=bridge)
+        if bridge is not None:
+            diagram_mcp.register(
+                app, bridge=bridge, db=db, scope=scope, view_key=view_key,
+                active=lambda: catalog.active(project_id, scope),
+            )
+    saved = preferences(
+        app, db, scope, env, begin_write,
+        on_disable=(lambda: bridge.disable(view_key)) if project_id and bridge else None,
+    )
     ledger = Ledger(db, budget_scope)
     inventory_cache: dict = {}
     if not project_id:
+        bridge = diagram_mcp.register(app)
         catalog = Catalog(db, workspace_root or repo, env, allow_external=allow_external)
 
         if launcher and os.name == "nt":
@@ -202,6 +214,7 @@ def create_app(
                 project_id=key,
                 catalog=catalog,
                 parent_token=token,
+                bridge=bridge,
             )
 
         projects.register(app, catalog, build_child, launcher)
@@ -354,6 +367,7 @@ def create_app(
             return {
                 "view_key": view_key,
                 "server_edits": bool(project_id),
+                "mcp_enabled": bool(project_id and settings.get("mcp_enabled") is True),
                 "settings_revision": projects.settings_revision(scope, settings),
                 "active_provider": settings.get("provider", "")
                 if settings.get("ai_enabled") and settings.get("provider") in available(env)

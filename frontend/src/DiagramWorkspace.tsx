@@ -1,3 +1,4 @@
+import { DiagramSharing, type Submission } from "./DiagramSharing";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { clear, selectCards, type Edit } from "./editModel";
 import { request } from "./settings";
@@ -8,6 +9,7 @@ import { previewOperations, sceneFor, type Scene } from "./diagramScene";
 import "./diagramWorkspace.css";
 
 type Props = {
+  mcp: boolean;
   graph: Graph;
   options: ViewOptions;
   instances: boolean;
@@ -69,6 +71,7 @@ export function DiagramWorkspace(props: Props) {
 }
 
 function Workspace({
+  mcp,
   graph,
   options,
   instances,
@@ -86,6 +89,8 @@ function Workspace({
   const [preview, setPreview] = useState<Result>();
   const [error, warn] = useState("");
   const [notice, inform] = useState("");
+  const [sharing, lock] = useState(false);
+  const [agent, fromAgent] = useState<Submission>();
   const [pending, wait] = useState(false);
   const [refresh, reload] = useState(0);
   const [folded, fold] = useState(false);
@@ -189,7 +194,12 @@ function Workspace({
     reset([...changes, { op, checked: true }]);
   }
   function choose(id: string, extend: boolean) {
-    if (!pending && baseline && Object.hasOwn(baseline.layout.pos, id))
+    if (
+      !pending &&
+      !sharing &&
+      baseline &&
+      Object.hasOwn(baseline.layout.pos, id)
+    )
       select((ids) => selectCards(ids, id, extend));
   }
   async function save(action: "apply" | "restore") {
@@ -197,6 +207,7 @@ function Workspace({
     const action_id = crypto.randomUUID();
     const body = {
       version: 1,
+      grant: agent,
       view_key: saved.view_key,
       mode,
       repository,
@@ -209,7 +220,12 @@ function Workspace({
       ...(action === "apply" && current
         ? {
             edit: current.scene.edit,
-            intent: { level: options.depth, targets, operations },
+            intent: {
+              level: options.depth,
+              targets,
+              operations,
+              origin: agent ? "mcp" : "manual",
+            },
           }
         : {}),
     };
@@ -229,6 +245,7 @@ function Workspace({
           throw reason;
         }
       }
+      fromAgent(undefined);
       reset();
       setBaseline(undefined);
       load(result);
@@ -270,7 +287,7 @@ function Workspace({
           {saved && "v" + saved.revision}
         </span>
         <button
-          disabled={pending}
+          disabled={pending || sharing}
           onClick={() => {
             inform("");
             reload((v) => v + 1);
@@ -300,7 +317,7 @@ function Workspace({
           <strong>選択中 {ids.length} 件</strong>
           <div className="workspace-actions">
             <button
-              disabled={!canEdit}
+              disabled={sharing || !canEdit}
               onClick={() =>
                 baseline &&
                 select(
@@ -313,7 +330,7 @@ function Workspace({
             >
               全選択
             </button>
-            <button disabled={!canEdit} onClick={() => select([])}>
+            <button disabled={sharing || !canEdit} onClick={() => select([])}>
               全解除
             </button>
           </div>
@@ -323,7 +340,39 @@ function Workspace({
               <div key={id}>{label(id)}</div>
             ))}
           </details>
-          <fieldset disabled={!canEdit || !ids.length || changes.length >= 32}>
+          {mcp &&
+            options.depth === 2 &&
+            mode === 0 &&
+            saved &&
+            baseline &&
+            baseline.depth === 2 && (
+              <DiagramSharing
+                key={saved.context}
+                before={baseline}
+                graph={graph}
+                options={options}
+                version={saved}
+                ids={ids}
+                receive={(ops, grant) => {
+                  fromAgent(grant);
+                  if (grant) reset(ops.map((op) => ({ op, checked: true })));
+                  else {
+                    update([]);
+                    setPreview(undefined);
+                    compare(false);
+                  }
+                }}
+                submitted={!!agent}
+                hasDraft={!!changes.length}
+                locked={lock}
+                busy={pending || !canEdit}
+              />
+            )}
+          <fieldset
+            disabled={
+              sharing || !canEdit || !ids.length || changes.length >= 32
+            }
+          >
             <legend>配置とグループ</legend>
             <div className="workspace-actions">
               {(
@@ -423,7 +472,7 @@ function Workspace({
                       )
                     }
                   />
-                  {describe(op)}
+                  {describe(op)}　{op.ids.map(label).join("、")}
                 </label>
               ))}
             </fieldset>
@@ -491,13 +540,15 @@ function Workspace({
               まとめて保存
             </button>
             <button
-              disabled={pending || !changes.length}
+              disabled={sharing || pending || !changes.length}
               onClick={() => reset()}
             >
               案を破棄
             </button>
             <button
-              disabled={!canEdit || !!changes.length || !saved?.can_restore}
+              disabled={
+                sharing || !canEdit || !!changes.length || !saved?.can_restore
+              }
               onClick={() => save("restore")}
             >
               適用前に戻す

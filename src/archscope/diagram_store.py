@@ -3,7 +3,7 @@
 import hashlib
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from typing import Annotated, Literal
 
 from fastapi import HTTPException, Query
@@ -55,6 +55,7 @@ Operation = Annotated[Move | Align | Pin | MakeGroup | Fold, Field(discriminator
 
 
 class Intent(Model):
+    origin: Literal["manual", "mcp"] = "manual"
     level: int = Field(ge=1, le=4)
     targets: Ids
     operations: list[Operation] = Field(min_length=1, max_length=512)
@@ -70,7 +71,14 @@ class View(Model):
     context: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+class Submission(Model):
+    share_id: str = Field(min_length=1, max_length=128)
+    stamp: str = Field(min_length=1, max_length=4096)
+    proposal_id: str = Field(min_length=1, max_length=128)
+
+
 class Update(View):
+    grant: Submission | None = None
     version: int = Field(ge=1, le=1)
     action_id: ActionId
     action: Literal["apply", "restore", "manual"]
@@ -79,6 +87,8 @@ class Update(View):
 
     @model_validator(mode="after")
     def required(self):
+        if (self.intent is not None and self.intent.origin == "mcp") != (self.grant is not None):
+            raise ValueError("提出された案の識別子を確認してください")
         if (self.action == "restore") != (self.edit is None) or (self.action == "apply") != (
             self.intent is not None
         ):
@@ -295,7 +305,7 @@ def _evidence(graph, body, before):
     return targets
 
 
-def register(app, db, scope, view_key, begin_write):
+def register(app, db, scope, view_key, begin_write, *, bridge=None):
     with closing(sqlite3.connect(db)) as c, c:
         c.execute(
             "CREATE TABLE IF NOT EXISTS diagrams(scope TEXT,run_id INTEGER,mode INTEGER,repository TEXT,"
@@ -342,8 +352,32 @@ def register(app, db, scope, view_key, begin_write):
                 raise HTTPException(413, "操作数または対象が多すぎます")
         content = _content(body.edit)
         digest = _digest([run_id, body.model_dump()])
-        with closing(sqlite3.connect(db)) as c, c:
+        approval = nullcontext()
+        if body.grant:
+            # Receipts outlive a single-use grant. Never repeat a successful write.
+            with closing(sqlite3.connect(db)) as saved:
+                receipt_row = saved.execute(
+                    "SELECT request_hash,response FROM diagram_actions WHERE scope=? AND action_id=?",
+                    (scope, body.action_id),
+                ).fetchone()
+                if receipt_row:
+                    if receipt_row[0] != digest:
+                        raise HTTPException(409, "同じ適用IDで異なる変更が保存されています")
+                    return json.loads(receipt_row[1])
+            if not bridge or not body.intent or body.intent.level != 2:
+                raise HTTPException(409, "共有中の図と提案が一致しません")
+            approval = bridge.submitted(
+                {"run_id": run_id, **body.model_dump(include=set(View.model_fields))},
+                body.grant.share_id, body.grant.stamp, body.grant.proposal_id,
+                [op.model_dump() for op in body.intent.operations], body.intent.targets,
+            )
+        # Use the same lock ordering as the MCP tools: bridge first, then SQLite.
+        with approval, closing(sqlite3.connect(db)) as c, c:
             begin_write(c)
+            if body.grant:
+                prefs = c.execute("SELECT content FROM preferences WHERE scope=?", (scope,)).fetchone()
+                if not prefs or json.loads(prefs[0]).get("mcp_enabled") is not True:
+                    raise HTTPException(409, "共有設定が変更されました")
             old = c.execute(
                 "SELECT request_hash,response FROM diagram_actions WHERE scope=? AND action_id=?",
                 (scope, body.action_id),

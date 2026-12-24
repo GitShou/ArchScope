@@ -218,6 +218,7 @@ export function Settings({
       );
       setDefaults({ ...defaults, settings_revision: result.settings_revision });
       onSaved({
+        mcp_enabled: o.mcp_enabled,
         settings_revision: result.settings_revision,
         active_provider: o.ai_enabled ? o.provider : "",
       });
@@ -878,7 +879,8 @@ export function Settings({
             このプロジェクトで MCP を使う設定を保存する
           </label>
           <p>
-            現在は設定の保存のみです。エージェントへの接続や図の共有は行いません。
+            システム構成図 Lv.2
+            の「図を調整」で選択した範囲だけを、一時的に共有できます。保存だけでは共有は始まりません。
           </p>
         </details>
         {preview && (
