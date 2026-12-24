@@ -4,7 +4,6 @@ import errno
 import hashlib
 import json
 import os
-import re
 import sqlite3
 import subprocess
 import zipfile
@@ -17,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import git_source, migration, project_scope
 from .cloud import Options
-from .connections import ACCOUNT, REGION, bedrock_endpoint, provider_name
+from .connections import ACCOUNT, REGION, bedrock_endpoint, provider_name, valid_profile
 
 EXCLUDED = {".git", ".aws", ".codex", ".venv", "node_modules"}
 
@@ -42,13 +41,13 @@ class AwsSettings(BaseModel):
     enabled: bool = False
     account: str = Field(default="", pattern=rf"^(?:{ACCOUNT})?$")
     region: str = Field(default="", pattern=rf"^(?:{REGION})?$", max_length=64)
-    profile: str = Field(default="", max_length=128, pattern=r"^[\w. @+-]*$")
+    profile: str = ""
 
     @model_validator(mode="after")
     def complete(self):
         if self.enabled and not (self.account and self.region and self.profile):
             raise ValueError
-        if re.fullmatch(r"(?:AKIA|ASIA)[A-Z0-9]{16}", self.profile):
+        if self.profile and not valid_profile(self.profile):
             raise ValueError
         return self
 
@@ -673,17 +672,9 @@ def register(app, catalog, build, launcher):
 
 def preference_values(opts: Options, env: str) -> dict:
     """Validate and allowlist user settings before opening the write transaction."""
-    try:
-        for profile in [
-            opts.profile,
-            opts.bedrock_profile,
-            *(t.profile for t in opts.additional),
-        ]:
-            AwsSettings(profile=profile or "")
-    except ValueError as exc:
-        raise HTTPException(
-            422, "AWS プロファイル名を確認してください。認証情報は保存できません"
-        ) from exc
+    profiles = (opts.profile, opts.bedrock_profile, *(t.profile for t in opts.additional))
+    if any(profile and not valid_profile(profile) for profile in profiles):
+        raise HTTPException(422, "AWS プロファイル名を確認してください。認証情報は保存できません")
     try:
         provider_name(opts.provider, env)
     except ValueError as exc:

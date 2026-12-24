@@ -204,8 +204,10 @@ class Session:
                 return _error(ident, -32602, "Invalid tool or arguments")
             try:
                 TOOLS[name][0].model_validate(args)
+                # The bridge can bind the client even if the first reply is lost.
+                if name == "get_view":
+                    self.attached = True
                 value = self.call(name, args)
-                self.attached = True
                 result = {"content": [{"type": "text", "text": _encode(value).decode("ascii")}]}
             except (OSError, ValueError, TypeError, http.client.HTTPException, HTTPException):
                 result = {"content": [{"type": "text", "text": _ERROR}], "isError": True}

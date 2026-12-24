@@ -84,6 +84,19 @@ def decode(raw):
         raise HTTPException(409, "保存済みの図の形式を確認してください") from exc
 
 
+def check_size(raw: str) -> None:
+    if len(raw.encode("utf-16-le")) > 4_000_000:
+        raise HTTPException(413, "編集データが大きすぎます")
+
+
+def read_row(conn: sqlite3.Connection, key: tuple) -> tuple[int, str] | None:
+    return conn.execute(
+        "SELECT revision,content FROM layouts "
+        "WHERE scope=? AND mode=? AND repository=? AND instances=?",
+        key,
+    ).fetchone()
+
+
 def register(app, db, scope, view_key, begin_write):
     with closing(sqlite3.connect(db)) as c, c:
         c.execute(
@@ -95,11 +108,7 @@ def register(app, db, scope, view_key, begin_write):
     @app.get("/api/edits")
     def read(mode: Annotated[Mode, Query()], repository: Repository = "", instances: bool = False):
         with closing(sqlite3.connect(db)) as c:
-            row = c.execute(
-                "SELECT revision,content FROM layouts "
-                "WHERE scope=? AND mode=? AND repository=? AND instances=?",
-                (scope, mode, repository, instances),
-            ).fetchone()
+            row = read_row(c, (scope, mode, repository, instances))
         return {
             "version": 1,
             "view_key": view_key,
@@ -112,8 +121,7 @@ def register(app, db, scope, view_key, begin_write):
         if body.view_key != view_key:
             raise HTTPException(409, "プロジェクトが変更されました。再読み込みしてください")
         content = '{"version":1,"edit":' + body.edit.model_dump_json() + "}"
-        if len(content.encode("utf-16-le")) > 4_000_000:
-            raise HTTPException(413, "編集データが大きすぎます")
+        check_size(content)
         key = (scope, body.mode, body.repository, body.instances)
         with closing(sqlite3.connect(db)) as c, c:
             begin_write(c)
@@ -122,6 +130,10 @@ def register(app, db, scope, view_key, begin_write):
                     "INSERT OR IGNORE INTO layouts VALUES(?,?,?,?,1,?)", (*key, content)
                 )
             else:
+                # A matching revision never authorizes replacing an unreadable format.
+                row = read_row(c, key)
+                if row and row[0] == body.revision:
+                    decode(row[1])
                 result = c.execute(
                     "UPDATE layouts SET revision=revision+1,content=? "
                     "WHERE scope=? AND mode=? AND repository=? AND instances=? AND revision=?",

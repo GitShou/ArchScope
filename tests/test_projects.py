@@ -228,6 +228,37 @@ def test_cancel_resume(tmp_path, monkeypatch, completed):
     assert len(c.get("/api/runs").json()["runs"]) == 1
 
 
+def test_cancel_by_id_never_stops_a_newer_job(tmp_path, monkeypatch):
+    from archscope import analysis
+
+    (tmp_path / "main.tf").write_text('resource "aws_instance" "web" {}')
+    c = ui(tmp_path)
+    first = c.post("/api/jobs").json()["job"]
+    assert finish(c, first)["status"] == "completed"
+    entered, release = Event(), Event()
+    original = analysis.parse
+
+    def pause(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(analysis, "parse", pause)
+    (tmp_path / "main.tf").write_text('resource "aws_instance" "other" {}')
+    current = c.post("/api/jobs").json()["job"]
+    try:
+        assert entered.wait(5)
+        assert c.post("/api/jobs/unknown/cancel").status_code == 404
+        state = c.post(f"/api/jobs/{first}/cancel").raise_for_status().json()
+        assert state["status"] == "completed"
+        assert not c.get(f"/api/jobs/{current}").json()["cancelled"]
+        assert c.post(f"/api/jobs/{current}/cancel").raise_for_status().json()["cancelled"]
+    finally:
+        release.set()
+    assert finish(c, current)["status"] == "cancelled"
+    assert len(c.get("/api/runs").json()["runs"]) == 1
+
+
 @pytest.mark.parametrize(
     "url,branch,commit",
     [

@@ -1,6 +1,6 @@
 import json
 import re
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -119,7 +119,7 @@ def test_aws_and_ai(ui, monkeypatch):
     result = ui.post("/api/runs", json={**opts, "mode": "verify", "mapping": {key: "i-1"}})
     assert result.status_code == 200
     data = ui.get("/api/runs/1").json()
-    collector.assert_called_once_with("111111111111", region, "example", 20)
+    collector.assert_called_once_with("111111111111", region, "example", 20, progress=ANY)
     assert any(row["status"] == "changed" for row in data["comparison"])
     assert data["inferred"][0]["operation"] == "PutItem"
     assert data["ai_usage"]["mode"] == "private"

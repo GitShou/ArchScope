@@ -1,7 +1,11 @@
 import { NamedDiagrams, withRoles, type Notes } from "./NamedDiagrams";
-import { DiagramSharing, type Submission } from "./DiagramSharing";
+import { DiagramSharing, type SharePhase } from "./DiagramSharing";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { clear, selectCards, type Edit } from "./editModel";
+import { commitDiagram } from "./diagramCommit";
+import type { Submission, Preview } from "./diagramSession";
+import { names } from "./views";
+import { filterCount } from "./resourceFilter";
 import { request } from "./settings";
 import type { ViewOptions } from "./viewModel";
 import type { Graph } from "./model";
@@ -11,6 +15,9 @@ import "./diagramWorkspace.css";
 
 type Props = {
   mcp: boolean;
+  project?: string;
+  initialDiagram?: string;
+  onDiagramChange?: (id: string) => void;
   graph: Graph;
   options: ViewOptions;
   instances: boolean;
@@ -42,7 +49,11 @@ type Result = Awaited<ReturnType<typeof previewOperations>> & {
   targets: string[];
   baseline: Scene;
 };
-type Change = { op: DiagramOp; checked: boolean };
+type Draft = {
+  changes: { op: DiagramOp; checked: boolean }[];
+  agent?: Submission;
+  measured?: { baseline: Scene; result: Preview };
+};
 const kinds = {
   move: "移動",
   pin: "固定",
@@ -73,6 +84,9 @@ export function DiagramWorkspace(props: Props) {
 
 function Workspace({
   mcp,
+  project,
+  initialDiagram,
+  onDiagramChange,
   graph,
   options,
   instances,
@@ -86,25 +100,27 @@ function Workspace({
   const [saved, load] = useState<DiagramVersion>();
   const [baseline, setBaseline] = useState<Scene>();
   const [selection, select] = useState(initial);
-  const [changes, update] = useState<Change[]>([]);
+  const [draft, update] = useState<Draft>({ changes: [] });
+  const { changes, agent, measured } = draft;
   const [preview, setPreview] = useState<Result>();
   const [error, warn] = useState("");
   const [notice, inform] = useState("");
-  const [sharing, lock] = useState(false);
-  const [agent, fromAgent] = useState<Submission>();
+  const [phase, lock] = useState<SharePhase>();
+  const sharing = !!phase;
+  const discarding = phase === "discarding";
   const [pending, wait] = useState(false);
   const [refresh, reload] = useState(0);
   const [folded, fold] = useState(false);
   const [name, rename] = useState("");
   const [original, compare] = useState(false);
-  const [diagram, switchTo] = useState("work");
-  const [copyPreview, showCopy] = useState<Scene>();
+  const [diagram, switchTo] = useState(initialDiagram || "work");
+  const [copyPreview, showCopy] = useState<{ scene: Scene; name: string }>();
   function open(id: string) {
     setBaseline(undefined);
     load(undefined);
     showCopy(undefined);
     reset();
-    select([]);
+    if (id !== diagram) select([]);
     switchTo(id);
     reload((n) => n + 1);
   }
@@ -125,13 +141,16 @@ function Workspace({
   useEffect(() => {
     let active = true;
     load(undefined);
-    update([]);
+    update({ changes: [] });
     setPreview(undefined);
     setBaseline(undefined);
     warn("");
     request<DiagramVersion>(endpoint + "?" + query)
       .then((v) => {
-        if (active) load(v);
+        if (active) {
+          load(v);
+          onDiagramChange?.(v.diagram);
+        }
       })
       .catch((e) => {
         if (active) warn(String(e));
@@ -139,7 +158,7 @@ function Workspace({
     return () => {
       active = false;
     };
-  }, [endpoint, query, refresh]);
+  }, [endpoint, query, refresh, onDiagramChange]);
   useEffect(() => {
     if (!saved) return;
     let active = true;
@@ -173,6 +192,13 @@ function Workspace({
     let active = true;
     if (!operations.length) return;
     warn("");
+    if (
+      measured?.baseline === baseline &&
+      operations.length === changes.length
+    ) {
+      setPreview({ ...measured.result, operations, targets, baseline });
+      return;
+    }
     previewOperations(graph, options, baseline, targets, operations)
       .then((value) => {
         if (active) setPreview({ ...value, targets, baseline });
@@ -183,7 +209,7 @@ function Workspace({
     return () => {
       active = false;
     };
-  }, [graph, options, baseline, targets, operations]);
+  }, [graph, options, baseline, targets, operations, measured, changes.length]);
 
   const current =
     preview?.operations === operations &&
@@ -193,7 +219,7 @@ function Workspace({
       : undefined;
   const scene = !original && current ? current.scene : baseline;
   const canEdit = !copyPreview && !!baseline && ready && !pending && !!saved;
-  function reset(next: Change[] = []) {
+  function reset(next: Draft = { changes: [] }) {
     warn("");
     inform("");
     compare(false);
@@ -201,8 +227,8 @@ function Workspace({
     setPreview(undefined);
   }
   function add(op: DiagramOp) {
-    if (!canEdit || !selection.length) return;
-    reset([...changes, { op, checked: true }]);
+    if (!canEdit || sharing || !selection.length) return;
+    reset({ changes: [...changes, { op, checked: true }] });
   }
   function choose(id: string, extend: boolean) {
     if (
@@ -215,7 +241,8 @@ function Workspace({
       select((ids) => selectCards(ids, id, extend));
   }
   async function save(action: "apply" | "restore") {
-    if (!saved || !canEdit || (action === "apply" && !current)) return;
+    if (!saved || !canEdit || discarding || (action === "apply" && !current))
+      return;
     const action_id = crypto.randomUUID();
     const body = {
       version: 1,
@@ -244,20 +271,7 @@ function Workspace({
     wait(true);
     warn("");
     try {
-      let result: DiagramVersion;
-      try {
-        result = await request<DiagramVersion>(endpoint, "PUT", body);
-      } catch (reason) {
-        // A dropped response must not trigger a second mutation.
-        try {
-          result = await request<DiagramVersion>(
-            "diagram-actions/" + action_id,
-          );
-        } catch {
-          throw reason;
-        }
-      }
-      fromAgent(undefined);
+      const result = await commitDiagram(request, endpoint, "PUT", body);
       reset();
       setBaseline(undefined);
       load(result);
@@ -294,8 +308,27 @@ function Workspace({
       ? n.logical_id + " (" + id + ")"
       : n.logical_id;
   };
-  const displayed =
-    copyPreview ?? (scene ? withRoles(scene, saved?.roles ?? {}) : undefined);
+  const displayed = useMemo(
+    () =>
+      copyPreview?.scene ??
+      (scene ? withRoles(scene, saved?.roles ?? {}) : undefined),
+    [copyPreview, scene, saved?.roles],
+  );
+  const filtered =
+    options.filter.query.trim() || filterCount(options.filter) || options.stack;
+  const diagramName =
+    saved?.name || (diagram === "work" ? "作業用コピー" : "名前付きの図");
+  const scope = [
+    project,
+    "解析 #" + run,
+    names[mode],
+    repository || "全リポジトリ",
+    instances ? "Terraform 個別展開" : "",
+    "Lv." + options.depth,
+    filtered ? "絞り込み中" : "",
+  ]
+    .filter(Boolean)
+    .join(" ・ ");
   const delta = current?.delta;
   return (
     <dialog
@@ -310,8 +343,22 @@ function Workspace({
       <header>
         <strong>図の調整</strong>
         <span>
-          解析 #{run} ・ Lv.{options.depth} ・ {saved?.name || "作業用コピー"}{" "}
-          {saved && "v" + saved.revision}
+          {scope}
+          <br />
+          {copyPreview ? (
+            "確認中 ・ " + copyPreview.name
+          ) : (
+            <>
+              {diagramName}
+              {saved && " v" + saved.revision}
+            </>
+          )}
+          {sharing && (
+            <b className="workspace-sharing-label">
+              MCP {phase === "opening" ? "共有準備中" : "共有中"} ・ 選択{" "}
+              {selection.length} 件
+            </b>
+          )}
         </span>
         <button
           disabled={pending || sharing || !!copyPreview}
@@ -329,7 +376,7 @@ function Workspace({
       <div className="workspace-grid">
         <div className="workspace-canvas">
           {displayed ? (
-            render(displayed, selection, choose)
+            render(displayed, copyPreview ? [] : selection, choose)
           ) : (
             <p>
               {error
@@ -341,10 +388,15 @@ function Workspace({
         <section aria-label="調整の内容">
           {error && <p role="alert">{error}</p>}
           {notice && <p role="status">{notice}</p>}
-          <p>
-            既定の図は維持されます。カードをクリックして選択し、Shift
-            を押しながら追加できます。グループ化で周囲の再配置が必要な場合は、操作を追加してから対象を選択に加えてください。
-          </p>
+          {error && !saved && diagram !== "work" && (
+            <button onClick={() => open("work")}>作業用コピーを開く</button>
+          )}
+          {!copyPreview && (
+            <p>
+              既定の図は維持されます。カードをクリックして選択し、Shift
+              を押しながら追加できます。グループ化で周囲の再配置が必要な場合は、操作を追加してから対象を選択に加えてください。
+            </p>
+          )}
           {saved && (
             <NamedDiagrams
               key={saved.context}
@@ -362,176 +414,193 @@ function Workspace({
               show={showCopy}
             />
           )}
-          <strong>選択中 {ids.length} 件</strong>
-          <div className="workspace-actions">
-            <button
-              disabled={sharing || !canEdit}
-              onClick={() =>
-                baseline &&
-                select(
-                  Object.keys(baseline.layout.pos).filter(
-                    (id) =>
-                      !baseline.graph.nodes[id]?.type.startsWith("Summary::"),
-                  ),
-                )
-              }
-            >
-              全選択
-            </button>
-            <button disabled={sharing || !canEdit} onClick={() => select([])}>
-              全解除
-            </button>
-          </div>
-          <details>
-            <summary>選択したカード</summary>
-            {ids.map((id) => (
-              <div key={id}>{label(id)}</div>
-            ))}
-          </details>
-          {!copyPreview &&
-            mcp &&
-            options.depth === 2 &&
-            mode === 0 &&
-            saved &&
-            baseline &&
-            baseline.depth === 2 && (
-              <DiagramSharing
-                key={saved.context}
-                before={baseline}
-                graph={graph}
-                options={options}
-                version={saved}
-                ids={ids}
-                receive={(ops, grant) => {
-                  fromAgent(grant);
-                  if (grant) reset(ops.map((op) => ({ op, checked: true })));
-                  else {
-                    update([]);
-                    setPreview(undefined);
-                    compare(false);
+          {!copyPreview && (
+            <>
+              <strong>選択中 {ids.length} 件</strong>
+              <div className="workspace-actions">
+                <button
+                  disabled={sharing || !canEdit}
+                  onClick={() =>
+                    baseline &&
+                    select(
+                      Object.keys(baseline.layout.pos).filter(
+                        (id) =>
+                          !baseline.graph.nodes[id]?.type.startsWith(
+                            "Summary::",
+                          ),
+                      ),
+                    )
                   }
-                }}
-                submitted={!!agent}
-                hasDraft={!!changes.length}
-                discarding={wait}
-                locked={lock}
-                busy={pending || !canEdit}
-              />
-            )}
-          <fieldset
-            disabled={
-              sharing || !canEdit || !ids.length || changes.length >= 32
-            }
-          >
-            <legend>配置とグループ</legend>
-            <div className="workspace-actions">
-              {(
-                [
-                  [-40, 0, "左"],
-                  [0, -40, "上"],
-                  [0, 40, "下"],
-                  [40, 0, "右"],
-                ] as const
-              ).map(([dx, dy, dir]) => (
-                <button
-                  key={dir}
-                  onClick={() => add({ kind: "move", ids, dx, dy })}
                 >
-                  {dir}へ
+                  全選択
                 </button>
-              ))}
-              <button onClick={() => add({ kind: "pin", ids })}>固定</button>
-              <button onClick={() => add({ kind: "unpin", ids })}>
-                固定解除
-              </button>
-              {(["x", "y"] as const).map((axis) => (
                 <button
-                  key={axis}
-                  disabled={ids.length < 2}
-                  onClick={() => add({ kind: "align", ids, axis })}
+                  disabled={sharing || !canEdit}
+                  onClick={() => select([])}
                 >
-                  {axis === "x" ? "縦" : "横"}に整列
+                  全解除
                 </button>
-              ))}
-              {(["x", "y"] as const).map((axis) => (
-                <button
-                  key={axis}
-                  disabled={ids.length < 3}
-                  onClick={() => add({ kind: "distribute", ids, axis })}
-                >
-                  {axis === "x" ? "横" : "縦"}に均等配置
-                </button>
-              ))}
-              <input
-                aria-label="新しいグループ名"
-                placeholder="グループ名"
-                maxLength={40}
-                value={name}
-                onChange={(e) => rename(e.target.value)}
-              />
-              <label>
-                <input
-                  type="checkbox"
-                  checked={folded}
-                  onChange={(e) => fold(e.target.checked)}
-                />
-                作成時に折りたたむ
-              </label>
-              <button
-                disabled={ids.length < 2 || !name.trim()}
-                onClick={() =>
-                  add({
-                    kind: "group",
-                    ids,
-                    id: "group-" + crypto.randomUUID(),
-                    name: name.trim(),
-                    closed: folded,
-                  })
-                }
-              >
-                グループ化
-              </button>
-              <button
-                disabled={!selectedGroup}
-                onClick={() =>
-                  selectedGroup &&
-                  add({
-                    kind: selectedGroup.closed ? "expand" : "collapse",
-                    ids,
-                    id: selectedGroup.id,
-                  })
-                }
-              >
-                {selectedGroup?.closed ? "展開" : "折りたたむ"}
-              </button>
-            </div>
-          </fieldset>
-          {changes.length > 0 && (
-            <fieldset disabled={pending}>
-              <legend>採用する操作</legend>
-              {changes.map(({ op, checked }, i) => (
-                <label key={i}>
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() =>
-                      reset(
-                        changes.map((item, j) =>
-                          i === j ? { op, checked: !checked } : item,
-                        ),
-                      )
+              </div>
+              <details>
+                <summary>選択したカード</summary>
+                {ids.map((id) => (
+                  <div key={id}>{label(id)}</div>
+                ))}
+              </details>
+              {mcp &&
+                options.depth === 2 &&
+                mode === 0 &&
+                saved &&
+                baseline &&
+                baseline.depth === 2 && (
+                  <DiagramSharing
+                    key={saved.context}
+                    before={baseline}
+                    version={saved}
+                    ids={ids}
+                    preview={(ops) =>
+                      previewOperations(graph, options, baseline, ids, ops)
                     }
+                    receive={(ops, grant, result) => {
+                      if (grant)
+                        reset({
+                          changes: ops.map((op) => ({ op, checked: true })),
+                          agent: grant,
+                          measured: result ? { baseline, result } : undefined,
+                        });
+                      else {
+                        update((current) =>
+                          current.agent ? { changes: [] } : current,
+                        );
+                        compare(false);
+                        setPreview(undefined);
+                      }
+                    }}
+                    submitted={!!agent}
+                    hasDraft={!!changes.length}
+                    locked={lock}
+                    busy={pending || !canEdit}
                   />
-                  {describe(op)}　{op.ids.map(label).join("、")}
-                </label>
-              ))}
-            </fieldset>
+                )}
+              <fieldset
+                disabled={
+                  sharing || !canEdit || !ids.length || changes.length >= 32
+                }
+              >
+                <legend>配置とグループ</legend>
+                <div className="workspace-actions">
+                  {(
+                    [
+                      [-40, 0, "左"],
+                      [0, -40, "上"],
+                      [0, 40, "下"],
+                      [40, 0, "右"],
+                    ] as const
+                  ).map(([dx, dy, dir]) => (
+                    <button
+                      key={dir}
+                      onClick={() => add({ kind: "move", ids, dx, dy })}
+                    >
+                      {dir}へ
+                    </button>
+                  ))}
+                  <button onClick={() => add({ kind: "pin", ids })}>
+                    固定
+                  </button>
+                  <button onClick={() => add({ kind: "unpin", ids })}>
+                    固定解除
+                  </button>
+                  {(["x", "y"] as const).map((axis) => (
+                    <button
+                      key={axis}
+                      disabled={ids.length < 2}
+                      onClick={() => add({ kind: "align", ids, axis })}
+                    >
+                      {axis === "x" ? "縦" : "横"}に整列
+                    </button>
+                  ))}
+                  {(["x", "y"] as const).map((axis) => (
+                    <button
+                      key={axis}
+                      disabled={ids.length < 3}
+                      onClick={() => add({ kind: "distribute", ids, axis })}
+                    >
+                      {axis === "x" ? "横" : "縦"}に均等配置
+                    </button>
+                  ))}
+                  <input
+                    aria-label="新しいグループ名"
+                    placeholder="グループ名"
+                    maxLength={40}
+                    value={name}
+                    onChange={(e) => rename(e.target.value)}
+                  />
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={folded}
+                      onChange={(e) => fold(e.target.checked)}
+                    />
+                    作成時に折りたたむ
+                  </label>
+                  <button
+                    disabled={ids.length < 2 || !name.trim()}
+                    onClick={() =>
+                      add({
+                        kind: "group",
+                        ids,
+                        id: "group-" + crypto.randomUUID(),
+                        name: name.trim(),
+                        closed: folded,
+                      })
+                    }
+                  >
+                    グループ化
+                  </button>
+                  <button
+                    disabled={!selectedGroup}
+                    onClick={() =>
+                      selectedGroup &&
+                      add({
+                        kind: selectedGroup.closed ? "expand" : "collapse",
+                        ids,
+                        id: selectedGroup.id,
+                      })
+                    }
+                  >
+                    {selectedGroup?.closed ? "展開" : "折りたたむ"}
+                  </button>
+                </div>
+              </fieldset>
+              {changes.length > 0 && (
+                <fieldset disabled={pending || discarding}>
+                  <legend>採用する操作</legend>
+                  {changes.map(({ op, checked }, i) => (
+                    <label key={i}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          reset({
+                            ...draft,
+                            changes: changes.map((item, j) =>
+                              i === j ? { op, checked: !checked } : item,
+                            ),
+                          })
+                        }
+                      />
+                      {describe(op)}　{op.ids.map(label).join("、")}
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+            </>
           )}
-          {scene && (
+          {displayed && (
             <p>
-              カード {scene.metrics.cards} ・ 線 {scene.metrics.links} ・ 重なり{" "}
-              {scene.metrics.overlaps} ・ 交差{" "}
-              {scene.metrics.crossings ?? "計測外"}
+              カード {displayed.metrics.cards} ・ 線 {displayed.metrics.links}{" "}
+              ・ 重なり {displayed.metrics.overlaps} ・ 交差{" "}
+              {displayed.metrics.crossings ?? "計測外"}
             </p>
           )}
           {delta && (
@@ -581,29 +650,31 @@ function Workspace({
               </details>
             </div>
           )}
-          <div className="workspace-actions">
-            <button
-              className="primary"
-              disabled={!canEdit || !current || original}
-              onClick={() => save("apply")}
-            >
-              まとめて保存
-            </button>
-            <button
-              disabled={sharing || pending || !changes.length}
-              onClick={() => reset()}
-            >
-              案を破棄
-            </button>
-            <button
-              disabled={
-                sharing || !canEdit || !!changes.length || !saved?.can_restore
-              }
-              onClick={() => save("restore")}
-            >
-              適用前に戻す
-            </button>
-          </div>
+          {!copyPreview && (
+            <div className="workspace-actions">
+              <button
+                className="primary"
+                disabled={!canEdit || discarding || !current || original}
+                onClick={() => save("apply")}
+              >
+                まとめて保存
+              </button>
+              <button
+                disabled={sharing || pending || !changes.length}
+                onClick={() => reset()}
+              >
+                案を破棄
+              </button>
+              <button
+                disabled={
+                  sharing || !canEdit || !!changes.length || !saved?.can_restore
+                }
+                onClick={() => save("restore")}
+              >
+                適用前に戻す
+              </button>
+            </div>
+          )}
         </section>
       </div>
     </dialog>

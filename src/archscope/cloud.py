@@ -3,18 +3,20 @@
 import hashlib
 import json
 import re
+from functools import partial
 from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from .assist import prepare
-from .aws import ERRORS, collect, compare
+from .aws import ERRORS, account_mismatch, collect, compare
 from .bedrock import enrich
 from .connections import (
     ACCOUNT,
     MAX_API_CALLS,
     bedrock_defaults,
+    provider_name,
     standard_bedrock_endpoint,
     valid_profile,
     valid_target,
@@ -67,18 +69,18 @@ class Options(Target):
     codex_model: str = ""
     openai_model: str = ""
     ai_timeout: int = Field(default=300, ge=5, le=900)
-    ai: bool = False
+    ai: bool = Field(default=False, strict=True)
     bedrock_profile: str | None = None
     bedrock_region: str = ""
     bedrock_endpoint: str | None = None
     bedrock_model: str = ""
-    bedrock_count_tokens: bool = False
+    bedrock_count_tokens: bool = Field(default=False, strict=True)
     input_rate: str = ""
     output_rate: str = ""
     budget_usd: str = ""
 
-    review_relations: bool = False
-    investigation: bool = False
+    review_relations: bool = Field(default=False, strict=True)
+    investigation: bool = Field(default=False, strict=True)
     instruction: str = Field(default="", max_length=500)
     rounds: int = Field(default=5, ge=1, le=10)
     switch_round: int = Field(default=0, ge=0, le=10, strict=True)
@@ -86,7 +88,7 @@ class Options(Target):
     switch_input_rate: str = Field(default="", max_length=64)
     switch_output_rate: str = Field(default="", max_length=64)
     focus: str = ""
-    auto_model: bool = False
+    auto_model: bool = Field(default=False, strict=True)
     haiku: str = ""
     sonnet: str = ""
     opus: str = ""
@@ -134,15 +136,11 @@ class Options(Target):
                     if "summary" in intent(self.instruction)
                     else self.sonnet
                 )
-            endpoint = self.bedrock_endpoint
-            if env != "unified":
-                endpoint = endpoint or bedrock_defaults().endpoint
-            elif self.provider == "bedrock":
-                endpoint = self.explicit_bedrock_endpoint()
+            using_bedrock = (self.provider or provider_name(None, env)) == "bedrock"
             effective = self.model_copy(
                 update={
                     "bedrock_model": model,
-                    "bedrock_endpoint": endpoint,
+                    "bedrock_endpoint": self.runtime_endpoint(env) if using_bedrock else None,
                     "bedrock_profile": self.bedrock_profile or None,
                 }
             )
@@ -157,7 +155,9 @@ class Options(Target):
                 ) from exc
         return None
 
-    def explicit_bedrock_endpoint(self) -> str:
+    def runtime_endpoint(self, env: str) -> str | None:
+        if env != "unified":
+            return self.bedrock_endpoint or bedrock_defaults(env).endpoint
         if not valid_profile(self.bedrock_profile) or self.bedrock_endpoint is None:
             raise HTTPException(422, "Bedrock のプロファイルと接続先を指定してください")
         try:
@@ -242,12 +242,14 @@ def execute(data, opts, runtime, repo=None, progress=None, *, keep_partial=False
             allowance = remaining // (len(targets) - index)
             scope = f"{target.account}/{target.region}"
             try:
-                snap = inventory(collect, opts, target, allowance, progress)
+                snap = inventory(
+                    partial(collect, progress=progress), opts, target, allowance, progress
+                )
             except InterruptedError:
                 raise
             except (ValueError, OSError, *ERRORS) as exc:
                 if len(targets) == 1 and not keep_partial:
-                    if isinstance(exc, ValueError):
+                    if account_mismatch(exc):
                         raise HTTPException(
                             422, "AWSアカウントが認証先と一致しません。照会を中止しました"
                         ) from exc
@@ -256,9 +258,7 @@ def execute(data, opts, runtime, repo=None, progress=None, *, keep_partial=False
                     ) from exc
                 if keep_partial:
                     data["metadata"]["partial"] = True
-                    reason = (
-                        "アカウント不一致" if isinstance(exc, ValueError) else "認証または接続失敗"
-                    )
+                    reason = "アカウント不一致" if account_mismatch(exc) else "認証または接続失敗"
                     scope += f"（未取得・{reason}）"
                 data["diagnostics"].append(
                     {"severity": "warning", "code": "AWS_TARGET_FAILED", "scope": scope}
@@ -289,8 +289,8 @@ def execute(data, opts, runtime, repo=None, progress=None, *, keep_partial=False
     if runtime:
         progress.check()
         progress.stage = runtime.provider + " 解析"
+        runtime.check_cancel = progress.check
         if opts.investigation:
-            runtime.check_cancel = progress.check
             investigate(data, opts, runtime, repo, progress)
         else:
             if opts.instruction:

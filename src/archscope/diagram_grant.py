@@ -280,18 +280,21 @@ class Bridge:
             if self.grant and self.grant.context["view_key"] == view_key:
                 self.grant = None
 
-    def _live(self) -> Grant:
-        grant = self.grant
-        now = monotonic()
-        if (
-            not grant
-            or now >= grant.deadline
-            or now - grant.last_poll > HEARTBEAT
-            or not grant.current()
-        ):
+    def _check_expiry(self, grant: Grant):
+        if monotonic() >= min(grant.deadline, grant.last_poll + HEARTBEAT):
             self.grant = None
             raise HTTPException(409, "図の共有が終了しました")
-        return grant
+
+    def _live(self) -> Grant:
+        grant = self.grant
+        if grant:
+            # A busy database must not let a delayed check revive the browser's lease.
+            self._check_expiry(grant)
+            if grant.current():
+                self._check_expiry(grant)
+                return grant
+        self.grant = None
+        raise HTTPException(409, "図の共有が終了しました")
 
     @contextmanager
     def submitted(
@@ -321,7 +324,8 @@ class Bridge:
             selected = set(targets)
             used = {ident for op in ops for ident in op["ids"]}
             check(len(targets) == len(selected) and used <= selected <= grant.aliases.keys(), 409)
-            yield
+            # The browser's transaction checks the clock again just before commit.
+            yield lambda: self._check_expiry(grant)
             # Exceptions include rollback: keep the submission available for a retry.
             self.grant = None
 
@@ -415,10 +419,10 @@ def authorized(db, scope, view_key, active, context: Context, *, nodes=None) -> 
         )
         with closing(sqlite3.connect(db)) as c:
             c.execute("BEGIN")
-            state = diagram_store._read(c, key, view_key)[0]
+            state = diagram_store.read_view(c, key, view_key)
             if state["context"] != context.context or state["revision"] != context.revision:
                 return False
-            graph = history.load(db, scope, context.run_id)
+            graph = history.read(c, scope, context.run_id)
             valid = _valid_selection(graph, context, state["edit"] or {}, nodes)
     except (HTTPException, KeyError, ValueError, TypeError, AttributeError, sqlite3.Error, OSError):
         return False

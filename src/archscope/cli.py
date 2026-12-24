@@ -10,7 +10,7 @@ import yaml
 from .adapters import ANALYSIS_ERRORS
 from .analysis import analyze_project
 from .assist import prepare
-from .aws import ERRORS, collect, compare
+from .aws import ERRORS, account_mismatch, collect, compare
 from .bedrock import enrich, options
 from .connections import (
     ENVIRONMENTS,
@@ -218,7 +218,7 @@ def main(argv=None):
                 return 1
             reason = (
                 "AWSアカウントが認証先と一致しません"
-                if isinstance(exc, ValueError) and exc.args == ("account mismatch",)
+                if account_mismatch(exc)
                 else type(exc).__name__
             )
             scope = f"****{args.aws_account[-4:]}/{args.region} {reason}"

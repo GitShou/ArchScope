@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
+import { emptySource, type SourceCursor } from "./runNavigation";
 import type { Graph } from "./model";
 import { investigationReason } from "./investigation";
 import { SourceCoverage } from "./SourceCoverage";
@@ -14,8 +15,9 @@ import "./source.css";
 
 type Props = {
   graph: Graph;
-  target: string;
-  clear: () => void;
+  cursor: SourceCursor;
+  change: (patch: Partial<SourceCursor>) => void;
+  locate: (id: string) => void;
   open: (step: SourceStep) => void;
   review: () => void;
 };
@@ -25,6 +27,8 @@ function RelatedAI({
   review,
   flow,
 }: Pick<Props, "graph" | "review"> & { flow?: ApiFlow }) {
+  if (!graph.investigation && !graph.ai_usage && !graph.inferred?.length)
+    return null;
   const nodes = new Set(flow?.steps.map((s) => s.node).filter(Boolean));
   const relevant = (id?: string) => !flow || (!!id && nodes.has(id));
   const proposals = (graph.inferred ?? []).filter((p) => {
@@ -56,27 +60,25 @@ function RelatedAI({
           </p>
           <button onClick={review}>AI 推定で根拠を確認</button>
         </>
-      ) : graph.investigation || graph.ai_usage || graph.inferred?.length ? (
-        <p>該当する推定はありません。</p>
       ) : (
-        <p>
-          静的解析で接続を検出できない場合は、「AWS・AI 設定」の「AI
-          による補助解析」で「自律調査（単一対象）」を選び、調査対象をプレビューできます。
-        </p>
+        <p>該当する推定はありません。</p>
       )}
       {!!reasons.length && <p>調査の未解決事項　{reasons.join(" ・ ")}</p>}
     </div>
   );
 }
 
-export function SourcePanel({ graph, target, clear, open, review }: Props) {
+export function SourcePanel({
+  graph,
+  cursor,
+  change,
+  open,
+  locate,
+  review,
+}: Props) {
   const report =
     graph.application?.version === 1 ? graph.application : undefined;
-  const [status, setStatus] = useState("");
-  const [query, search] = useState("");
-  const [choice, select] = useState("");
-  const [diagram, showSequence] = useState(false);
-  const [limit, setLimit] = useState(40);
+  const { target, status, query, choice, diagram, limit } = cursor;
   const matches = useMemo(
     () => filterFlows(report?.flows ?? [], query, "", target),
     [report, query, target],
@@ -96,13 +98,6 @@ export function SourcePanel({ graph, target, clear, open, review }: Props) {
     counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
   const totals = report.flows.length;
   const node = graph.nodes[target];
-  function reset() {
-    clear();
-    select("");
-    search("");
-    setStatus("");
-    setLimit(40);
-  }
   return (
     <div className="source-panel">
       <SourceCoverage report={report} />
@@ -138,18 +133,14 @@ export function SourcePanel({ graph, target, clear, open, review }: Props) {
                 placeholder="メソッド・パス・ファイル・リポジトリ"
                 value={query}
                 onChange={(e) => {
-                  search(e.target.value);
-                  setLimit(40);
-                  select("");
+                  change({ query: e.target.value, limit: 40, choice: "" });
                 }}
               />
               <select
                 aria-label="仕様・接続の状態"
                 value={status}
                 onChange={(e) => {
-                  setStatus(e.target.value);
-                  setLimit(40);
-                  select("");
+                  change({ status: e.target.value, limit: 40, choice: "" });
                 }}
               >
                 <option value="">すべての状態</option>
@@ -161,7 +152,9 @@ export function SourcePanel({ graph, target, clear, open, review }: Props) {
               </select>
               {node && <span>対象　{node.logical_id}</span>}
               {!!(query || target || status) && (
-                <button onClick={reset}>絞り込みを解除</button>
+                <button onClick={() => change({ ...emptySource, diagram })}>
+                  絞り込みを解除
+                </button>
               )}
             </div>
             {!flow && <p>条件に一致する経路がありません。</p>}
@@ -176,7 +169,7 @@ export function SourcePanel({ graph, target, clear, open, review }: Props) {
                   <button
                     key={row.id}
                     aria-pressed={row === flow}
-                    onClick={() => select(row.id)}
+                    onClick={() => change({ choice: row.id })}
                   >
                     <small>
                       {i + 1}　{flowStatuses[row.status]}
@@ -192,7 +185,7 @@ export function SourcePanel({ graph, target, clear, open, review }: Props) {
                 );
               })}
               {limit < rows.length && (
-                <button onClick={() => setLimit(limit + 40)}>
+                <button onClick={() => change({ limit: limit + 40 })}>
                   次の経路を表示
                 </button>
               )}
@@ -204,13 +197,13 @@ export function SourcePanel({ graph, target, clear, open, review }: Props) {
                 <div className="source-toggle">
                   <button
                     aria-pressed={!diagram}
-                    onClick={() => showSequence(false)}
+                    onClick={() => change({ diagram: false })}
                   >
                     処理フロー
                   </button>
                   <button
                     aria-pressed={diagram}
-                    onClick={() => showSequence(true)}
+                    onClick={() => change({ diagram: true })}
                   >
                     シーケンス図
                   </button>
@@ -221,6 +214,7 @@ export function SourcePanel({ graph, target, clear, open, review }: Props) {
                 graph={graph}
                 flow={flow}
                 open={open}
+                locate={locate}
                 diagram={diagram}
               />
               <RelatedAI graph={graph} review={review} flow={flow} />

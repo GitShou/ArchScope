@@ -16,8 +16,8 @@ import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { createRoot } from "react-dom/client";
 import { NodeName, fitText, Frames, icon, color, type Layout } from "./layout";
 import "./style.css";
-import { Settings, request as api, type Options } from "./settings";
-import { ordinaryRun, providers, type ActiveSettings } from "./settingsDraft";
+import { Settings, request as api } from "./settings";
+import { providers } from "./settingsDraft";
 import "./settings.css";
 import {
   ResourceTools,
@@ -54,26 +54,13 @@ import type { Annotation, Graph, Link } from "./model";
 import { Projects } from "./projects";
 import { SourcePanel } from "./SourcePanel";
 import { sourceLocation, type SourceStep } from "./sourceAnalysis";
-type Job = {
-  job: string;
-  run?: number;
-  status: string;
-  stage?: string;
-  message?: string;
-  file_hits?: number;
-  analysed: number;
-  reused: number;
-  resumable: boolean;
-};
+import { useAnalysis, type Run } from "./useAnalysis";
+import {
+  useDiagramChoice,
+  useSourceCursor,
+  emptySource,
+} from "./runNavigation";
 
-type Run = { id: number; stamp: string; count: number; partial: number };
-type History = ActiveSettings & {
-  view_key?: string;
-  server_edits?: boolean;
-  repo: string;
-  config: string | null;
-  runs: Run[];
-};
 type Change = {
   key: string[];
   status: string;
@@ -599,46 +586,37 @@ function App() {
     if (!snapshot)
       localStorage.setItem("archscope-theme", dark ? "dark" : "light");
   }, [dark]);
-  const [h, setH] = useState<History>({ repo: "", runs: [], config: null });
-  const [id, setId] = useState(snapshot ? 1 : 0),
-    [base, setBase] = useState(0);
+  const [error, alert] = useState("");
+  const [tab, view] = useState(0);
+  const [cfn, editCfn] = useState<Inputs>({});
+  const {
+    history: h,
+    id,
+    setId,
+    base,
+    setBase,
+    job,
+    busy,
+    run,
+    onSaved,
+    monitorError,
+    cancel,
+  } = useAnalysis(!!snapshot, cfn, alert, view);
+  const source = useSourceCursor(h.view_key, id);
   const [raw, setG] = useState<Graph | undefined>(snapshot?.graph),
     [selection, selectDiagram] = useState(initial?.sel ?? ""),
     [rowSelection, selectRow] = useState(initial?.sel ?? ""),
     [listFilter, setListFilter] = useState(noFilter),
     [listSort, setListSort] = useState(defaultResourceSort);
   const [extraCards, setExtraCards] = useState<string[]>([]);
-  const [sourceTarget, setSourceTarget] = useState("");
   const [sourceSite, setSourceSite] = useState<SourceStep>();
   const pick = useCallback((id: string) => {
     setExtraCards([]);
     selectDiagram(id);
     selectRow(id);
   }, []);
-  const [diff, changes] = useState<Change[]>([]),
-    [error, alert] = useState(""),
-    [busy, setBusy] = useState(false);
-  const [tab, view] = useState(0),
-    [dep, show] = useState(initial?.dep ?? false);
-  async function refresh(keepSelection = false) {
-    const next = await api<History>("runs");
-    setH(next);
-    if (keepSelection && next.runs.some((r) => r.id === id)) return;
-    setId(next.runs[0]?.id || 0);
-    setBase(next.runs[1]?.id || 0);
-  }
-  useEffect(() => {
-    if (snapshot) return;
-    refresh().catch((e) => alert(e.message));
-    api<Job>("jobs")
-      .then((j) => {
-        if (j.status === "running") void run(undefined, undefined, j.job);
-        else if (j.job) setJob(j);
-      })
-      .catch(() =>
-        alert("解析ジョブの状態を取得できません。再読み込みしてください。"),
-      );
-  }, []);
+  const [diff, changes] = useState<Change[]>([]);
+  const [dep, show] = useState(initial?.dep ?? false);
   useEffect(() => {
     if (!id || snapshot) return;
     let alive = true;
@@ -648,7 +626,6 @@ function App() {
       .then((data) => {
         if (alive) {
           setG(data);
-          setSourceTarget("");
           setSourceSite(undefined);
           setListFilter(noFilter);
           pickStack("");
@@ -687,56 +664,11 @@ function App() {
     };
   }, [tab, base, id]);
   const [projects, manage] = useState(false);
-  const [job, setJob] = useState<Job>();
-  const [cfn, editCfn] = useState<Inputs>({});
   const [dialog, setDialog] = useState(false);
   const [inactive, showInactive] = useState(initial?.inactive ?? false);
   const [stacks, groupStacks] = useState(initial?.stacks ?? true);
   const [stack, pickStack] = useState(initial?.stack ?? "");
   const [settings, configure] = useState(false);
-  async function run(
-    opts?: Options,
-    resume?: string,
-    existing?: string,
-    inputs = cfn,
-  ) {
-    setBusy(true);
-    alert("");
-    try {
-      const id =
-        existing ||
-        (
-          await api<{ job: string }>(
-            resume ? "jobs/" + resume + "/resume" : "jobs",
-            "POST",
-            resume
-              ? undefined
-              : {
-                  ...(opts ?? ordinaryRun(h)),
-                  cfn_inputs: Object.keys(inputs).length ? inputs : undefined,
-                },
-          )
-        ).job;
-      while (true) {
-        const state = await api<Job>("jobs/" + id);
-        setJob(state);
-        if (state.status === "failed") throw Error(state.message || "解析失敗");
-        if (state.status === "cancelled") {
-          if (state.run) await refresh(true);
-          return;
-        }
-        if (state.status === "completed") break;
-        await new Promise((resolve) => setTimeout(resolve, 350));
-      }
-      await refresh();
-      view(0);
-    } catch (e) {
-      if (opts) throw e;
-      alert(String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
   const [targetIndex, choose] = useState(initial?.targetIndex ?? 0);
   const [repository, filterRepo] = useState(initial?.repository ?? "");
   const current = raw?.targets?.[targetIndex];
@@ -836,6 +768,7 @@ function App() {
       : null;
   }
   const editScope = scopeOf(mode, repository);
+  const diagramChoice = useDiagramChoice(editScope, id);
   const editor = useEdits(
     editScope,
     String(depth),
@@ -905,6 +838,10 @@ function App() {
     [tab, nodes, listFilter, listSort],
   );
   const navigation = useRef(0);
+  useEffect(() => {
+    // A new source search or route supersedes a pending jump to its diagram.
+    navigation.current++;
+  }, [source.cursor]);
   useEffect(() => {
     navigation.current++;
     setExtraCards([]);
@@ -1016,6 +953,7 @@ function App() {
 
   const [saving, setSaving] = useState(false);
   async function review(index: number, decision: string) {
+    if (saving || busy) return;
     setSaving(true);
     try {
       await api("runs/" + id + "/review/" + index, "PUT", { decision });
@@ -1108,10 +1046,10 @@ function App() {
         <Settings
           cfn={cfn}
           busy={busy}
+          job={job}
+          cancel={cancel}
           start={run}
-          onSaved={(settings) =>
-            setH((history) => ({ ...history, ...settings }))
-          }
+          onSaved={onSaved}
           close={() => configure(false)}
         />
       )}
@@ -1134,18 +1072,18 @@ function App() {
               </span>
             )}
           </small>
-          <button disabled={busy} onClick={() => manage(true)}>
+          <button disabled={busy || saving} onClick={() => manage(true)}>
             プロジェクト
           </button>
           {g?.cfn && (
-            <button disabled={busy} onClick={() => setDialog(true)}>
+            <button disabled={busy || saving} onClick={() => setDialog(true)}>
               CFn 解析条件
             </button>
           )}
-          <button disabled={busy} onClick={() => configure(true)}>
+          <button disabled={busy || saving} onClick={() => configure(true)}>
             AWS・AI 設定
           </button>
-          <button disabled={busy || !h.repo} onClick={() => run()}>
+          <button disabled={busy || saving || !h.repo} onClick={() => run()}>
             {busy ? "解析中…" : "▷　解析を実行"}
           </button>
         </header>
@@ -1164,16 +1102,18 @@ function App() {
             "・式または接続情報を再利用 " + job.file_hits + " ファイル"}
           {job.status === "running" && (
             <button
-              onClick={() =>
-                api("cancel", "POST").catch((e) => alert(String(e)))
-              }
+              disabled={job.cancelled}
+              onClick={() => cancel().catch((e) => alert(String(e)))}
             >
-              中断
+              {job.cancelled ? "中断要求済み" : "中断"}
             </button>
           )}
           {job.status === "cancelled" &&
             (job.resumable ? (
-              <button disabled={busy} onClick={() => run(undefined, job.job)}>
+              <button
+                disabled={busy || saving}
+                onClick={() => run(undefined, job.job)}
+              >
                 再開
               </button>
             ) : (
@@ -1199,7 +1139,6 @@ function App() {
             <button
               key={t}
               onClick={() => {
-                if (i === 6) setSourceTarget("");
                 view(i);
                 alert("");
               }}
@@ -1211,6 +1150,7 @@ function App() {
         )}
         {!!id && !snapshot && (
           <select
+            disabled={saving}
             aria-label="解析履歴"
             value={id}
             onChange={(e) => setId(+e.target.value)}
@@ -1296,6 +1236,7 @@ function App() {
           </details>
         )}
       </nav>
+      {monitorError && <p role="alert">{monitorError}</p>}
       {error && <p role="alert">{error}</p>}
       {g && editor.status}
       {!id ? (
@@ -1449,7 +1390,10 @@ function App() {
                 !snapshot && (
                   <button
                     onClick={() => {
-                      setSourceTarget("");
+                      source.change({
+                        ...emptySource,
+                        diagram: source.cursor.diagram,
+                      });
                       view(6);
                     }}
                   >
@@ -1675,11 +1619,13 @@ function App() {
                       nearby,
                       targetIndex,
                     ])}
+                    {...diagramChoice}
+                    project={h.repo}
                     run={id}
                     graph={g}
                     options={options}
                     instances={instanceView}
-                    ready={editor.synced && !busy}
+                    ready={editor.synced && !busy && !saving}
                     initial={selectedCards}
                     mcp={!!h.mcp_enabled}
                     render={(scene, ids, choose) => (
@@ -1873,6 +1819,8 @@ function App() {
                             <form
                               onSubmit={async (e) => {
                                 e.preventDefault();
+                                if (saving || busy) return;
+                                setSaving(true);
                                 const form = e.currentTarget;
                                 const fields = new FormData(form);
                                 try {
@@ -1891,7 +1839,10 @@ function App() {
                                           ...prev,
                                           nodes: {
                                             ...prev.nodes,
-                                            [sel]: { ...n, annotation },
+                                            [sel]: {
+                                              ...prev.nodes[sel],
+                                              annotation,
+                                            },
                                           },
                                         }
                                       : prev,
@@ -1901,6 +1852,8 @@ function App() {
                                     ?.removeAttribute("open");
                                 } catch (err) {
                                   alert(String(err));
+                                } finally {
+                                  setSaving(false);
                                 }
                               }}
                             >
@@ -1924,7 +1877,7 @@ function App() {
                               <p>
                                 全履歴と再解析後に反映されます。空欄で元に戻せます。
                               </p>
-                              <button>保存</button>
+                              <button disabled={saving || busy}>保存</button>
                             </form>
                           </details>
                         )}
@@ -1960,7 +1913,11 @@ function App() {
                         <button
                           className="rel"
                           onClick={() => {
-                            setSourceTarget(n.id);
+                            source.change({
+                              ...emptySource,
+                              diagram: source.cursor.diagram,
+                              target: n.id,
+                            });
                             view(6);
                           }}
                         >
@@ -2037,7 +1994,7 @@ function App() {
                             index={index}
                             readOnly={!!snapshot}
                             label={resourceLabel}
-                            saving={saving}
+                            saving={saving || busy}
                             review={review}
                           />
                         ) : null,
@@ -2164,8 +2121,8 @@ function App() {
               <SourcePanel
                 key={id}
                 graph={g}
-                target={sourceTarget}
-                clear={() => setSourceTarget("")}
+                {...source}
+                locate={openResource}
                 open={openSource}
                 review={() => view(5)}
               />
@@ -2190,7 +2147,7 @@ function App() {
                       rows={g.inferred}
                       readOnly={!!snapshot}
                       label={resourceLabel}
-                      saving={saving}
+                      saving={saving || busy}
                       review={review}
                       openResource={openResource}
                     />

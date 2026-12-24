@@ -94,6 +94,8 @@ def api_request(path, body, timeout, *, key=None):
 
 
 def openai_call(runtime, prompt, schema, maximum):
+    if runtime.check_cancel:
+        runtime.check_cancel()
     base = {
         "model": runtime.model,
         "input": prompt,
@@ -201,6 +203,8 @@ class Adapter:
             text, tokens = infer(self, prompt, schema)
         if not self.metered:
             self.usage.add(tokens, self)
+            if self.check_cancel:
+                self.check_cancel()
         if not isinstance(text, str) or not all(
             type(tokens[k]) is int and tokens[k] >= 0 for k in ("input_tokens", "output_tokens")
         ):

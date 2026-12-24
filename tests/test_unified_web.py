@@ -111,11 +111,74 @@ def test_failed_inventory_keeps_independent_results(ui, monkeypatch):
     assert collect.call_count == 1
 
 
+@pytest.mark.parametrize(
+    "key", ["ai", "investigation", "review_relations", "auto_model", "bedrock_count_tokens"]
+)
+def test_connection_flags_require_a_boolean(ui, key):
+    body = {"provider": "mock", "ai": True, key: "yes"}
+    assert ui.post("/api/preview", json=body).status_code == 422
+    assert ui.post("/api/runs", json=body).status_code == 422
+    assert not ui.get("/api/runs").json()["runs"]
+
+
+def test_sync_run_cancelled_while_preparing_inventory(ui, monkeypatch):
+    api = Mock()
+    api.get_caller_identity.return_value = {"Account": "1" * 12}
+
+    def cancel(*args, **kwargs):
+        assert ui.post("/api/cancel").raise_for_status().json()["cancelled"]
+        return api
+
+    session = Mock()
+    session.client.side_effect = cancel
+    monkeypatch.setattr("boto3.Session", Mock(return_value=session))
+    result = ui.post(
+        "/api/runs",
+        json={
+            "mode": "inventory",
+            "account": "1" * 12,
+            "profile": "test",
+            "region": "eu-west-1",
+            "limit": 1,
+        },
+    )
+    assert result.status_code == 409
+    assert not api.mock_calls
+    assert not ui.get("/api/runs").json()["runs"]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [None, {}, {"Account": 123}, {"Account": "garbage"}, ValueError("SECRET_PROVIDER_MESSAGE")],
+)
+def test_bad_identity_reply_preserves_the_design_without_claiming_account_mismatch(
+    ui, monkeypatch, failure
+):
+    session = Mock()
+    session.return_value.client.return_value.get_caller_identity.side_effect = [failure]
+    monkeypatch.setattr("boto3.Session", session)
+    body = {"mode": "inventory", "region": "us-east-1", "account": "1" * 12, "profile": "example"}
+    result = ui.post("/api/runs", json=body).raise_for_status().json()
+    data = ui.get(f"/api/runs/{result['id']}").json()
+    assert data["nodes"] and data["metadata"]["partial"]
+    assert "SECRET_PROVIDER_MESSAGE" not in str(data)
+    assert data["diagnostics"][-1]["code"] == "AWS_TARGET_FAILED"
+    assert "アカウント不一致" not in data["diagnostics"][-1]["scope"]
+    assert session.return_value.client.call_count == 1
+
+
 def test_saved_auto_model_ignores_temporary_instruction(ui):
     body = {
-        "provider": "bedrock", "ai_enabled": True, "auto_model": True,
-        "bedrock_profile": "team", "bedrock_region": "us-east-1", "bedrock_endpoint": "",
-        "instruction": "summary", "input_rate": "1", "output_rate": "2", "budget_usd": "1",
+        "provider": "bedrock",
+        "ai_enabled": True,
+        "auto_model": True,
+        "bedrock_profile": "team",
+        "bedrock_region": "us-east-1",
+        "bedrock_endpoint": "",
+        "instruction": "summary",
+        "input_rate": "1",
+        "output_rate": "2",
+        "budget_usd": "1",
     }
     result = ui.put("/api/preferences", json={**body, "haiku": "model-haiku"})
     assert result.status_code == 422

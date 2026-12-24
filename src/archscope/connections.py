@@ -46,11 +46,13 @@ def valid_profile(profile: str | None) -> bool:
     )
 
 
+def valid_account(account: object) -> bool:
+    return isinstance(account, str) and re.fullmatch(ACCOUNT, account) is not None
+
+
 def valid_target(account: str, region: str, limit: int = MAX_API_CALLS) -> bool:
     return bool(
-        re.fullmatch(ACCOUNT, account)
-        and re.fullmatch(REGION, region)
-        and 1 <= limit <= MAX_API_CALLS
+        valid_account(account) and re.fullmatch(REGION, region) and 1 <= limit <= MAX_API_CALLS
     )
 
 
@@ -61,12 +63,15 @@ class BedrockDefaults:
     model: str | None
 
 
-def bedrock_defaults() -> BedrockDefaults:
-    """Read environment defaults only for legacy company/personal launches."""
+def bedrock_defaults(env: str) -> BedrockDefaults:
+    """Only legacy launches have defaults. Personal retains the AWS region alone."""
+    if env == "unified":
+        return BedrockDefaults(None, None, None)
+    company = env == "company"
     return BedrockDefaults(
-        endpoint=os.getenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME"),
+        endpoint=os.getenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME") if company else None,
         region=os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION"),
-        model=os.getenv("BEDROCK_MODEL_ID"),
+        model=os.getenv("BEDROCK_MODEL_ID") if company else None,
     )
 
 

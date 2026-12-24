@@ -19,14 +19,16 @@ def prices(args) -> tuple[Decimal, Decimal, Decimal]:
         )
     except InvalidOperation as exc:
         raise ValueError("price") from exc
-    if not all(p.is_finite() and 0 < p <= 1000000 for p in rates):
+    if not all(p.is_normal() and 0 < p <= 1000000 for p in rates):
         raise ValueError("limits")
     return rates
 
 
-def monthly_limit(requested: str | None, saved: str | None) -> Decimal | None:
+def monthly_limit(
+    requested: str | None, saved: str | None, current: str | None = None
+) -> Decimal | None:
     """An empty value sets no limit. An explicit '0' blocks billable requests."""
-    return min((Decimal(value) for value in (requested, saved) if value), default=None)
+    return min((Decimal(value) for value in (requested, saved, current) if value), default=None)
 
 
 def token_cost(runtime, inputs: int, outputs: int) -> Decimal:
@@ -53,12 +55,17 @@ class Ledger:
         month = month or datetime.now(UTC).strftime("%Y-%m")
         with closing(sqlite3.connect(self.db)) as c, c:
             c.execute("BEGIN IMMEDIATE")
+            if callable(limit):
+                # Read the current cap under the same lock as the reservation.
+                limit = limit(c)
             row = c.execute(
                 "SELECT total FROM monthly WHERE scope=? AND month=?", (self.scope, month)
             ).fetchone()
-            total = Decimal(row[0] if row else 0) + amount
-            if limit is not None and total > limit:
+            previous = Decimal(row[0] if row else 0)
+            # Compare with the remaining allowance before addition can round down.
+            if limit is not None and amount > limit - previous:
                 raise ValueError("budget")
+            total = previous + amount
             if amount:
                 c.execute(
                     "INSERT OR REPLACE INTO monthly VALUES(?,?,?)", (self.scope, month, str(total))
@@ -105,10 +112,20 @@ class Usage:
 
 def metered(runtime, maximum, call):
     budget = getattr(runtime, "monthly", None)
+    check = getattr(runtime, "check_cancel", None)
     if budget:
         ledger, limit = budget
         month, _ = ledger.update(maximum, limit)
         runtime.usage.reserved_usd = maximum
+        try:
+            if check:
+                check()
+        except InterruptedError:
+            # The lock for this reservation can outlast a cancel request. No
+            # inference was sent, so return the full amount to the same month.
+            ledger.update(-maximum, month=month)
+            runtime.usage.reserved_usd = None
+            raise
     # If usage is lost after dispatch, retain the reservation for this UTC month.
     runtime.calls += 1
     runtime.usage.unknown = True
@@ -117,6 +134,9 @@ def metered(runtime, maximum, call):
     if budget:
         ledger.update(actual - maximum, month=month)
         runtime.usage.reserved_usd = None
+    # A late response still incurs its measured cost. Do not reuse its proposal.
+    if check:
+        check()
     return response
 
 
@@ -135,6 +155,8 @@ def inventory(fetch, opts, target, allowance, progress):
         allowance,
         **({"stacks": stacks} if stacks else {}),
     )
+    if check := getattr(progress, "check", None):
+        check()
     if (
         cache is not None
         and opts.cache_minutes

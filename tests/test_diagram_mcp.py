@@ -260,6 +260,69 @@ def test_discard_after_agent_disconnect_closes_the_share(project):
     assert ui.post(MCP + "poll", json=poll).status_code == 409
 
 
+def test_late_render_and_old_alias_do_not_modify_a_new_share(project, caplog):
+    ui, *_ = project
+    old, ticket, _ = share(project)
+    previous = old("get_view")
+    proposal = draft(old, previous)
+    delayed = measurement(ticket, proposal)
+    old("disconnect")
+    current, poll, _ = share(project)
+    view = current("get_view")
+    assert ui.post(MCP + "render", json=delayed).status_code == 409
+    current(
+        "inspect_neighborhood",
+        {"view_id": view["view_id"], "ids": [previous["nodes"][0]["id"]]},
+        status=422,
+    )
+    assert ui.post(MCP + "poll", json=poll).json()["status"] == "shared"
+    assert draft(current, view)["status"] == "pending"
+    assert "SECRET" not in caplog.text and ticket["share_id"] not in caplog.text
+
+
+def test_expiry_during_saved_view_check_never_returns_stale_data(project, monkeypatch):
+    ui, _, _, active = project
+    now = [0.0]
+    monkeypatch.setattr(diagram_grant, "monotonic", lambda: now[0])
+    call, poll, _ = share(project)
+
+    def delayed():
+        now[0] += diagram_grant.HEARTBEAT + 1
+        return True
+
+    active.side_effect = delayed
+    call("get_view", status=409)
+    assert ui.post(MCP + "poll", json=poll).status_code == 409
+
+
+def test_grant_expiring_before_commit_rolls_back_diagram_and_receipt(project, monkeypatch):
+    from archscope import diagram_revision
+
+    ui, body, db, _ = project
+    now = [0.0]
+    monkeypatch.setattr(diagram_grant, "monotonic", lambda: now[0])
+    call, poll, _ = share(project)
+    view = call("get_view")
+    proposal = draft(call, view)
+    ui.post(MCP + "render", json=measurement(poll, proposal)).raise_for_status()
+    call("submit_proposal", {"view_id": view["view_id"], "proposal_id": proposal["proposal_id"]})
+    submitted = ui.post(MCP + "poll", json=poll).json()
+    request = adoption(body, poll, submitted, 23)
+    save = diagram_revision.save
+
+    def late(*args, **kwargs):
+        result = save(*args, **kwargs)
+        now[0] += diagram_grant.HEARTBEAT + 1
+        return result
+
+    monkeypatch.setattr(diagram_revision, "save", late)
+    assert ui.put(DIAGRAM, json=request).status_code == 409
+    with closing(sqlite3.connect(db)) as c:
+        assert not c.execute("SELECT * FROM diagrams").fetchall()
+        assert not c.execute("SELECT * FROM diagram_actions").fetchall()
+    call("get_view", status=403)
+
+
 @pytest.mark.parametrize(
     "change", ["revoke", "discard", "replaced", "expired", "setting", "generation", "annotation"]
 )
@@ -486,6 +549,28 @@ def test_stdio_handshake_and_eof_use_only_the_registered_loopback(project, monke
     assert [t["name"] for t in tools["result"]["tools"]] == list(diagram_grant.TOOLS)
     assert len(json.loads(view["result"]["content"][0]["text"])["nodes"]) == 2
     assert error["error"]["code"] == -32602 and invalid["error"]["code"] == -32700
+    assert ui.post(MCP + "poll", json=poll).status_code == 409
+
+
+def test_stdio_eof_after_lost_first_reply_detaches_the_client(project):
+    ui, *_ = project
+    call, poll, _ = share(project)
+
+    def timeout(tool, arguments):
+        response = call(tool, arguments)
+        if tool == "get_view":
+            raise TimeoutError("SECRET_TRANSPORT_DETAIL")
+        return response
+
+    reader = io.BytesIO(
+        b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}\n'
+        b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
+        b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_view"}}\n'
+    )
+    writer = io.BytesIO()
+    diagram_mcp.serve(reader, writer, timeout)
+    assert json.loads(writer.getvalue().splitlines()[-1])["result"]["isError"]
+    assert b"SECRET" not in writer.getvalue()
     assert ui.post(MCP + "poll", json=poll).status_code == 409
 
 

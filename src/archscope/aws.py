@@ -9,7 +9,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .catalog import SOURCES, pagination
-from .connections import MAX_API_CALLS, valid_target
+from .connections import MAX_API_CALLS, valid_account, valid_target
 from .mapping import normalize_inventory
 
 PARENTS = {
@@ -188,7 +188,13 @@ def fetch_kind(result, call, kind, conflicts):
 ERRORS = (BotoCoreError, ClientError, TimeoutError)
 
 
-def collect(account, region, profile=None, limit=MAX_API_CALLS, session=None, *, stacks=()):
+def account_mismatch(error: Exception) -> bool:
+    return isinstance(error, ValueError) and error.args == ("account mismatch",)
+
+
+def collect(
+    account, region, profile=None, limit=MAX_API_CALLS, session=None, *, stacks=(), progress=None
+):
     if not valid_target(account, region, limit):
         raise ValueError("scope")
     session = session or boto3.Session(profile_name=profile, region_name=region)
@@ -210,20 +216,22 @@ def collect(account, region, profile=None, limit=MAX_API_CALLS, session=None, *,
     }
 
     def call(service, method, **kwargs):
-        from .jobs import current
-
-        if ctx := current.get():
-            progress = ctx[2]
+        if progress is not None:
             progress.check()
             progress.stage = f"AWS {service} ・ {result['calls'] + 1} / {limit}"
         if result["calls"] >= limit:
             raise TimeoutError("limit")
         if service not in clients:
             clients[service] = session.client(service, region_name=region, config=config)
+            if progress is not None:
+                progress.check()
         result["calls"] += 1
         return getattr(clients[service], method)(**kwargs)
 
-    if call("sts", "get_caller_identity").get("Account") != account:
+    identity = call("sts", "get_caller_identity")
+    if not isinstance(identity, dict) or not valid_account(identity.get("Account")):
+        raise ValueError("invalid identity")
+    if identity["Account"] != account:
         raise ValueError("account mismatch")
     conflicts = set()
     for kind in SOURCES:

@@ -145,18 +145,16 @@ def create_app(
 
     @app.get("/api/progress")
     def status():
-        return {
-            "active": lock.locked(),
-            "stage": progress.stage,
-            "round": progress.round,
-            "cancelled": progress.cancel.is_set(),
-        }
+        return progress.snapshot(lock.locked())
 
     @app.post("/api/cancel")
     def cancel():
-        if lock.locked():
-            progress.cancel.set()
-        return status()
+        # Compatibility for callers without a job ID. Browser jobs use their own key.
+        target = progress
+        active = lock.locked()
+        if active:
+            target.cancel.set()
+        return target.snapshot(active)
 
     db.parent.mkdir(parents=True, exist_ok=True)
     if project_id:
@@ -187,11 +185,19 @@ def create_app(
         diagram_store.register(app, db, scope, view_key, begin_write, bridge=bridge)
         if bridge is not None:
             diagram_mcp.register(
-                app, bridge=bridge, db=db, scope=scope, view_key=view_key,
+                app,
+                bridge=bridge,
+                db=db,
+                scope=scope,
+                view_key=view_key,
                 active=lambda: catalog.active(project_id, scope),
             )
     saved = preferences(
-        app, db, scope, env, begin_write,
+        app,
+        db,
+        scope,
+        env,
+        begin_write,
         on_disable=(lambda: bridge.disable(view_key)) if project_id and bridge else None,
     )
     ledger = Ledger(db, budget_scope)
@@ -381,16 +387,16 @@ def create_app(
     @app.get("/api/defaults")
     def defaults():
         data = saved()
-        bedrock = None if env == "unified" else bedrock_defaults()
+        bedrock = bedrock_defaults(env)
         return {
             "environment": env,
             "providers": available(env),
             "saved": data,
             "settings_revision": projects.settings_revision(scope, data),
             "month_total": ledger.update(0)[1],
-            "endpoint": (bedrock.endpoint or "") if bedrock and env == "company" else "",
-            "region": (bedrock.region or "ap-northeast-1") if bedrock else "",
-            "model": (bedrock.model or "") if bedrock and env == "company" else "",
+            "endpoint": bedrock.endpoint or "",
+            "region": bedrock.region or ("" if env == "unified" else "ap-northeast-1"),
+            "model": bedrock.model or "",
             "snapshot": bool(snapshot),
         }
 
@@ -401,9 +407,7 @@ def create_app(
         try:
             return {
                 "message": https_check(
-                    opts.explicit_bedrock_endpoint()
-                    if env == "unified"
-                    else opts.bedrock_endpoint or bedrock_defaults().endpoint,
+                    opts.runtime_endpoint(env),
                     opts.bedrock_region,
                     opts.bedrock_profile,
                 )
@@ -456,8 +460,6 @@ def create_app(
         return preview(data, opts, runtime)
 
     def saved_options(request: Options) -> Options:
-        if request.model_fields_set - {"use_saved", "settings_revision", "cfn_inputs"}:
-            raise HTTPException(422, "保存済み設定と個別の実行条件は併用できません")
         values = saved()
         if request.settings_revision != projects.settings_revision(scope, values):
             raise HTTPException(409, "設定が変更されました。画面を更新してください")
@@ -480,6 +482,8 @@ def create_app(
         request = opts
         invalid_provider = None
         if request.use_saved:
+            if request.model_fields_set - {"use_saved", "settings_revision", "cfn_inputs"}:
+                raise HTTPException(422, "保存済み設定と個別の実行条件は併用できません")
             try:
                 opts = saved_options(request)
                 if opts.ai and not opts.provider:
@@ -488,8 +492,6 @@ def create_app(
             except (ValueError, HTTPException) as exc:
                 if isinstance(exc, HTTPException) and exc.status_code == 409:
                     raise
-                if request.model_fields_set - {"use_saved", "settings_revision", "cfn_inputs"}:
-                    raise
                 # A stale or incomplete registration must never choose a fallback provider.
                 invalid_provider = opts.provider or "AI"
                 opts = Options(cfn_inputs=request.cfn_inputs)
@@ -497,7 +499,19 @@ def create_app(
         else:
             runtime = opts.check(env)
         if runtime and runtime.metered:
-            runtime.monthly = (ledger, monthly_limit(opts.monthly_usd, saved().get("monthly_usd")))
+            initial = saved().get("monthly_usd")
+
+            def reservation_limit(conn):
+                if project_id and catalog.scope(conn, project_id) != scope:
+                    raise ValueError("registration changed")
+                latest = projects.read_settings(conn, scope)
+                if request.use_saved and request.settings_revision != projects.settings_revision(
+                    scope, latest
+                ):
+                    raise ValueError("settings changed")
+                return monthly_limit(opts.monthly_usd, initial, latest.get("monthly_usd"))
+
+            runtime.monthly = (ledger, reservation_limit)
         if not lock.acquire(blocking=False):
             raise HTTPException(409, "解析中です")
         progress = Progress()
@@ -506,9 +520,6 @@ def create_app(
         progress.resumable = (
             not opts.ai and opts.mode in ("local", "offline") and not invalid_provider
         )
-
-        if runtime:
-            runtime.check_cancel = progress.check
 
         def work():
             try:
@@ -586,7 +597,7 @@ def create_app(
 
     from .jobs import register
 
-    register(app, start, status)
+    register(app, start)
 
     @app.post("/api/runs")
     def run(options: Options | None = None):

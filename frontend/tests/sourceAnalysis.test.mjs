@@ -17,6 +17,7 @@ import { links } from "../src/relations.ts";
 import { visible } from "../src/views.ts";
 import { localGraph, sharedSnapshot } from "../src/standalone.ts";
 import { project } from "../src/share.ts";
+import { emptySource } from "../src/runNavigation.ts";
 import { flow, graph } from "./sourceSample.mjs";
 
 const output = buildSync({
@@ -62,7 +63,10 @@ runInNewContext(output.outputFiles[0].text, {
 });
 function render(graph, target = "") {
   return renderToStaticMarkup(
-    createElement(module.exports.SourcePanel, { graph, target }),
+    createElement(module.exports.SourcePanel, {
+      graph,
+      cursor: { ...emptySource, target },
+    }),
   );
 }
 

@@ -9,12 +9,17 @@ import {
   type SourceStep,
 } from "./sourceAnalysis";
 
-type Navigate = { graph: Graph; open: (step: SourceStep) => void };
+type Navigate = {
+  locate: (id: string) => void;
+  graph: Graph;
+  open: (step: SourceStep) => void;
+};
 
 function Evidence({
   step,
   graph,
   open,
+  locate,
   target,
 }: Navigate & { step: SourceStep; target?: SourceStep }) {
   const { node } = step;
@@ -37,6 +42,14 @@ function Evidence({
           </button>
         ) : (
           <span>{sourceLocation(step)}</span>
+        )}
+        {node && Object.hasOwn(graph.nodes, node) && (
+          <button
+            onClick={() => locate(node)}
+            aria-label={step.label + " を構成図で確認"}
+          >
+            図で確認
+          </button>
         )}
       </div>
       {step.reason && <p className="source-note">{step.reason}</p>}
@@ -155,6 +168,7 @@ export function SourceFlow({
   diagram,
   graph,
   open,
+  locate,
 }: Navigate & { flow: ApiFlow; diagram: boolean }) {
   const { calls, actors, evidence } = sequence(flow.steps);
   const lane = Math.max(
@@ -212,6 +226,7 @@ export function SourceFlow({
                       step={call.step}
                       graph={graph}
                       open={open}
+                      locate={locate}
                       target={call.target}
                     />
                   </div>
@@ -228,7 +243,13 @@ export function SourceFlow({
         <div className="source-evidence">
           <h3>仕様・配置の根拠</h3>
           {evidence.map((step, i) => (
-            <Evidence key={i} step={step} graph={graph} open={open} />
+            <Evidence
+              key={i}
+              step={step}
+              graph={graph}
+              open={open}
+              locate={locate}
+            />
           ))}
         </div>
       )}

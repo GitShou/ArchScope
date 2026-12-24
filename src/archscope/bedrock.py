@@ -12,7 +12,7 @@ from botocore.exceptions import NoCredentialsError
 from .assist import assist
 from .aws import ERRORS
 from .bedrock_check import explain, https_check
-from .connections import BedrockDefaults, bedrock_defaults
+from .connections import bedrock_defaults
 from .connections import bedrock_endpoint as endpoint
 from .limits import Usage, metered, prices, request_cost
 
@@ -68,6 +68,8 @@ class Runtime:
     def converse(self, *, modelId, messages, inferenceConfig, plan=False):
         if self.calls or modelId != self.model:
             raise ValueError("unexpected request")
+        if self.check_cancel:
+            self.check_cancel()
         session = boto3.Session(profile_name=self.profile, region_name=self.region)
         api = session.client(
             "bedrock-runtime",
@@ -80,6 +82,8 @@ class Runtime:
             ),
         )
         if self.use_count_tokens:
+            if self.check_cancel:
+                self.check_cancel()
             self.operation = "CountTokens"
             self.calls += 1
             count = api.count_tokens(modelId=modelId, input={"converse": {"messages": messages}})[
@@ -104,7 +108,7 @@ class Runtime:
 
 
 def options(parser, *, env: str = "unified"):
-    defaults = BedrockDefaults(None, None, None) if env == "unified" else bedrock_defaults()
+    defaults = bedrock_defaults(env)
     parser.add_argument(
         "--bedrock-endpoint",
         default=defaults.endpoint,
@@ -141,9 +145,23 @@ def enrich(result, runtime, intent=()):
         result["ai_usage"]["api_attempts"] = runtime.calls
     except InterruptedError:
         raise
-    except (*ERRORS, ValueError, TypeError, KeyError, IndexError, OSError, sqlite3.Error) as error:
+    except (
+        *ERRORS,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        OSError,
+        sqlite3.Error,
+        RecursionError,
+    ) as error:
         reason = type(error).__name__
-        if runtime.provider == "bedrock":
+        if isinstance(error, ValueError) and error.args in (
+            ("settings changed",),
+            ("registration changed",),
+        ):
+            reason = "設定が更新されたため推論を停止しました。現在の設定を確認してください。"
+        elif runtime.provider == "bedrock":
             reason = explain(error, runtime.operation)
         elif runtime.provider == "openai" and isinstance(error, ValueError):
             if error.args == ("budget",):

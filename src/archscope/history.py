@@ -51,36 +51,46 @@ def _validate(graph: dict) -> None:
 
 def load(db: Path, scope: str, run_id: int, *, details: bool = False) -> dict:
     with closing(sqlite3.connect(db)) as conn:
-        row = conn.execute(
-            "SELECT data,partial FROM runs WHERE scope=? AND id=?", (scope, run_id)
-        ).fetchone()
-        if not row:
-            raise HTTPException(404, "指定された履歴がありません")
-        try:
-            graph = json.loads(row[0])
-            # v0 has the same payload and no schema_version.
-            metadata = graph.setdefault("metadata", {})
-            version = metadata.get("schema_version", 0)
-            if type(version) is not int:
-                raise TypeError("schema version")
-            if version not in (0, SCHEMA_VERSION):
-                raise HTTPException(
-                    409, "この版では履歴を読み込めません。作成元の版を確認してください"
-                )
-            _validate(graph)
-            # Older investigations could be stored without either partial flag.
-            investigation = graph.get("investigation") or {}
-            if row[1] or investigation.get("reason") == "cancelled":
-                metadata["partial"] = True
-            graph.setdefault("edges", [])
-            graph.setdefault("code_operations", [])
-            graph.setdefault("diagnostics", [])
-        except (AttributeError, KeyError, TypeError, ValueError, RecursionError) as exc:
-            raise HTTPException(422, "保存した解析履歴の形式を確認してください") from exc
+        conn.execute("BEGIN")
+        graph = read(conn, scope, run_id)
         if details:
             _decorate(conn, scope, graph)
             _application_details(conn, scope, run_id, graph)
         return graph
+
+
+def read(conn: sqlite3.Connection, scope: str, run_id: int) -> dict:
+    """Read an undecorated graph in the caller's transaction."""
+    row = conn.execute(
+        "SELECT data,partial FROM runs WHERE scope=? AND id=?", (scope, run_id)
+    ).fetchone()
+    if not row:
+        raise HTTPException(404, "指定された履歴がありません")
+    return decode(row[0], row[1])
+
+
+def decode(raw: str, partial: int) -> dict:
+    """Use the same compatibility rules for normal reads, comparisons and diagrams."""
+    try:
+        graph = json.loads(raw)
+        # v0 has the same payload and no schema_version.
+        metadata = graph.setdefault("metadata", {})
+        version = metadata.get("schema_version", 0)
+        if type(version) is not int:
+            raise TypeError("schema version")
+        if version not in (0, SCHEMA_VERSION):
+            raise HTTPException(409, "この版では履歴を読み込めません。作成元の版を確認してください")
+        _validate(graph)
+        # Older investigations could be stored without either partial flag.
+        investigation = graph.get("investigation") or {}
+        if partial or investigation.get("reason") == "cancelled":
+            metadata["partial"] = True
+        graph.setdefault("edges", [])
+        graph.setdefault("code_operations", [])
+        graph.setdefault("diagnostics", [])
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError) as exc:
+        raise HTTPException(422, "保存した解析履歴の形式を確認してください") from exc
+    return graph
 
 
 def _decorate(conn: sqlite3.Connection, scope: str, graph: dict) -> None:
@@ -90,8 +100,7 @@ def _decorate(conn: sqlite3.Connection, scope: str, graph: dict) -> None:
         resource = graph["nodes"].get(node)
         if resource and resource["type"] == kind:
             resource["annotation"] = {"label": label, "note": note}
-    items = graph.get("inferred", [])
-    digests = [fingerprint(item) for item in items]
+    digests = [fingerprint(item) for item in graph.get("inferred", [])]
     decisions: dict[str, str] = {}
     for chunk in batched(dict.fromkeys(digests), 500):
         placeholders = ",".join("?" for _ in chunk)
@@ -101,6 +110,16 @@ def _decorate(conn: sqlite3.Connection, scope: str, graph: dict) -> None:
                 (scope, *chunk),
             )
         )
+    apply_decisions(graph, decisions, digests)
+
+
+def apply_decisions(
+    graph: dict, decisions: dict[str, str], digests: list[str] | None = None
+) -> None:
+    """Use the review records already fetched for this snapshot."""
+    items = graph.get("inferred", [])
+    if digests is None:
+        digests = [fingerprint(item) for item in items]
     for item, digest in zip(items, digests, strict=True):
         item["decision"] = decisions.get(digest, "pending")
 
@@ -157,33 +176,29 @@ def _application_details(conn, scope, run_id, graph):
     ).fetchone()
     if previous:
         try:
-            old = json.loads(previous[2])
-            _validate(old)
-            if old.get("metadata", {}).get("schema_version", 0) in (0, SCHEMA_VERSION):
-                before = _relations(old)
-                after = _relations(graph)
-                if not (
-                    before
-                    or after
-                    or report["flows"]
-                    or any(r["languages"] for r in report["repositories"])
-                ):
-                    return
-                added, removed = sorted(after - before), sorted(before - after)
-                report["changes"] = {
-                    "previous": previous[0],
-                    "added": added,
-                    "removed": removed,
-                    "unchanged": len(before & after),
-                    "partial": bool(
-                        previous[1]
-                        or old.get("metadata", {}).get("partial")
-                        or (old.get("investigation") or {}).get("reason") == "cancelled"
-                        or graph["metadata"].get("partial")
-                        or not old.get("application")
-                    ),
-                }
-        except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
+            old = decode(previous[2], previous[1])
+            before = _relations(old)
+            after = _relations(graph)
+            if not (
+                before
+                or after
+                or report["flows"]
+                or any(r["languages"] for r in report["repositories"])
+            ):
+                return
+            added, removed = sorted(after - before), sorted(before - after)
+            report["changes"] = {
+                "previous": previous[0],
+                "added": added,
+                "removed": removed,
+                "unchanged": len(before & after),
+                "partial": bool(
+                    old["metadata"].get("partial")
+                    or graph["metadata"].get("partial")
+                    or not old.get("application")
+                ),
+            }
+        except (HTTPException, TypeError, ValueError, KeyError, AttributeError, RecursionError):
             # A corrupt or newer previous run must never block the current view.
             pass
     _application_inferences(graph)

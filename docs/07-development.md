@@ -15,7 +15,7 @@
 | ジョブ・解析履歴 | [jobs.py](../src/archscope/jobs.py)、[history.py](../src/archscope/history.py) |
 | 画面・図の生成と編集 | [main.tsx](../frontend/src/main.tsx)、[viewModel.ts](../frontend/src/viewModel.ts)、[editModel.ts](../frontend/src/editModel.ts)、[position.ts](../frontend/src/position.ts) |
 | 共有範囲・単一 HTML | [share.ts](../frontend/src/share.ts)、[standalone.ts](../frontend/src/standalone.ts) |
-| 合成入力・回帰試験 | [Python](../tests)、[フロントエンド](../frontend/tests)、[24観点の確認箇所](12-review.md#review-551a7d7) |
+| 合成入力・回帰試験 | [Python](../tests)、[フロントエンド](../frontend/tests)、[24観点の確認箇所](12-review.md#review-system) |
 
 ## 開発ルール
 
@@ -63,7 +63,10 @@ node tools/ui-benchmark.cjs --smoke --assets src/archscope/static
 node frontend/tests/editBrowser.cjs
 node frontend/tests/sourceBrowser.cjs
 uv run --frozen python tools/project_smoke.py
+uv run --frozen python tools/project_smoke.py --workflow
 ```
+
+1つ目のプロジェクト試験では設定・解析・図の保存に加え、標準入出力で MCP に接続し、計測中に切断してから手動編集と再接続を検証する。2つ目は合成の旧受注台帳で一覧・ソース・図・履歴を往復する。`--workflow --sources <固定抜粋の親ディレクトリ>` で[検証入力](10-benchmarks.md#complex-baseline)のハッシュを照合し、Formbricks と EC-CUBE を追加できる。比較元のビルドを測る場合だけ `--baseline` を加える。[比較方法と結果](10-benchmarks.md#checks-system)を参照。
 
 編集とソース解析の単体操作はメモリー上の画面と模擬 API で確認する。ソース解析ではシーケンス図、候補の表示、定義元への移動、旧履歴の表示を確認する。プロジェクトの通し試験は一時フォルダーに合成入力と履歴 DB を作り、ループバック上でビルド済みの画面を操作する。通常の登録内容や認証情報は使わない。
 

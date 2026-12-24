@@ -320,6 +320,37 @@ def test_saved_and_request_caps(tmp_path, monkeypatch, saved, request_limit, run
     assert Decimal(total) == (Decimal("0.000028") if allowed else Decimal(0))
 
 
+@pytest.mark.parametrize("change", ["tighten", "disable_saved", "relax"])
+def test_recheck_settings_after_count_before_charge(tmp_path, monkeypatch, change):
+    ui = client(tmp_path, "unified")
+    initial = {**API, "ai_enabled": True, "monthly_usd": "0" if change == "relax" else "1"}
+    revision = (
+        ui.put("/api/preferences", json=initial).raise_for_status().json()["settings_revision"]
+    )
+    request = (
+        {"use_saved": True, "settings_revision": revision} if change == "disable_saved" else API
+    )
+
+    def count(path, *args, **kwargs):
+        if path == "responses/input_tokens":
+            new = {
+                **initial,
+                "monthly_usd": "0" if change == "tighten" else "1",
+                "ai_enabled": change != "disable_saved",
+            }
+            ui.put("/api/preferences", json=new).raise_for_status()
+            return {"input_tokens": 10}
+        raise AssertionError("inference after a stricter limit or withdrawn permission")
+
+    api = Mock(side_effect=count)
+    monkeypatch.setattr(providers, "api_request", api)
+    result = ui.post("/api/runs", json=request).raise_for_status().json()
+    graph = ui.get(f"/api/runs/{result['id']}").json()
+    assert graph["nodes"] and graph["diagnostics"][-1]["code"] == "OPENAI_SKIPPED"
+    assert api.call_count == 1 and graph["ai_usage"]["api_attempts"] == 1
+    assert Decimal(ui.get("/api/defaults").json()["month_total"]) == 0
+
+
 @pytest.mark.parametrize("investigation", [False, True])
 @pytest.mark.parametrize("outcome", ["ok", "incomplete", "invalid", "missing", "timeout", "denied"])
 def test_usage_is_independent_of_proposal_validation(tmp_path, monkeypatch, investigation, outcome):

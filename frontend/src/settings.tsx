@@ -147,12 +147,16 @@ export async function stackConnections() {
 export function Settings({
   cfn,
   busy,
+  job,
+  cancel,
   start,
   onSaved,
   close,
 }: {
   cfn: import("./cloudformation").Inputs;
   busy: boolean;
+  job?: import("./runNavigation").Job;
+  cancel: () => Promise<void>;
   start: (o: Options) => Promise<void>;
   onSaved: (settings: ActiveSettings) => void;
   close: () => void;
@@ -250,32 +254,13 @@ export function Settings({
   useEffect(() => {
     if (defaults) draft = { revision: defaults.settings_revision, options: o };
   }, [o, defaults]);
-  const [stage, progress] = useState("");
-  useEffect(() => {
-    if (!busy) {
-      progress("");
-      return;
-    }
-    const timer = setInterval(
-      () =>
-        request<{ stage: string; round: number; cancelled: boolean }>(
-          "progress",
-        )
-          .then((p) =>
-            progress(
-              p.cancelled
-                ? "中断要求済み"
-                : actionText(p.stage) +
-                    (p.round
-                      ? " ・ 第" + p.round + "回 / 最大" + o.rounds + "回"
-                      : ""),
-            ),
-          )
-          .catch(() => {}),
-      500,
-    );
-    return () => clearInterval(timer);
-  }, [busy, o.rounds]);
+  const running = busy && job?.status === "running";
+  const stage = !running
+    ? ""
+    : job.cancelled
+      ? "中断要求済み"
+      : actionText(job.stage ?? "") +
+        (job.round ? " ・ 第" + job.round + "回 / 最大" + o.rounds + "回" : "");
   function update(index: number, p: Partial<Target>) {
     set((prev) =>
       index === 0
@@ -1041,11 +1026,8 @@ export function Settings({
         <div role="status">
           {!o.ai && !live && stage}
           <button
-            onClick={() =>
-              request("cancel", "POST").catch(() =>
-                alert("中断できませんでした"),
-              )
-            }
+            disabled={!running || job?.cancelled}
+            onClick={() => cancel().catch(() => alert("中断できませんでした"))}
           >
             {o.investigation ? "AI調査を中断" : "解析を中断"}
           </button>

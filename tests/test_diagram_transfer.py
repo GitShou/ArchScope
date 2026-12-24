@@ -22,7 +22,7 @@ from test_diagram_store import (
     write,
 )
 
-from archscope import diagram_grant, diagram_store, diagram_transfer
+from archscope import diagram_grant, diagram_revision, diagram_store, diagram_transfer
 from archscope.analysis import analyze_project
 
 db = storage.db
@@ -112,10 +112,10 @@ def test_p10_schema_keeps_intent_receipt_and_reversible_version(db):
     key = (storage.SCOPE, 1, 0, "web", False, "work")
     with closing(sqlite3.connect(db)) as conn, conn:
         assert "notes" in {r[1] for r in conn.execute("PRAGMA table_info(diagrams)")}
-        source = diagram_store._read(conn, key, VIEW)[1]
+        source = diagram_revision.read(conn, key, VIEW).source
         validated = diagram_store.Update.model_validate(body)
-        content = diagram_store._content(validated.edit)
-        original = diagram_store._digest([source, 1, content])
+        content = diagram_revision.encode(validated.edit)
+        original = diagram_revision.digest_of([source, 1, content])
         request = validated.model_dump(exclude={"roles": True, "grant": True, "intent": {"origin"}})
         result = {
             "action_id": body["action_id"],
@@ -136,7 +136,7 @@ def test_p10_schema_keeps_intent_receipt_and_reversible_version(db):
                 body["action_id"],
                 1,
                 "work",
-                diagram_store._digest([1, request]),
+                diagram_revision.digest_of([1, request]),
                 json.dumps({"action": "apply", "intent": body["intent"]}),
                 json.dumps(result),
             ),

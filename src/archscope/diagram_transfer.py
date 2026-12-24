@@ -260,6 +260,24 @@ def _changes(previous, following, saved, add):
     return stable
 
 
+def edited_nodes(data, roles):
+    """All nodes involved in a free-form edit, including indirect group members."""
+    touched = (
+        set(roles)
+        | set(data.get("hidden", []))
+        | set(data.get("pins", {}))
+        | set(data.get("external", {}))
+    )
+    for pins in data.get("levels", {}).values():
+        touched.update(pins)
+    for edge in data.get("added", []):
+        touched.update((edge["a"], edge["b"]))
+    for group in data.get("groups", []):
+        touched.add(group["id"])
+        touched.update(group["members"])
+    return touched
+
+
 def transfer(
     old: dict,
     new: dict,
@@ -290,14 +308,7 @@ def transfer(
     else:
         stable = _changes(previous, following, notes.get("evidence", {}), add)
     groups = data.get("groups", [])
-    touched = (
-        set(roles)
-        | set(data.get("hidden", []))
-        | set(data.get("pins", {}))
-        | set(data.get("external", {}))
-    )
-    for pins in data.get("levels", {}).values():
-        touched.update(pins)
+    touched = edited_nodes(data, roles)
     peers = defaultdict(set)
 
     def together(ids):
@@ -315,8 +326,6 @@ def transfer(
     for entry in intents:
         for operation in entry["operations"]:
             together(operation["ids"] + ([operation["id"]] if "id" in operation else []))
-    for edge in data.get("added", []):
-        touched.update((edge["a"], edge["b"]))
     pending = list(touched - stable)
     while pending:
         for i in peers[pending.pop()]:

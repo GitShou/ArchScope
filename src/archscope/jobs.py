@@ -163,7 +163,7 @@ def file_facts(key, compute):
     return result
 
 
-def register(app, start, status) -> None:
+def register(app, start) -> None:
     facts: OrderedDict = OrderedDict()
     cache: OrderedDict = OrderedDict()
     entries = {}
@@ -175,7 +175,7 @@ def register(app, start, status) -> None:
         progress.facts = facts
         key = secrets.token_hex(12)
         state = {"job": key, "status": "running", "reused": 0, "analysed": 0}
-        entries[key] = (state, opts)
+        entries[key] = (state, opts if progress.resumable else None, progress)
         if len(entries) > 20:
             entries.pop(next(iter(entries)))
 
@@ -234,16 +234,32 @@ def register(app, start, status) -> None:
 
     @app.get("/api/jobs/{key}")
     def inspect(key: str):
-        if key not in entries:
+        entry = entries.get(key)
+        if entry is None:
             raise HTTPException(404)
-        state = entries[key][0]
-        return {**state, **(status() if state["status"] == "running" else {})}
+        state, _, progress = entry
+        result = state.copy()
+        if result["status"] == "running":
+            result.update(progress.snapshot(True))
+        return result
+
+    @app.post("/api/jobs/{key}/cancel")
+    def cancel(key: str):
+        # Never let a late click in another tab cancel the next run.
+        entry = entries.get(key)
+        if entry is None:
+            raise HTTPException(404)
+        state, _, progress = entry
+        if state["status"] == "running":
+            progress.cancel.set()
+        return inspect(key)
 
     @app.post("/api/jobs/{key}/resume", status_code=202)
     def resume(key: str):
-        if key not in entries or entries[key][0]["status"] != "cancelled":
+        entry = entries.get(key)
+        if entry is None or entry[0]["status"] != "cancelled":
             raise HTTPException(409, "中断済みのジョブを選択してください")
-        opts = entries[key][1]
-        if not entries[key][0].get("resumable"):
+        state, opts, _ = entry
+        if not state.get("resumable"):
             raise HTTPException(409, "外部接続は再プレビューしてください")
         return submit(opts)

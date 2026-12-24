@@ -27,6 +27,14 @@ class Progress:
         if self.cancel.is_set():
             raise InterruptedError
 
+    def snapshot(self, active: bool) -> dict:
+        return {
+            "active": active,
+            "stage": self.stage,
+            "round": self.round,
+            "cancelled": self.cancel.is_set(),
+        }
+
 
 def intent(text):
     # Never transmit the instruction itself. Map known intents to a fixed vocabulary.
@@ -129,6 +137,7 @@ READS = {
 
 
 def observe(opts, kind, identity, progress):
+    progress.check()
     config = Config(
         retries={"total_max_attempts": 1},
         ignore_configured_endpoint_urls=True,
@@ -138,7 +147,9 @@ def observe(opts, kind, identity, progress):
     session = boto3.Session(region_name=opts.region, profile_name=opts.profile or None)
 
     def client(name):
-        return session.client(name, region_name=opts.region, config=config)
+        api = session.client(name, region_name=opts.region, config=config)
+        progress.check()
+        return api
 
     if client("sts").get_caller_identity()["Account"] != opts.account:
         raise ValueError

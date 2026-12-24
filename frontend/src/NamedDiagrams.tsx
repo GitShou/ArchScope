@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { DiagramVersion } from "./DiagramWorkspace";
+import { commitDiagram } from "./diagramCommit";
+import { filterCount, noFilter } from "./resourceFilter";
 import { request } from "./settings";
 import type { Graph } from "./model";
 import { clear } from "./editModel";
@@ -48,42 +50,83 @@ const words: Record<string, string> = {
   applied: "引き継ぎ済み",
 };
 
-function Review({
+export function DiagramReview({
   changes,
   label,
 }: {
   changes: Change[];
   label: (id: string) => string;
 }) {
-  const [all, expand] = useState(false);
-  const pending = changes.filter((item) => item.status !== "applied");
+  const [filter, select] = useState("pending");
+  const [page, go] = useState(0);
+  const size = 25;
+  const { pending, counts } = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { status } of changes)
+      counts.set(status, (counts.get(status) ?? 0) + 1);
+    return { pending: changes.length - (counts.get("applied") ?? 0), counts };
+  }, [changes]);
+  const rows = useMemo(
+    () =>
+      filter === "all"
+        ? changes
+        : changes.filter(({ status }) =>
+            filter === "pending" ? status !== "applied" : status === filter,
+          ),
+    [changes, filter],
+  );
   if (!changes.length) return null;
+  const offset = page * size;
   return (
-    <details open={pending.length > 0}>
+    <details open={pending > 0} className="diagram-review">
       <summary>
-        要確認 {pending.length} 件 ・ 引き継ぎ済み{" "}
-        {changes.length - pending.length} 件
+        要確認 {pending} 件 ・ 引き継ぎ済み {changes.length - pending} 件
       </summary>
-      <label>
-        <input
-          type="checkbox"
-          checked={all}
-          onChange={(e) => expand(e.target.checked)}
-        />
-        引き継ぎ済みも表示
-      </label>
-      {(all ? changes : pending).map(
-        ({ id, status, reason, candidates }, i) => (
+      <select
+        aria-label="引き継ぎの状態で絞り込む"
+        value={filter}
+        onChange={(e) => {
+          select(e.target.value);
+          go(0);
+        }}
+      >
+        <option value="pending">要確認のみ（{pending}）</option>
+        <option value="all">引き継ぎ済みも表示（{changes.length}）</option>
+        {Array.from(counts, ([status, count]) => (
+          <option key={status} value={status}>
+            {words[status] ?? "確認待ち"}（{count}）
+          </option>
+        ))}
+      </select>
+      {rows.length > size && (
+        <div className="workspace-actions">
+          <button disabled={!page} onClick={() => go(page - 1)}>
+            前へ
+          </button>
+          <span aria-live="polite">
+            {offset + 1}–{Math.min(rows.length, offset + size)} / {rows.length}{" "}
+            件
+          </span>
+          <button
+            disabled={offset + size >= rows.length}
+            onClick={() => go(page + 1)}
+          >
+            次へ
+          </button>
+        </div>
+      )}
+      {rows
+        .slice(offset, offset + size)
+        .map(({ id, status, reason, candidates }, i) => (
           <p key={i}>
             <strong>{words[status] ?? "確認待ち"}</strong> {label(id)}
             <br />
             {reason}
             {!!candidates.length && (
-              <small>　候補　{candidates.map(label).join("、")}</small>
+              <small>候補　{candidates.map(label).join("、")}</small>
             )}
           </p>
-        ),
-      )}
+        ))}
     </details>
   );
 }
@@ -125,7 +168,7 @@ type Props = {
   busy: (value: boolean) => void;
   open: (id: string) => void;
   report: (text: string) => void;
-  show: (preview: Scene | undefined) => void;
+  show: (preview: { scene: Scene; name: string } | undefined) => void;
 };
 
 export function NamedDiagrams({
@@ -148,6 +191,7 @@ export function NamedDiagrams({
   const [role, describe] = useState("");
   const [draft, setDraft] = useState<{
     copy: Copy;
+    from: string;
     data: DiagramVersion & { target_context: string };
     conflicts: string[];
   }>();
@@ -163,7 +207,10 @@ export function NamedDiagrams({
   const historical = list.filter((d) => d.run_id < run_id);
   const item = historical.find((d) => d.run_id + "/" + d.diagram === source);
   const single = scene && selection.length === 1 ? selection[0] : "";
-  const overlap = scene ? conflicts(scene, options.depth) : [];
+  const overlap = useMemo(
+    () => (scene ? conflicts(scene, options.depth) : []),
+    [scene, options.depth],
+  );
   useEffect(() => {
     let live = true;
     request<{ diagrams: Entry[] }>(base + "/list?" + query)
@@ -181,21 +228,11 @@ export function NamedDiagrams({
     describe(roles[single] ?? "");
   }, [roles, single]);
 
-  async function execute(
-    payload: object,
+  async function execute<T extends { action_id: string }>(
+    payload: T,
     method: "PUT" | "POST",
-    action_id: string,
   ) {
-    let result: DiagramVersion;
-    try {
-      result = await request<DiagramVersion>(base, method, payload);
-    } catch (e) {
-      try {
-        result = await request<DiagramVersion>("diagram-actions/" + action_id);
-      } catch {
-        throw e;
-      }
-    }
+    const result = await commitDiagram(request, base, method, payload);
     show(undefined);
     open(result.diagram);
   }
@@ -233,7 +270,6 @@ export function NamedDiagrams({
           roles: next,
         },
         "PUT",
-        action_id,
       );
     });
   }
@@ -270,27 +306,29 @@ export function NamedDiagrams({
         "POST",
         { ...copy, preview: true },
       );
-      const preview = await sceneFor(graph, options, data.edit ?? clear);
+      const preview = await sceneFor(graph, options, data.edit ?? clear, scene);
+      const filtered =
+        options.filter.query.trim() || filterCount(options.filter);
       const moved: string[] = [];
       // Pins on other levels also need validation when transferring from a filtered view.
       for (const level of [1, 2, 3, 4]) {
         const pins = level === 4 ? data.edit?.pins : data.edit?.levels?.[level];
         if (!pins || !Object.keys(pins).length) continue;
         const prefix = "Lv." + level + " ";
-        if (level === options.depth) {
+        if (level === options.depth && filtered) {
           for (const id of conflicts(preview, level))
             moved.push(prefix + label(id));
         }
         try {
-          const full = await sceneFor(
-            graph,
-            {
-              ...options,
-              depth: level,
-              filter: { query: "", ids: [], types: [] },
-            },
-            data.edit ?? clear,
-          );
+          const full =
+            level === options.depth && !filtered
+              ? preview
+              : await sceneFor(
+                  graph,
+                  { ...options, depth: level, filter: noFilter },
+                  data.edit ?? clear,
+                  preview,
+                );
           for (const id of conflicts(full, level))
             moved.push(prefix + label(id));
           const unknown = Object.keys(pins).filter(
@@ -302,9 +340,14 @@ export function NamedDiagrams({
           moved.push(prefix + "未確認 " + Object.keys(pins).length + "件");
         }
       }
-      setDraft({ copy, data, conflicts: [...new Set(moved)] });
+      setDraft({
+        copy,
+        from: src.name || "作業用コピー",
+        data,
+        conflicts: [...new Set(moved)],
+      });
       confirm(false);
-      show(withRoles(preview, data.roles));
+      show({ scene: withRoles(preview, data.roles), name: data.name });
     });
   }
 
@@ -337,7 +380,7 @@ export function NamedDiagrams({
               固定位置の再調整が必要です。{overlap.map(label).join("、")}
             </p>
           )}
-          <Review changes={version.changes} label={label} />
+          <DiagramReview changes={version.changes} label={label} />
           <details>
             <summary>複製・過去の図から引き継ぐ</summary>
             <label>
@@ -412,8 +455,15 @@ export function NamedDiagrams({
       )}
       {draft && (
         <>
-          <strong>確認中　{draft.data.name}</strong>
-          <Review changes={draft.data.changes} label={label} />
+          <p>
+            複製元　解析 #{draft.copy.source.run_id} ・ {draft.from} v
+            {draft.copy.source.revision}
+          </p>
+          <strong>
+            作成先　解析 #{run_id} ・ {draft.data.name}
+          </strong>
+          <p>確認中の図は未保存です。複製元は変わりません。</p>
+          <DiagramReview changes={draft.data.changes} label={label} />
           {draft.conflicts.length > 0 && (
             <label>
               <input
@@ -437,7 +487,6 @@ export function NamedDiagrams({
                       target_context: draft.data.target_context,
                     },
                     "POST",
-                    draft.copy.action_id,
                   );
                 })
               }

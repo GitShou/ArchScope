@@ -26,6 +26,8 @@ dialog.diagram-workspace {
 .diagram-workspace > header span {
   flex: 1;
   font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 .workspace-grid {
   display: grid;
@@ -51,6 +53,18 @@ dialog.diagram-workspace {
 }
 .workspace-grid fieldset label {
   display: block;
+}
+.workspace-grid fieldset.workspace-shared {
+  border-color: #198980;
+  background-color: #1989800c;
+}
+.workspace-sharing-label {
+  display: inline-block;
+  border-radius: 5px;
+  background: #b5f5e8;
+  color: #073b36;
+  padding: 1px 7px;
+  margin-left: 10px;
 }
 .workspace-grid [role="alert"] {
   color: #c0392b;
@@ -95,6 +109,17 @@ dialog.diagram-workspace {
 }
 .named-diagrams p {
   margin-block: 6px;
+}
+.diagram-review p {
+  padding-top: 6px;
+  border-top: 1px solid #8996a855;
+}
+.diagram-review small {
+  display: block;
+}
+.diagram-review .workspace-actions {
+  align-items: center;
+  justify-content: space-between;
 }
 
 .diagram-workspace > header span {
