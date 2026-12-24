@@ -9,6 +9,11 @@ import {
   type Resource,
   type ResourceFilter,
 } from "./resourceFilter";
+import {
+  nextResourceSort,
+  resourceName,
+  type ResourceSort,
+} from "./resourceSort";
 import "./resourceList.css";
 
 const paths = {
@@ -20,6 +25,9 @@ const paths = {
   links: "M9 8h6v6H9zM2 17h6v5H2zM16 17h6v5h-6zM9 11H5v6m10-6h4v6M12 8V2",
   close: "M6 6l12 12M6 18 18 6",
   down: "M6 9l6 6 6-6",
+  sort: "M7 20V4m-4 4 4-4 4 4M17 4v16m-4-4 4 4 4-4",
+  ascending: "M12 20V4m-6 6 6-6 6 6",
+  descending: "M12 4v16m-6-6 6 6 6-6",
   shield: "M12 2l9 4v5q0 7-9 11-9-4-9-11V6ZM8 11l3 3 5-5",
   code: "m7 6-6 6 6 6m10-12 6 6-6 6M14 3l-4 18",
 };
@@ -69,7 +77,7 @@ type Props = {
 function ResourceName({ node }: { node: Resource }) {
   return (
     <span className="resource-name" title={node.id}>
-      {node.annotation?.label || node.logical_id}
+      {resourceName(node)}
       <small>
         {[
           node.repository,
@@ -241,7 +249,7 @@ export function ResourceTags({ nodes, filter, change }: Props) {
       <button onClick={() => change(noFilter)}>すべて解除</button>
       {choices.map(({ key, value }) => {
         const node = key === "ids" ? byId?.get(value) : undefined;
-        const label = node?.annotation?.label || node?.logical_id || value;
+        const label = node ? resourceName(node) : value;
         return (
           <button
             key={key + value}
@@ -266,7 +274,38 @@ export function ResourceTable({
   selected,
   pick,
   rows,
-}: Props & { selected: string; pick: (id: string) => void; rows: Resource[] }) {
+  sort,
+  onSort,
+}: Props & {
+  selected: string;
+  pick: (id: string) => void;
+  rows: Resource[];
+  sort: ResourceSort;
+  onSort: (next: ResourceSort) => void;
+}) {
+  function heading(column: ResourceSort["column"], label: string) {
+    const direction = sort.column === column ? sort.direction : undefined;
+    const next = nextResourceSort(sort, column);
+    return (
+      <th scope="col" aria-sort={direction}>
+        <button
+          type="button"
+          className="resource-sort"
+          onClick={() => onSort(next)}
+          title={
+            label +
+            (next.direction === "ascending"
+              ? "を昇順に並べ替え"
+              : "を降順に並べ替え")
+          }
+        >
+          {label}
+          <ListIcon name={direction ?? "sort"} />
+        </button>
+      </th>
+    );
+  }
+
   return (
     <section className="resource-table">
       <ResourceTags nodes={nodes} filter={filter} change={change} />
@@ -274,8 +313,8 @@ export function ResourceTable({
         <table>
           <thead>
             <tr>
-              <th>リソース名</th>
-              <th>リソース種別</th>
+              {heading("name", "リソース名")}
+              {heading("type", "リソース種別")}
             </tr>
           </thead>
           <tbody>

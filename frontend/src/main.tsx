@@ -22,6 +22,7 @@ import {
   ListIcon,
   ResourceIcon,
 } from "./ResourceList";
+import { defaultResourceSort, sortResources } from "./resourceSort";
 import { filterResources, noFilter, selectionMatcher } from "./resourceFilter";
 import { visible, names, overview } from "./views";
 import { position, useEdits } from "./edit";
@@ -726,7 +727,8 @@ function App() {
     [base, setBase] = useState(0);
   const [raw, setG] = useState<Graph | undefined>(snapshot?.graph),
     [selection, pick] = useState(initial?.sel ?? ""),
-    [listFilter, setListFilter] = useState(noFilter);
+    [listFilter, setListFilter] = useState(noFilter),
+    [listSort, setListSort] = useState(defaultResourceSort);
   const [diff, changes] = useState<Change[]>([]),
     [error, alert] = useState(""),
     [busy, setBusy] = useState(false);
@@ -971,7 +973,10 @@ function App() {
     source && filtered ? { ...source, nodes: filtered.nodes } : source;
   const nodes = Object.values(subset?.nodes || {});
   const lines = filtered?.lines || [];
-  const rows = tab === 1 ? filterResources(nodes, listFilter) : nodes;
+  const rows =
+    tab === 1
+      ? sortResources(filterResources(nodes, listFilter), listSort)
+      : nodes;
   const sel =
     tab === 1
       ? ((rows.find((row) => row.id === selection) ?? rows[0])?.id ?? "")
@@ -1680,6 +1685,12 @@ function App() {
                   <ResourceTable
                     nodes={nodes}
                     rows={rows}
+                    sort={listSort}
+                    onSort={(next) => {
+                      // Keep the current detail open even if it was a fallback after filtering.
+                      pick(sel);
+                      setListSort(next);
+                    }}
                     selected={sel}
                     pick={pick}
                     filter={listFilter}
