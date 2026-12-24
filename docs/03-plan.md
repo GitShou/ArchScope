@@ -10,17 +10,17 @@
 | 1 | 構成図の品質改善 | 5〜10 | 不要 |
 | 2 | IaC解析精度 | 7〜14 | 不要 |
 | 3 | アプリ・インフラ統合解析 | 10〜18 | 不要 |
-| 4 | AI自律調査の高度化 | 8〜15 | Codexで可 |
-| 5 | ネットワーク・通信経路解析 | 7〜12 | 一部不要 |
+| 4 | ネットワーク・通信経路解析 | 7〜12 | 一部不要 |
+| 5 | AI自律調査の高度化 | 8〜15 | Codexで可 |
 | 6 | プロジェクト管理・操作性 | 5〜9 | 不要 |
 | 7 | AWS実環境解析 | 8〜15 | 必要 |
 | 8 | 設計書・出力 | 6〜12 | 不要 |
 | 9 | 配布・運用・性能 | 5〜10 | 不要 |
 | | **合計** | **61〜115** | |
 
-人日は `7515e8a` 時点の概算。今回の修正を差し引いた再見積もりは行っていない。既存工程と重なるため過去の見積もりには加算しない。GitLab CI（A9）と、以下の[プロジェクトごとの AWS 実環境照合](#project-aws)はこの見積もりに含めていない。
+人日は `7515e8a` 時点の概算。今回の修正を差し引いた再見積もりは行っていない。既存工程と重なるため過去の見積もりには加算しない。GitLab CI（A9）、[プロジェクトごとの AWS 実環境照合](#project-aws)、[AWS 5サービスへの対応（No.97〜101）](#aws-resource-coverage)はこの見積もりに含めていない。
 
-- AWS環境がない間は第1〜4優先を先行し、第5優先は合成データで着手する。第7優先の実通信は保留し、第6・8・9優先を進める。
+- AWS環境がない間は第1〜3優先を先に進め、第4優先のネットワーク・通信経路解析は合成データで着手する。続いて第5優先のAI自律調査はCodexで検証する。第7優先の実通信は保留し、第6・8・9優先を進める。
 - 承認済みの環境が用意できたら第7優先の接続・取得検証を先行し、照合や経路の誤判定を回帰試験に戻す。
 - A9は静的解析と単一HTML生成を第8・9優先と並行し、差分比較、会社環境での追加調査の順に拡張する。
 
@@ -291,7 +291,7 @@ Claude Opus 5.5、Sonnet 5.5、Haiku 5.5が利用できる前提で、分類・�
 <a id="improvements"></a>
 ## 次期改善項目と完了条件
 
-全96項目のうち検証完了は2項目。未完了の94項目には、[プロジェクトごとの AWS 実環境照合](#project-aws)で追加した3項目と、実装済みで追加検証が必要な項目を含む。[推奨順と概算](#roadmap)に戻る。
+全101項目のうち検証完了は2項目。未完了の99項目には、[プロジェクトごとの AWS 実環境照合](#project-aws)の3項目、[AWS 5サービスへの対応](#aws-resource-coverage)の5項目、実装済みで追加検証が必要な項目を含む。[推奨順と概算](#roadmap)に戻る。
 
 ### 第1優先　構成図の品質改善
 
@@ -314,7 +314,7 @@ Claude Opus 5.5、Sonnet 5.5、Haiku 5.5が利用できる前提で、分類・�
 
 ### 第2優先　IaC解析精度の改善
 
-完了条件　既知の参照と誤結合しやすい反例を回帰試験に追加し、解決不能時は理由を返す。
+完了条件　既知の参照と誤結合しやすい反例を回帰試験に追加し、解決不能時は理由を返す。[追加5サービス](#aws-resource-coverage)は CloudFormation と Terraform の両方で解析と描画を確認する。
 
 #### CloudFormation
 
@@ -354,7 +354,23 @@ Claude Opus 5.5、Sonnet 5.5、Haiku 5.5が利用できる前提で、分類・�
 - [ ] フレームワーク固有解析
 - [ ] 複数リポジトリの役割推定
 
-### 第4優先　AI自律調査の高度化
+### 第4優先　ネットワーク・通信経路解析
+
+完了条件　許可・拒否・情報不足の各例で経路を検査し、設定だけから通信実績を生成しない。
+
+- [ ] Security GroupのInbound・Outbound
+- [ ] Security Group間参照
+- [ ] Network ACL
+- [ ] Route Tableの継承
+- [ ] NAT・IGW経由の経路
+- [ ] VPC Endpoint経由の経路
+- [ ] Transit Gatewayの経路
+- [ ] VPC Peering
+- [ ] DNS解決関係
+- [ ] 通信可能性と通信実績の区別
+- [ ] 通信プロトコル・ポート一覧
+
+### 第5優先　AI自律調査の高度化
 
 完了条件　同じ正解集合で静的解析とAI併用を比較し、誤検出、未解決、費用と停止理由を記録する。
 
@@ -370,22 +386,6 @@ Claude Opus 5.5、Sonnet 5.5、Haiku 5.5が利用できる前提で、分類・�
 - [ ] 推定結果の競合解消
 - [ ] 調査途中のモデル切り替え
 - [ ] 静的解析のみとAI併用の精度比較
-
-### 第5優先　ネットワーク・通信経路解析
-
-完了条件　許可・拒否・情報不足の各例で経路を検査し、設定だけから通信実績を生成しない。
-
-- [ ] Security GroupのInbound・Outbound
-- [ ] Security Group間参照
-- [ ] Network ACL
-- [ ] Route Tableの継承
-- [ ] NAT・IGW経由の経路
-- [ ] VPC Endpoint経由の経路
-- [ ] Transit Gatewayの経路
-- [ ] VPC Peering
-- [ ] DNS解決関係
-- [ ] 通信可能性と通信実績の区別
-- [ ] 通信プロトコル・ポート一覧
 
 ### 第6優先　プロジェクト管理・操作性
 
@@ -406,7 +406,7 @@ Claude Opus 5.5、Sonnet 5.5、Haiku 5.5が利用できる前提で、分類・�
 
 完了条件　承認済み環境で型別に成功・取得不能・差分を記録し、両エンドポイントの選択と予算停止を確認する。
 
-重複ページ、属性の競合、取得失敗と不存在の区別は[模擬応答で確認済み](08-priority-s.md)。下記の実環境試験は未完了。
+重複ページ、属性の競合、取得失敗と不存在の区別は[模擬応答で確認済み](08-priority-s.md)。下記の実環境試験は未完了。既存53型に加え、[追加5サービス](#aws-resource-coverage)についても型ごとに取得・照合を検証する。
 
 - [ ] [照合オプションが有効なプロジェクトの初回解析・再解析](#project-aws)で、実環境との照合を既定で実行
 - [ ] [照合済みリソースの詳細](#project-aws)から該当する AWS コンソールのリソース画面へ移動
@@ -448,3 +448,42 @@ Claude Opus 5.5、Sonnet 5.5、Haiku 5.5が利用できる前提で、分類・�
 - [ ] 10万ファイル規模の負荷試験
 - [ ] キャッシュ管理・削除（解析結果の件数・容量制限は実装済み。利用者による管理が残る）
 - [ ] ログ出力・障害調査機能（ジョブの構造化ログは実装済み。障害時の確認手順と診断情報の扱いを整備する）
+
+<a id="aws-resource-coverage"></a>
+## 第2・第7優先の追加計画　AWS 5サービスへの対応
+
+第2優先で CloudFormation・Terraform の静的解析と構成図を整備し、第7優先で AWS からの読み取り、実体との照合、設定差分の表示まで検証する。下記の5項目はサービスごとに進捗を管理し、両工程で重複して数えない。
+
+`60c8080` 時点の[サービス台帳](../src/archscope/services.yaml)にある取得対象53型に、以下の型は含まれない。既存の SSM パラメータ名の参照、Step Functions と Scheduler の一部の依存関係、OpenSearch ドメインの表示は維持する。
+
+### 実装項目と構成図で確認する関係
+
+- [ ] **97. AWS Step Functions**　ステートマシンの定義から、タスクが呼び出す Lambda、DynamoDB、子ステートマシンなどを特定する。実行ロールへの参照と処理の呼び出しを区別し、動的な宛先は未解決の理由を残す。
+- [ ] **98. Amazon OpenSearch Service**　ドメインと Serverless コレクションを区別する。ドメインの VPC、サブネット、セキュリティグループと、アプリケーションからの接続候補を表示する。名前だけで異なる型のリソースを結び付けない。
+- [ ] **99. AWS Systems Manager（SSM）**　Parameter Store のパラメータと参照元、SSM ドキュメントと関連付け先の管理対象をたどれるようにする。パラメータは[名前・型などのメタデータ](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_DescribeParameters.html)のみ取得し、値の取得・復号やコマンド実行は行わない。
+- [ ] **100. AWS WAF（WAFv2）**　ウェブ ACL、ルールグループ、IP セットと保護対象を関連付ける。ALB・API Gateway REST API などのリージョン別の関連付けと、CloudFront ディストリビューション側の指定を区別する。構成図では保護関係を通信経路と区別して表示する。
+- [ ] **101. Amazon EventBridge Scheduler**　グループとスケジュールを識別し、実行条件、有効・無効、[起動先・実行ロール・失敗時の送信先](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-scheduler-schedule-target.html)を表示する。同名の別グループや既存の EventBridge ルールと混同しない。
+
+### 初期対応するリソース型
+
+| No. | CloudFormation | Terraform |
+|---:|---|---|
+| 97 | [`AWS::StepFunctions::StateMachine`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-stepfunctions-statemachine.html) | [`aws_sfn_state_machine`](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sfn_state_machine) |
+| 98 | [`AWS::OpenSearchService::Domain`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-opensearchservice-domain.html) | [`aws_opensearch_domain`](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/opensearch_domain) |
+| 98 | [`AWS::OpenSearchServerless::Collection`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-opensearchserverless-collection.html) | [`aws_opensearchserverless_collection`](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/opensearchserverless_collection) |
+| 99 | [`AWS::SSM::Parameter`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ssm-parameter.html) | [`aws_ssm_parameter`](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ssm_parameter) |
+| 99 | [`AWS::SSM::Document`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ssm-document.html) | [`aws_ssm_document`](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ssm_document) |
+| 99 | [`AWS::SSM::Association`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ssm-association.html) | [`aws_ssm_association`](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ssm_association) |
+| 100 | [`AWS::WAFv2::WebACL`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-wafv2-webacl.html) | [`aws_wafv2_web_acl`](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/wafv2_web_acl) |
+| 100 | [`AWS::WAFv2::WebACLAssociation`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-wafv2-webaclassociation.html) | [`aws_wafv2_web_acl_association`](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/wafv2_web_acl_association) |
+| 100 | [`AWS::WAFv2::RuleGroup`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-wafv2-rulegroup.html) | [`aws_wafv2_rule_group`](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/wafv2_rule_group) |
+| 100 | [`AWS::WAFv2::IPSet`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-wafv2-ipset.html) | [`aws_wafv2_ip_set`](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/wafv2_ip_set) |
+| 101 | [`AWS::Scheduler::Schedule`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-scheduler-schedule.html) | [`aws_scheduler_schedule`](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/scheduler_schedule) |
+| 101 | [`AWS::Scheduler::ScheduleGroup`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-scheduler-schedulegroup.html) | [`aws_scheduler_schedule_group`](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/scheduler_schedule_group) |
+
+### サービスごとの完了条件
+
+1. **静的解析**　両形式で同じ構成の合成例を作り、リソース型、件数、依存の向き、根拠を照合する。関連付けを独立した実体として二重計上しない。別アカウント・別リージョンの同名リソース、無効条件、解決不能な参照も試験する。
+2. **構成図・一覧・出力**　サービス別のアイコンと分類を整え、主要な処理と接続先は Lv.3、関連設定を含む全体は Lv.4 とリソース詳細で確認する。共有用の図、JSON、単一 HTML で匿名化を維持する。SSM の値、ドキュメント本文や処理の入力データを履歴・ログ・出力に残さない。
+3. **AWS 取得・照合**　型ごとに読み取り API、識別子、比較する属性を台帳に記録する。ARN や物理 ID で実体を確認し、[プロジェクト別の照合・コンソールリンク](#project-aws)の判定条件に合わせる。ページの重複、権限不足、API 上限、部分取得を模擬し、取得不完全時に不在を断定しない。
+4. **検証記録**　既存53型の回帰試験を維持する。新規の型ごとに静的解析、描画、模擬照合、承認済み環境での実機確認を分けて[対応台帳](08-priority-s.md)・[検証記録](10-benchmarks.md)に残す。
