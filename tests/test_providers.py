@@ -282,6 +282,44 @@ def test_openai(monkeypatch, budget, expected):
         assert data["diagnostics"][-1]["code"] == "OPENAI_SKIPPED"
 
 
+@pytest.mark.parametrize(
+    "saved,request_limit,run_limit,allowed",
+    [
+        ("0.002059", "1", "1", False),
+        ("1", "0.002059", "1", False),
+        ("1", "1", "0.002059", False),
+        ("0", "", "1", False),
+        ("0.002060", "0.002060", "0.002060", True),
+    ],
+)
+def test_saved_and_request_caps(tmp_path, monkeypatch, saved, request_limit, run_limit, allowed):
+    ui = client(tmp_path, "personal")
+    assert ui.put("/api/preferences", json={"monthly_usd": saved}).is_success
+    # 12 input tokens + a 1024-token response at twice the input rate.
+    api = Mock(
+        side_effect=[
+            {"input_tokens": 12},
+            {
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": '{"proposals":[]}'}],
+                    }
+                ],
+                "usage": {"input_tokens": 12, "output_tokens": 8},
+            },
+        ]
+    )
+    monkeypatch.setattr(providers, "api_request", api)
+    opts = {**API, "output_rate": "2", "monthly_usd": request_limit, "budget_usd": run_limit}
+    assert ui.post("/api/runs", json=opts).is_success
+    paths = [call.args[0] for call in api.call_args_list]
+    assert paths == ["responses/input_tokens"] + (["responses"] if allowed else [])
+    total = ui.get("/api/defaults").json()["month_total"]
+    assert Decimal(total) == (Decimal("0.000028") if allowed else Decimal(0))
+
+
 @pytest.mark.parametrize("investigation", [False, True])
 @pytest.mark.parametrize("outcome", ["ok", "incomplete", "invalid", "missing", "timeout", "denied"])
 def test_usage_is_independent_of_proposal_validation(tmp_path, monkeypatch, investigation, outcome):

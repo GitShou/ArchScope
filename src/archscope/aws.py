@@ -1,7 +1,6 @@
 """Explicitly scoped, read-only AWS inventory. Project files never enable connections."""
 
 import json
-import re
 from datetime import UTC, datetime
 from itertools import batched
 
@@ -10,6 +9,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .catalog import SOURCES, pagination
+from .connections import MAX_API_CALLS, valid_target
 from .mapping import normalize_inventory
 
 PARENTS = {
@@ -188,12 +188,8 @@ def fetch_kind(result, call, kind, conflicts):
 ERRORS = (BotoCoreError, ClientError, TimeoutError)
 
 
-def collect(account, region, profile=None, limit=1000, session=None, *, stacks=()):
-    if (
-        not re.fullmatch(r"[0-9]{12}", account)
-        or not re.fullmatch(r"[a-z]{2}(-[a-z]+)+-[0-9]+", region)
-        or not 1 <= limit <= 1000
-    ):
+def collect(account, region, profile=None, limit=MAX_API_CALLS, session=None, *, stacks=()):
+    if not valid_target(account, region, limit):
         raise ValueError("scope")
     session = session or boto3.Session(profile_name=profile, region_name=region)
     config = Config(

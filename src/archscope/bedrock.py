@@ -2,9 +2,7 @@
 
 import json
 import os
-import re
 import sqlite3
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import boto3
@@ -14,30 +12,9 @@ from botocore.exceptions import NoCredentialsError
 from .assist import assist
 from .aws import ERRORS
 from .bedrock_check import explain, https_check
-from .limits import Usage, metered
-
-
-def endpoint(url, region):
-    if not region or not re.fullmatch(r"[a-z]{2}(-[a-z]+)+-[0-9]+", region):
-        raise ValueError("region")
-    if url is None:
-        return None
-    suffix = r"amazonaws\.com\.cn" if region.startswith("cn-") else r"amazonaws\.com"
-    service = rf"bedrock-runtime\.{re.escape(region)}"
-    pattern = rf"https://(?:vpce-[a-z0-9-]+\.{service}\.vpce|{service})\.{suffix}/?"
-    if not url or not re.fullmatch(pattern, url):
-        raise ValueError("invalid Bedrock Runtime endpoint")
-    return url.rstrip("/")
-
-
-def prices(args):
-    try:
-        prices = [Decimal(str(v)) for v in (args.input_rate, args.output_rate, args.budget_usd)]
-    except InvalidOperation as exc:
-        raise ValueError("price") from exc
-    if not all(p.is_finite() and 0 < p <= 1000000 for p in prices):
-        raise ValueError("limits")
-    return prices
+from .connections import bedrock_defaults
+from .connections import bedrock_endpoint as endpoint
+from .limits import Usage, metered, prices, request_cost
 
 
 class Runtime:
@@ -113,11 +90,7 @@ class Runtime:
         else:
             # Conservative reservation for our text-only prompts, not a tokenizer guarantee.
             count = len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) + 512
-        maximum = (
-            count * self.input_rate + inferenceConfig["maxTokens"] * self.output_rate
-        ) / 1000000
-        if maximum > self.limit:
-            raise ValueError("budget")
+        maximum = request_cost(self, count, inferenceConfig["maxTokens"])
         if self.check_cancel:
             self.check_cancel()
         self.operation = "Converse"
@@ -131,11 +104,10 @@ class Runtime:
 
 
 def options(parser):
-    parser.add_argument("--bedrock-endpoint", default=os.getenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME"))
-    parser.add_argument(
-        "--bedrock-region", default=os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION")
-    )
-    parser.add_argument("--bedrock-model", default=os.getenv("BEDROCK_MODEL_ID"))
+    defaults = bedrock_defaults()
+    parser.add_argument("--bedrock-endpoint", default=defaults.endpoint)
+    parser.add_argument("--bedrock-region", default=defaults.region)
+    parser.add_argument("--bedrock-model", default=defaults.model)
     parser.add_argument("--bedrock-profile")
     parser.add_argument(
         "--bedrock-count-tokens",

@@ -9,6 +9,8 @@
 | CLI・Web の入口 | [cli.py](../src/archscope/cli.py)、[web.py](../src/archscope/web.py)。共通の解析処理は [analysis.py](../src/archscope/analysis.py) に置く |
 | 対象の探索・静的解析 | [workspace.py](../src/archscope/workspace.py)、[discover.py](../src/archscope/discover.py)、[adapters.py](../src/archscope/adapters.py) と言語別の解析処理 |
 | AWS 照合・AI 調査 | [reconciliation.py](../src/archscope/reconciliation.py)、[assist.py](../src/archscope/assist.py)、[investigate.py](../src/archscope/investigate.py) |
+| 起動環境・接続設定・費用 | [connections.py](../src/archscope/connections.py) で Web・CLI 共通の接続条件と既定値を扱う。[limits.py](../src/archscope/limits.py) で料金計算と上限の判定を行う |
+| 保存先の識別 | [project_scope.py](../src/archscope/project_scope.py) と[既存データの対応表](05-detail.md#storage-identity)。登録世代による履歴の分離と月額台帳の継続を別々に試験する |
 | プロジェクト・Git・図の保存 | [projects.py](../src/archscope/projects.py)、[git_source.py](../src/archscope/git_source.py)、[layout_store.py](../src/archscope/layout_store.py)、[projects.tsx](../frontend/src/projects.tsx)、[editSession.ts](../frontend/src/editSession.ts) |
 | ジョブ・解析履歴 | [jobs.py](../src/archscope/jobs.py)、[history.py](../src/archscope/history.py) |
 | 画面・図の生成と編集 | [main.tsx](../frontend/src/main.tsx)、[viewModel.ts](../frontend/src/viewModel.ts)、[editModel.ts](../frontend/src/editModel.ts)、[position.ts](../frontend/src/position.ts) |

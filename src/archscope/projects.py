@@ -15,9 +15,9 @@ from threading import Lock
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import git_source
+from . import git_source, project_scope
 from .cloud import Options
-from .providers import available
+from .connections import ACCOUNT, REGION, bedrock_endpoint, provider_name
 
 EXCLUDED = {".git", ".aws", ".codex", ".venv", "node_modules"}
 
@@ -40,8 +40,8 @@ class Source(BaseModel):
 class AwsSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
     enabled: bool = False
-    account: str = Field(default="", pattern=r"^(?:[0-9]{12})?$")
-    region: str = Field(default="", pattern=r"^(?:[a-z]{2}(-[a-z]+)+-[0-9]+)?$", max_length=64)
+    account: str = Field(default="", pattern=rf"^(?:{ACCOUNT})?$")
+    region: str = Field(default="", pattern=rf"^(?:{REGION})?$", max_length=64)
     profile: str = Field(default="", max_length=128, pattern=r"^[\w. @+-]*$")
 
     @model_validator(mode="after")
@@ -144,8 +144,7 @@ class Catalog:
         self.picker = Lock()
         self.db = db
         self.base = base.resolve(strict=True)
-        prefix = "picker:" if allow_external else ""
-        self.key = hashlib.sha256((prefix + env + str(self.base)).encode()).hexdigest()
+        self.key = project_scope.workspace_key(self.base, env, allow_external=allow_external)
         self.remote = db.parent / "sources" / self.key
         self.lock = Lock()
         with closing(sqlite3.connect(db)) as c, c:
@@ -163,9 +162,8 @@ class Catalog:
         row = c.execute(
             "SELECT generation FROM project_epochs WHERE workspace=? AND name=?", (self.key, name)
         ).fetchone()
-        # Preserve existing scopes until a registration is deleted.
-        key = f"registered:{self.key}:{name}"
-        return key if not row else f"{key}:{row[0]}"
+        # A stored NULL historically had a suffix; only a missing row uses the original key.
+        return project_scope.registered(self.key, name, str(row[0]) if row else None)
 
     def active(self, name, scope):
         with closing(sqlite3.connect(self.db)) as c:
@@ -275,36 +273,36 @@ class Catalog:
             paths[item["id"]] = path
         return paths
 
-    def validate_source(self, r, *, listing=False):
+    def validate_source(self, r: Source, *, listing: bool = False) -> None:
         if bool(r.path) == bool(r.url):
             raise ValueError
         if r.url:
-            if self.company and not r.gitlab and not r.url.startswith("https://github.com/"):
+            try:
+                git_source.validate_project_remote(
+                    r.url, company=self.company, gitlab=r.gitlab, github_private=r.github_private
+                )
+            except git_source.GitLabNotSelected as exc:
                 raise HTTPException(
                     422,
                     "Git の接続先を確認してください。社内GitLabの場合は「社内 GitLab」を選択してください",
-                )
-            if r.gitlab and not self.company:
-                raise HTTPException(422, "社内GitLabは会社モードで利用できます")
-            git_source.validate_remote(r.url, r.gitlab, r.github_private)
-        elif (
-            r.gitlab
-            or r.github_private
-            or r.commit
-            or (r.branch != "main" and not listing)
-            or not r.path.strip('"').strip()
-            or any(ord(ch) < 32 for ch in r.path)
-            or "://" in r.path
-        ):
-            raise ValueError
-        if r.path:
+                ) from exc
+            except git_source.GitLabUnavailable as exc:
+                raise HTTPException(422, "社内GitLabは会社モードで利用できます") from exc
+        else:
+            if (
+                r.gitlab
+                or r.github_private
+                or r.commit
+                or (r.branch != "main" and not listing)
+                or not r.path.strip('"').strip()
+                or any(ord(ch) < 32 for ch in r.path)
+                or "://" in r.path
+            ):
+                raise ValueError
             self.local_path(
                 r.path[1:-1] if r.path.startswith('"') and r.path.endswith('"') else r.path
             )
-        if (r.branch or not listing) and not git_source.valid_branch(r.branch):
-            raise ValueError
-        if r.commit and not git_source.COMMIT_ID.fullmatch(r.commit):
-            raise git_source.InvalidCommit
+        git_source.validate_ref(r.branch, r.commit, listing=listing)
 
     def validate_project(self, project):
         if len({r.id for r in project.repositories}) != len(project.repositories):
@@ -374,13 +372,8 @@ class Catalog:
                             r.branch,
                             r.commit,
                             gitlab=r.gitlab,
-                            **({"github_private": True} if r.github_private else {}),
+                            github_private=r.github_private,
                         )
-                    except git_source.InvalidGitLab as exc:
-                        raise HTTPException(
-                            422,
-                            "社内GitLabのHTTPSクローンURLと許可された接続先を確認してください。認証情報はURLに含めません",
-                        ) from exc
                     except OSError as exc:
                         code = getattr(exc, "winerror", None)
                         if code == 206 or exc.errno == errno.ENAMETOOLONG:
@@ -609,6 +602,66 @@ def register(app, catalog, build, launcher):
         return {"id": name}
 
 
+def preference_values(opts: Options, env: str) -> dict:
+    """Validate and allowlist user settings before opening the write transaction."""
+    try:
+        for profile in [
+            opts.profile,
+            opts.bedrock_profile,
+            *(t.profile for t in opts.additional),
+        ]:
+            AwsSettings(profile=profile or "")
+    except ValueError as exc:
+        raise HTTPException(
+            422, "AWS プロファイル名を確認してください。認証情報は保存できません"
+        ) from exc
+    try:
+        provider_name(opts.provider, env)
+    except ValueError as exc:
+        raise HTTPException(422, "接続先を確認してください") from exc
+    if opts.bedrock_endpoint:
+        try:
+            bedrock_endpoint(opts.bedrock_endpoint, opts.bedrock_region)
+        except ValueError as exc:
+            raise HTTPException(422, "BedrockのURLを確認してください") from exc
+    fields = {
+        "provider",
+        "account",
+        "profile",
+        "region",
+        "limit",
+        "ai_timeout",
+        "codex_model",
+        "openai_model",
+        "input_rate",
+        "output_rate",
+        "budget_usd",
+        "monthly_usd",
+        "cache_minutes",
+        "rounds",
+    }
+    if env == "company":
+        fields.update(
+            {
+                "bedrock_model",
+                "bedrock_count_tokens",
+                "bedrock_profile",
+                "bedrock_region",
+                "bedrock_endpoint",
+                "haiku",
+                "sonnet",
+                "opus",
+                "auto_model",
+            }
+        )
+    data = opts.model_dump(include=fields, exclude_none=True)
+    data["additional"] = [
+        t.model_dump(include={"profile", "region", "account"}, exclude_none=True)
+        for t in opts.additional
+    ]
+    return data
+
+
 def preferences(app, db, scope, env, begin_write):
     with closing(sqlite3.connect(db)) as c, c:
         c.execute("CREATE TABLE IF NOT EXISTS preferences(scope TEXT PRIMARY KEY,content TEXT)")
@@ -619,61 +672,7 @@ def preferences(app, db, scope, env, begin_write):
 
     @app.put("/api/preferences")
     def save(opts: Options, revision: str | None = None):
-        try:
-            for profile in [
-                opts.profile,
-                opts.bedrock_profile,
-                *(t.profile for t in opts.additional),
-            ]:
-                AwsSettings(profile=profile or "")
-        except ValueError as exc:
-            raise HTTPException(
-                422, "AWS プロファイル名を確認してください。認証情報は保存できません"
-            ) from exc
-        if opts.provider and opts.provider not in available(env):
-            raise HTTPException(422, "接続先を確認してください")
-        if opts.bedrock_endpoint:
-            from .bedrock import endpoint
-
-            try:
-                endpoint(opts.bedrock_endpoint, opts.bedrock_region)
-            except ValueError as exc:
-                raise HTTPException(422, "BedrockのURLを確認してください") from exc
-        fields = {
-            "provider",
-            "account",
-            "profile",
-            "region",
-            "limit",
-            "ai_timeout",
-            "codex_model",
-            "openai_model",
-            "input_rate",
-            "output_rate",
-            "budget_usd",
-            "monthly_usd",
-            "cache_minutes",
-            "rounds",
-        }
-        if env == "company":
-            fields.update(
-                {
-                    "bedrock_model",
-                    "bedrock_count_tokens",
-                    "bedrock_profile",
-                    "bedrock_region",
-                    "bedrock_endpoint",
-                    "haiku",
-                    "sonnet",
-                    "opus",
-                    "auto_model",
-                }
-            )
-        data = opts.model_dump(include=fields, exclude_none=True)
-        data["additional"] = [
-            t.model_dump(include={"profile", "region", "account"}, exclude_none=True)
-            for t in opts.additional
-        ]
+        data = preference_values(opts, env)
         with closing(sqlite3.connect(db)) as c, c:
             begin_write(c)
             current = read_settings(c, scope)
@@ -686,7 +685,7 @@ def preferences(app, db, scope, env, begin_write):
                 for field in ("account", "profile", "region"):
                     if field not in opts.model_fields_set and field in current:
                         data[field] = current[field]
-            if scope.startswith("registered:"):
+            if scope.startswith(project_scope.REGISTERED_PREFIX):
                 try:
                     AwsSettings.from_saved(data)
                 except ValueError as exc:

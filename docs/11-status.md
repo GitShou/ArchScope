@@ -1,5 +1,9 @@
 # ArchScope 実装状況と残課題
 
+## 第8優先に先立つ基盤リファクタリング
+
+基準コミットは `061cfa7`。[No.140〜143](03-plan.md#foundation-refactor)の対応を完了した。Web と CLI で接続先の判定と料金計算を共通化し、[保存先を決める処理](05-detail.md#storage-identity)を整理した。会社・個人の起動方法、利用できる接続、履歴と図の保存形式は従来どおり。データ移行や設定のやり直しは不要。[変更前後の比較](10-benchmarks.md#checks-foundation)を参照。
+
 ## 第7優先の実装
 
 基準コミットは `52f990b`。[開発計画の No.103〜112](03-plan.md#application-ai)に対応した。再解析後の[ソース解析](04-screen-design.md#source-analysis)で、リポジトリ別の内訳・前回の接続との差分と、Next.js から nginx、Docker 上の Express、DB・AWS SDK に至る処理を確認できる。
@@ -8,9 +12,8 @@
 
 ## 次の開発（計画）
 
-第7優先まで実装済み。以下は[今後の開発順](03-plan.md#roadmap)。現行版は引き続き会社モードと個人モードに分かれ、外部エージェントによる編集には対応していない。
+次は第8優先に着手する。[今後の開発順](03-plan.md#roadmap)は以下のとおり。外部エージェントによる編集は未実装。
 
-- まず[基盤リファクタリング](03-plan.md#foundation-refactor)で現行動作の回帰試験を補強し、保存先の識別や設定・接続処理を整理する。
 - [第8優先](03-plan.md#unified-connections)で起動と一覧を統合し、設定した接続先だけを使う。[第9優先](03-plan.md#complex-inputs)では旧式のモノリスを含む複雑な構成で解析の欠落と誤結合を減らす。
 - [第10優先](03-plan.md#diagram-editing)で手動編集と提案の処理を共通化し、[第11優先](03-plan.md#diagram-mcp)で MCP による調整、[第12優先](03-plan.md#named-diagrams)で用途別の図と再解析時の引き継ぎに対応する。
 - 第12優先の完了後に[全体リファクタリングと操作性の再評価](03-plan.md#system-refactor)を行う。24観点の再レビューに、MCP の共有範囲、内蔵 AI と外部エージェントの役割分担、画面をまたぐ操作の確認を加える。

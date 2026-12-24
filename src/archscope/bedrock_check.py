@@ -9,10 +9,10 @@ from botocore.httpsession import URLLib3Session
 from botocore.session import Session
 from botocore.utils import get_environ_proxies
 
+from .connections import bedrock_endpoint as endpoint
+
 
 def https_check(url, region, profile):
-    from .bedrock import endpoint
-
     # One unsigned request. Do not fetch credentials, follow redirects or retry.
     target = endpoint(url, region)
     if target is None:

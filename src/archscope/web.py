@@ -1,7 +1,6 @@
 """Loopback-only workspace for explicit local and cloud analysis."""
 
 import argparse
-import hashlib
 import json
 import os
 import secrets
@@ -21,18 +20,18 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import history, layout_store, projects
+from . import history, layout_store, project_scope, projects
 from .adapters import ANALYSIS_ERRORS
 from .analysis import analyze_project, analyze_single
 from .aws import ERRORS
 from .aws import compare as compare_inventory
 from .bedrock_check import explain, https_check
 from .cloud import Options, execute, preview
+from .connections import ENVIRONMENTS, MAX_API_CALLS, available, bedrock_defaults, environment
 from .frontend import ensure_ui
 from .investigate import Progress
-from .limits import Ledger
+from .limits import Ledger, monthly_limit
 from .projects import Catalog, preferences
-from .providers import available, environment
 from .reconciliation import read_inputs, record_coverage
 from .stack_inputs import (
     PreviewKey,
@@ -131,15 +130,9 @@ def create_app(
             progress.cancel.set()
         return status()
 
-    scope = hashlib.sha256(
-        json.dumps([str(repo), str(config), str(snapshot), str(mapping)]).encode()
-    ).hexdigest()
-    if env == "personal":
-        scope = "personal:" + scope
     db.parent.mkdir(parents=True, exist_ok=True)
-    budget_scope = scope
     if project_id:
-        budget_scope = "registered:" + catalog.key + ":" + project_id
+        budget_scope = project_scope.registered_budget(catalog.key, project_id)
         with closing(sqlite3.connect(db)) as conn:
             scope = catalog.scope(conn, project_id)
         app.state.gate = Lock()
@@ -147,7 +140,10 @@ def create_app(
         app.state.scope = scope
         app.state.active = 0
         app.state.removed = False
-    view_key = hashlib.sha256(scope.encode()).hexdigest()
+    else:
+        scope = project_scope.direct(repo, config, snapshot, mapping, env)
+        budget_scope = scope
+    view_key = project_scope.view_key(scope)
 
     def begin_write(conn):
         # Another server may have deleted the registration while this request was running.
@@ -309,7 +305,7 @@ def create_app(
                 detail = "プロジェクトの入力内容を確認してください。リポジトリは1〜30件です"
             return JSONResponse({"detail": detail}, status_code=422)
         return JSONResponse(
-            {"detail": "入力形式を確認してください。AWSの呼び出し上限は1〜1000です。"},
+            {"detail": f"入力形式を確認してください。AWSの呼び出し上限は1〜{MAX_API_CALLS}です。"},
             status_code=422,
         )
 
@@ -335,19 +331,16 @@ def create_app(
     @app.get("/api/defaults")
     def defaults():
         data = saved()
+        bedrock = bedrock_defaults()
         return {
             "environment": env,
             "providers": available(env),
             "saved": data,
             "settings_revision": projects.settings_revision(scope, data),
             "month_total": ledger.update(0)[1],
-            "endpoint": (os.getenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME") or "")
-            if env == "company"
-            else "",
-            "region": os.getenv("AWS_REGION")
-            or os.getenv("AWS_DEFAULT_REGION")
-            or "ap-northeast-1",
-            "model": (os.getenv("BEDROCK_MODEL_ID") or "") if env == "company" else "",
+            "endpoint": (bedrock.endpoint or "") if env == "company" else "",
+            "region": bedrock.region or "ap-northeast-1",
+            "model": (bedrock.model or "") if env == "company" else "",
             "snapshot": bool(snapshot),
         }
 
@@ -358,7 +351,7 @@ def create_app(
         try:
             return {
                 "message": https_check(
-                    opts.bedrock_endpoint or os.getenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME"),
+                    opts.bedrock_endpoint or bedrock_defaults().endpoint,
                     opts.bedrock_region,
                     opts.bedrock_profile,
                 )
@@ -414,10 +407,7 @@ def create_app(
         nonlocal progress
         runtime = opts.check(env)
         if runtime and runtime.metered:
-            from decimal import Decimal
-
-            limits = [Decimal(v) for v in (opts.monthly_usd, saved().get("monthly_usd")) if v]
-            runtime.monthly = (ledger, min(limits, default=None))
+            runtime.monthly = (ledger, monthly_limit(opts.monthly_usd, saved().get("monthly_usd")))
         if not lock.acquire(blocking=False):
             raise HTTPException(409, "解析中です")
         progress = Progress()
@@ -510,7 +500,7 @@ def create_app(
 
     @app.post("/api/cfn/stacks")
     def list_stacks(target: StackPage):
-        return stack_page(target, saved().get("limit", 1000))
+        return stack_page(target, saved().get("limit", MAX_API_CALLS))
 
     stack_previews = StackPreviews()
 
@@ -528,7 +518,7 @@ def create_app(
         return batch_inputs(
             target,
             roots,
-            saved().get("limit", 1000),
+            saved().get("limit", MAX_API_CALLS),
             refresh_stack_templates,
             stack_previews,
             run_id,
@@ -551,7 +541,7 @@ def create_app(
         root = read(run_id).get("cfn", {}).get(target.root)
         if not root:
             raise HTTPException(404, "対象テンプレートを選び直してください")
-        return stack_inputs(target, root["fields"], saved().get("limit", 1000))
+        return stack_inputs(target, root["fields"], saved().get("limit", MAX_API_CALLS))
 
     @app.put("/api/runs/{run_id}/review/{index}")
     def review(run_id: int, index: int, body: Review):
@@ -611,7 +601,7 @@ def main():
     parser.add_argument("--repo", type=Path)
     parser.add_argument("--open-browser", action="store_true")
     parser.add_argument("--config", type=Path)
-    parser.add_argument("--environment", choices=["company", "personal"])
+    parser.add_argument("--environment", choices=ENVIRONMENTS)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument(
         "--db",

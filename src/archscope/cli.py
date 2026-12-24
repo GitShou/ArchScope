@@ -1,6 +1,5 @@
 import argparse
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -13,7 +12,15 @@ from .analysis import analyze_project
 from .assist import prepare
 from .aws import ERRORS, collect, compare
 from .bedrock import enrich, options
-from .providers import NAMES, available, environment, record, select
+from .connections import (
+    ENVIRONMENTS,
+    MAX_API_CALLS,
+    NAMES,
+    environment,
+    provider_name,
+    valid_target,
+)
+from .providers import record, select
 from .reconciliation import read_inputs, record_coverage
 from .report import report
 from .workspace import NoAnalysisTargets
@@ -56,7 +63,7 @@ def main(argv=None):
     parser.add_argument("--plan-json", type=Path)
     parser.add_argument("--stack", action="append", default=[], help="internalStackId=deployedName")
     parser.add_argument("--mapping", type=Path)
-    parser.add_argument("--max-api-calls", type=int, default=1000)
+    parser.add_argument("--max-api-calls", type=int, default=MAX_API_CALLS)
     checks = parser.add_mutually_exclusive_group()
     checks.add_argument("--preview", action="store_true")
     checks.add_argument(
@@ -64,7 +71,7 @@ def main(argv=None):
         action="store_true",
         help="Verify AI authentication without analysing the repository",
     )
-    parser.add_argument("--environment", choices=["company", "personal"])
+    parser.add_argument("--environment", choices=ENVIRONMENTS)
     parser.add_argument("--provider", choices=NAMES)
     parser.add_argument("--codex-model", default="")
     parser.add_argument("--openai-model", default="")
@@ -76,7 +83,9 @@ def main(argv=None):
     except ValueError:
         print("環境設定を確認してください", file=sys.stderr)
         return 2
-    if args.provider and args.provider not in available(env):
+    try:
+        provider = provider_name(args.provider, env)
+    except ValueError:
         print("この環境では指定されたAIを利用できません", file=sys.stderr)
         return 2
     if args.check_provider:
@@ -121,7 +130,7 @@ def main(argv=None):
             json.dumps(
                 {
                     "environment": env,
-                    "provider": args.provider or available(env)[0],
+                    "provider": provider,
                     "requests": prepare(result["candidates"]),
                     "diagnostics": len(result["diagnostics"]),
                 },
@@ -130,11 +139,7 @@ def main(argv=None):
         )
         return 0
     # Validate local files and destinations before any billable request.
-    if args.aws_account and (
-        not re.fullmatch(r"[0-9]{12}", args.aws_account)
-        or not re.fullmatch(r"[a-z]{2}(-[a-z]+)+-[0-9]+", args.region)
-        or not 1 <= args.max_api_calls <= 1000
-    ):
+    if args.aws_account and not valid_target(args.aws_account, args.region, args.max_api_calls):
         return 2
     try:
         if args.dot and not args.dot.is_file():

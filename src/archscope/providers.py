@@ -6,28 +6,26 @@ import os
 import re
 from decimal import Decimal
 
-from .bedrock import Runtime, prices
-from .limits import Usage, metered
+from .bedrock import Runtime
+from .connections import NAMES, available, environment, provider_name
+from .limits import Usage, metered, prices, request_cost
 
-NAMES = ("bedrock", "codex", "openai", "mock")
-
-
-def environment(requested=None):
-    locked = os.getenv("ARCHSCOPE_ENVIRONMENT")
-    value = locked or requested or "company"
-    if value not in ("personal", "company") or (locked and requested and requested != locked):
-        raise ValueError("environment")
-    return value
-
-
-def available(env):
-    return ("codex", "openai", "mock") if env == "personal" else ("bedrock", "mock")
+# Retain the existing policy imports for callers of this module.
+__all__ = [
+    "NAMES",
+    "Adapter",
+    "api_request",
+    "available",
+    "environment",
+    "openai_call",
+    "record",
+    "response_schema",
+    "select",
+]
 
 
 def select(args, env):
-    provider = args.provider or available(env)[0]
-    if provider not in available(env):
-        raise ValueError("provider")
+    provider = provider_name(args.provider, env)
     if provider == "bedrock":
         return Runtime(args)
     return Adapter(provider, args)
@@ -104,13 +102,12 @@ def openai_call(runtime, prompt, schema, maximum):
     count = api_request("responses/input_tokens", base, runtime.timeout, key=key)["input_tokens"]
     if type(count) is not int or count < 0:
         raise ValueError("tokens")
-    if (runtime.input_rate * count + runtime.output_rate * maximum) / 1000000 > runtime.limit:
-        raise ValueError("budget")
+    reservation = request_cost(runtime, count, maximum)
     if runtime.check_cancel:
         runtime.check_cancel()
     reply = metered(
         runtime,
-        (runtime.input_rate * count + runtime.output_rate * maximum) / 1000000,
+        reservation,
         lambda: api_request(
             "responses",
             {**base, "store": False, "max_output_tokens": maximum},

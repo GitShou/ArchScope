@@ -5,8 +5,40 @@ from contextlib import closing
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from time import monotonic
+
+
+def prices(args) -> tuple[Decimal, Decimal, Decimal]:
+    """Validate per-million input and output rates and the per-run USD limit."""
+    try:
+        rates = (
+            Decimal(str(args.input_rate)),
+            Decimal(str(args.output_rate)),
+            Decimal(str(args.budget_usd)),
+        )
+    except InvalidOperation as exc:
+        raise ValueError("price") from exc
+    if not all(p.is_finite() and 0 < p <= 1000000 for p in rates):
+        raise ValueError("limits")
+    return rates
+
+
+def monthly_limit(requested: str | None, saved: str | None) -> Decimal | None:
+    """An empty value sets no limit. An explicit '0' blocks billable requests."""
+    return min((Decimal(value) for value in (requested, saved) if value), default=None)
+
+
+def token_cost(runtime, inputs: int, outputs: int) -> Decimal:
+    return (inputs * runtime.input_rate + outputs * runtime.output_rate) / 1000000
+
+
+def request_cost(runtime, inputs: int, max_outputs: int) -> Decimal:
+    """Check the per-run limit before reserving monthly spend or dispatching inference."""
+    maximum = token_cost(runtime, inputs, max_outputs)
+    if maximum > runtime.limit:
+        raise ValueError("budget")
+    return maximum
 
 
 class Ledger:
@@ -52,7 +84,7 @@ class Usage:
         b = raw.get("outputTokens", raw.get("output_tokens"))
         if type(a) != int or type(b) != int or min(a, b) < 0:
             raise ValueError("usage")
-        amount = (a * runtime.input_rate + b * runtime.output_rate) / 1000000
+        amount = token_cost(runtime, a, b)
         self.input_tokens += a
         self.output_tokens += b
         self.estimated_usd += amount

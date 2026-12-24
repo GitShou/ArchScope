@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 import re
 from typing import Literal
 
@@ -12,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .assist import prepare
 from .aws import ERRORS, collect, compare
 from .bedrock import enrich
+from .connections import ACCOUNT, MAX_API_CALLS, bedrock_defaults, valid_target
 from .investigate import Progress, intent, investigate
 from .investigation_models import configure_switch, model_schedule
 from .limits import inventory
@@ -29,9 +29,7 @@ class Target(BaseModel):
     mapping: dict[str, str] = Field(default_factory=dict)
 
     def validate_target(self):
-        if not re.fullmatch(r"[0-9]{12}", self.account) or not re.fullmatch(
-            r"[a-z]{2}(-[a-z]+)+-[0-9]+", self.region
-        ):
+        if not valid_target(self.account, self.region):
             raise HTTPException(
                 422, "AWSアカウントは12桁、リージョンは ap-northeast-1 等で指定してください"
             )
@@ -41,7 +39,7 @@ class CfnInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     region: str = Field(default="", max_length=40)
     stack_name: str | None = Field(default=None, pattern=r"^[a-zA-Z][a-zA-Z0-9-]{0,127}$")
-    account_id: str | None = Field(default=None, pattern=r"^[0-9]{12}$")
+    account_id: str | None = Field(default=None, pattern=rf"^{ACCOUNT}$")
     parameters: dict[str, str] = Field(default_factory=dict, max_length=200)
 
 
@@ -52,7 +50,7 @@ class Options(Target):
     cache_minutes: int = Field(default=0, ge=0, le=1440)
     monthly_usd: str = Field(default="", pattern=r"^(?:[0-9]{1,7}(?:\.[0-9]{1,6})?)?$")
     mode: Literal["local", "offline", "inventory", "verify"] = "local"
-    limit: int = Field(default=1000, ge=1, le=1000)
+    limit: int = Field(default=MAX_API_CALLS, ge=1, le=MAX_API_CALLS)
     additional: list[Target] = Field(default_factory=list, max_length=99)
     provider: Literal["bedrock", "openai", "codex", "mock", ""] = ""
     codex_model: str = ""
@@ -82,23 +80,27 @@ class Options(Target):
     sonnet: str = ""
     opus: str = ""
 
+    def validate_aws(self) -> None:
+        if self.mode not in ("inventory", "verify"):
+            return
+        targets = [self, *self.additional]
+        for target in targets:
+            target.validate_target()
+            if self.mode == "verify" and (
+                not all(target.mapping.values())
+                or any(
+                    not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,127}", x)
+                    for x in target.stacks.values()
+                )
+            ):
+                raise HTTPException(422, "物理IDまたはスタック名を確認してください")
+        if len({(t.account, t.region) for t in targets}) != len(targets):
+            raise HTTPException(422, "同じアカウントとリージョンが重複しています")
+        if self.limit < len(targets):
+            raise HTTPException(422, "API上限を対象数以上に設定してください")
+
     def check(self, env="company"):
-        if self.mode in ("inventory", "verify"):
-            targets = [self, *self.additional]
-            for target in targets:
-                target.validate_target()
-                if self.mode == "verify" and (
-                    not all(target.mapping.values())
-                    or any(
-                        not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,127}", x)
-                        for x in target.stacks.values()
-                    )
-                ):
-                    raise HTTPException(422, "物理IDまたはスタック名を確認してください")
-            if len({(t.account, t.region) for t in targets}) != len(targets):
-                raise HTTPException(422, "同じアカウントとリージョンが重複しています")
-            if self.limit < len(targets):
-                raise HTTPException(422, "API上限を対象数以上に設定してください")
+        self.validate_aws()
         if self.investigation and (not self.ai or self.additional):
             raise HTTPException(422, "自律調査ではAIを有効にして単一対象を指定してください")
         if self.switch_round and (
@@ -118,8 +120,7 @@ class Options(Target):
             effective = self.model_copy(
                 update={
                     "bedrock_model": model,
-                    "bedrock_endpoint": self.bedrock_endpoint
-                    or os.getenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME"),
+                    "bedrock_endpoint": self.bedrock_endpoint or bedrock_defaults().endpoint,
                     "bedrock_profile": self.bedrock_profile or None,
                 }
             )

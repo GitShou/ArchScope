@@ -70,6 +70,23 @@ class InvalidCommit(ValueError):
     """An abbreviated or incompatible Git object ID."""
 
 
+class GitLabUnavailable(ValueError):
+    """The deployment does not allow GitLab."""
+
+
+class GitLabNotSelected(ValueError):
+    """A company project selected GitHub for a non-GitHub URL."""
+
+
+def validate_project_remote(url: str, *, company: bool, gitlab: bool, github_private: bool) -> None:
+    """Check deployment policy and the selected provider without starting Git."""
+    if gitlab and not company:
+        raise GitLabUnavailable
+    if company and not gitlab and not url.startswith("https://github.com/"):
+        raise GitLabNotSelected
+    validate_remote(url, gitlab, github_private)
+
+
 def validate_remote(
     url: str, gitlab: bool = False, github_private: bool = False
 ) -> tuple[str, dict[str, bool]]:
@@ -92,6 +109,14 @@ def valid_branch(branch: str) -> bool:
             for part in branch.split("/")
         )
     )
+
+
+def validate_ref(branch: str, commit: str = "", *, listing: bool = False) -> None:
+    """Only a branch listing may omit the branch."""
+    if (branch or not listing) and not valid_branch(branch):
+        raise ValueError
+    if commit and not COMMIT_ID.fullmatch(commit):
+        raise InvalidCommit
 
 
 def run_git(root, *args, out=None, gitlab=False, github_private=False, offline=False):
@@ -249,8 +274,7 @@ def revisions(
     local: Path | None = None,
 ) -> dict:
     """List branches or the chosen branch's recent commits without touching saved snapshots."""
-    if branch and not valid_branch(branch):
-        raise ValueError
+    validate_ref(branch, listing=True)
     with tempfile.TemporaryDirectory(prefix="archscope-") as temp:
         work = Path(temp)
         if local is not None:
@@ -372,10 +396,7 @@ def _rename_cache(source: Path, destination: Path) -> None:
 
 def sync(root, url, branch, commit, *, gitlab=False, github_private=False):
     url, network = validate_remote(url, gitlab, github_private)
-    if not valid_branch(branch):
-        raise ValueError
-    if commit and not COMMIT_ID.fullmatch(commit):
-        raise InvalidCommit
+    validate_ref(branch, commit)
     commit = commit.lower()
     # Never reuse authenticated objects or snapshots from the anonymous path.
     key = "private:" + url if github_private else url
