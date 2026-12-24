@@ -1,3 +1,4 @@
+import { NamedDiagrams, withRoles, type Notes } from "./NamedDiagrams";
 import { DiagramSharing, type Submission } from "./DiagramSharing";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { clear, selectCards, type Edit } from "./editModel";
@@ -23,7 +24,7 @@ type Props = {
   ) => ReactNode;
 };
 
-export type DiagramVersion = {
+export type DiagramVersion = Notes & {
   view_key: string;
   run_id: number;
   diagram: string;
@@ -96,7 +97,17 @@ function Workspace({
   const [folded, fold] = useState(false);
   const [name, rename] = useState("");
   const [original, compare] = useState(false);
-  const diagram = "work";
+  const [diagram, switchTo] = useState("work");
+  const [copyPreview, showCopy] = useState<Scene>();
+  function open(id: string) {
+    setBaseline(undefined);
+    load(undefined);
+    showCopy(undefined);
+    reset();
+    select([]);
+    switchTo(id);
+    reload((n) => n + 1);
+  }
   const mode = options.mode;
   const repository = options.repository;
   const endpoint = "diagrams/" + run;
@@ -181,7 +192,7 @@ function Workspace({
       ? preview
       : undefined;
   const scene = !original && current ? current.scene : baseline;
-  const canEdit = !!baseline && ready && !pending && !!saved;
+  const canEdit = !copyPreview && !!baseline && ready && !pending && !!saved;
   function reset(next: Change[] = []) {
     warn("");
     inform("");
@@ -196,6 +207,7 @@ function Workspace({
   function choose(id: string, extend: boolean) {
     if (
       !pending &&
+      !copyPreview &&
       !sharing &&
       baseline &&
       Object.hasOwn(baseline.layout.pos, id)
@@ -265,10 +277,25 @@ function Workspace({
       : ids.length === g.members.length &&
         g.members.every((id) => ids.includes(id)),
   );
-  const label = (id: string) =>
-    baseline?.graph.nodes[id]?.logical_id ??
-    scene?.graph.nodes[id]?.logical_id ??
-    id;
+  const duplicateNames = useMemo(() => {
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const n of Object.values(graph.nodes)) {
+      if (seen.has(n.logical_id)) duplicates.add(n.logical_id);
+      seen.add(n.logical_id);
+    }
+    return duplicates;
+  }, [graph.nodes]);
+  const label = (id: string) => {
+    const n =
+      baseline?.graph.nodes[id] ?? scene?.graph.nodes[id] ?? graph.nodes[id];
+    if (!n) return id;
+    return duplicateNames.has(n.logical_id)
+      ? n.logical_id + " (" + id + ")"
+      : n.logical_id;
+  };
+  const displayed =
+    copyPreview ?? (scene ? withRoles(scene, saved?.roles ?? {}) : undefined);
   const delta = current?.delta;
   return (
     <dialog
@@ -283,11 +310,11 @@ function Workspace({
       <header>
         <strong>図の調整</strong>
         <span>
-          解析 #{run} ・ Lv.{options.depth} ・ 作業用コピー{" "}
+          解析 #{run} ・ Lv.{options.depth} ・ {saved?.name || "作業用コピー"}{" "}
           {saved && "v" + saved.revision}
         </span>
         <button
-          disabled={pending || sharing}
+          disabled={pending || sharing || !!copyPreview}
           onClick={() => {
             inform("");
             reload((v) => v + 1);
@@ -301,10 +328,14 @@ function Workspace({
       </header>
       <div className="workspace-grid">
         <div className="workspace-canvas">
-          {scene ? (
-            render(scene, selection, choose)
+          {displayed ? (
+            render(displayed, selection, choose)
           ) : (
-            <p>配置を準備しています</p>
+            <p>
+              {error
+                ? "ほかの図を選ぶか、表示条件を変更してください。"
+                : "配置を準備しています"}
+            </p>
           )}
         </div>
         <section aria-label="調整の内容">
@@ -314,6 +345,23 @@ function Workspace({
             既定の図は維持されます。カードをクリックして選択し、Shift
             を押しながら追加できます。グループ化で周囲の再配置が必要な場合は、操作を追加してから対象を選択に加えてください。
           </p>
+          {saved && (
+            <NamedDiagrams
+              key={saved.context}
+              version={saved}
+              scene={baseline}
+              selection={selection}
+              graph={graph}
+              options={options}
+              disabled={pending || !ready || sharing || !!changes.length}
+              label={label}
+              busy={wait}
+              open={open}
+              report={warn}
+              describeOp={describe}
+              show={showCopy}
+            />
+          )}
           <strong>選択中 {ids.length} 件</strong>
           <div className="workspace-actions">
             <button
@@ -340,7 +388,8 @@ function Workspace({
               <div key={id}>{label(id)}</div>
             ))}
           </details>
-          {mcp &&
+          {!copyPreview &&
+            mcp &&
             options.depth === 2 &&
             mode === 0 &&
             saved &&
@@ -364,6 +413,7 @@ function Workspace({
                 }}
                 submitted={!!agent}
                 hasDraft={!!changes.length}
+                discarding={wait}
                 locked={lock}
                 busy={pending || !canEdit}
               />

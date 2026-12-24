@@ -8,7 +8,7 @@
 
 ```powershell
 archscope generate --repo . --config architecture.yaml --ai off
-archscope generate --repo . --config architecture.yaml --ai assist --preview
+archscope generate --repo . --config architecture.yaml --ai assist --provider mock --preview
 archscope generate --repo . --config architecture.yaml --ai assist --provider mock --fail-on-warning
 ```
 
@@ -31,7 +31,7 @@ roots:
 
 構成取得は AWS 管理ポリシー ReadOnlyAccess の利用を想定する。接続先で一部の読み取りが制限される場合は、取得できた範囲と失敗した操作を区別する。Bedrock のモデル呼び出しは構成参照と別に扱う。
 
-- 既定ではAWS構成を取得しない。CLIで実環境を照会するには `--aws-account` と `--region` を両方指定する。`--snapshot` は保存済み情報を使い、実環境への照会と併用できない。
+- 既定ではAWS構成を取得しない。CLIで実環境を照会するには `--aws-account`、`--region`、`--profile` を指定する。`--snapshot` は保存済み情報を使い、実環境への照会と併用できない。
 - Web の「CFn 解析条件」では通常の解析モードと独立して、明示操作で実スタックの設定を読み取れる。取得した設定はローカルの解析入力に使う。物理IDの照合や AWS への変更は行わない。
 - Webの「AWS から一覧取得」では対象アカウントを確認し、[台帳](../src/archscope/services.yaml)にある53型を対象に収集する。全型の実環境検証は未完了。
 - 「AWS と設計を照合」では物理ID・ARN、対応表、スタックやPlanの情報を使い、IaCと取得した設定を比較する。取得失敗は判定不能とし、不在と扱わない。複数対象ではアカウントとリージョンの組ごとに結果を分ける。
@@ -48,8 +48,8 @@ roots:
 |F04|コード解析|PythonはAST、JS・JSX・TS・TSX・PHPはTree-sitterを使う。対応するローカル関数や別ファイルの呼び出しを限定的に追跡する。Pythonの再代入、同名定義、引数で参照先が曖昧な場合は古い処理を確定しない。|
 |F05|操作特定|Lambda では boto3、AWS SDK for JavaScript v3、AWS SDK for PHP の DynamoDB GetItem/PutItem、S3 GetObject/PutObject、SQS SendMessage が対象。型・操作・宛先引数と IaC の環境変数参照を照合する。SDK の import だけでは線を引かない。[Node.js の操作](#source-analysis)は Lambda の定義がなくても検出する。|
 |F06|統合|権限・作成依存・設定参照・所属を通信から分離する。Dockerのステージ間では同じ両端でもFROMとCOPYを区別し、同種の操作は根拠行をまとめる。|
-|F07|AI補助|未解決の呼び出しと関連候補に限定。第4節の契約で検証し、AIの出力から描画命令を受け取らない。|
-|F08|表示|図の座標・接続・アイコンはツールが決める。CLIとWebの出力形式は[詳細設計](05-detail.md#d05-出力)を参照。|
+|F07|AI補助|内蔵 AI は未解決の呼び出しと関連候補に限定。第4節の契約で検証し、調査結果から描画命令を受け取らない。|
+|F08|表示|図の座標・接続・アイコンはツールが決める。MCP は許可範囲内の配置案を提出できる。利用者が選択して保存し、解析回と図ごとに復元・引き継ぎを管理する。CLIとWebの出力形式は[詳細設計](05-detail.md#d05-出力)を参照。|
 
 ## 3. データ契約
 

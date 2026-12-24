@@ -184,6 +184,61 @@ const root = "http://127.0.0.1:" + process.argv[2];
     await adjust("閉じる").click();
     await label("構成図の詳細度").selectOption("4");
     console.log("stdio MCP, preview, refine, partial adoption and undo ok");
+    await button("図を調整").click();
+    const chooseDiagram = label("表示する図");
+    const copyDiagram = async (title, source) => {
+      await work
+        .getByText("複製・過去の図から引き継ぐ", { exact: true })
+        .click();
+      if (source) await label("複製元").selectOption({ label: source });
+      await label("新しい図の名前").fill(title);
+      await adjust("新しい図を確認").click();
+      await adjust("この内容で作成").click();
+      await work.locator("header").getByText(new RegExp(title)).waitFor();
+      await chooseDiagram
+        .locator("option:checked")
+        .filter({ hasText: title })
+        .waitFor({ state: "attached" });
+    };
+    await copyDiagram("移行説明");
+    await work.locator(".canvas g[data-index]").first().click();
+    await work.getByText("役割名と配置の履歴", { exact: true }).click();
+    await label("この図での役割名").fill("業務の入口");
+    await adjust("役割名を保存").click();
+    const roleCard = work.locator('g[aria-label="業務の入口"]');
+    await waitCount(roleCard, 1);
+    await copyDiagram("障害調査");
+    await waitCount(roleCard, 1);
+    await roleCard.click();
+    await work.getByText("役割名と配置の履歴", { exact: true }).click();
+    await label("この図での役割名").fill("監視対象");
+    await adjust("役割名を保存").click();
+    await waitCount(work.locator('g[aria-label="監視対象"]'), 1);
+    await chooseDiagram.selectOption({ label: "移行説明" });
+    await waitCount(roleCard, 1);
+    await adjust("閉じる").click();
+    await page.reload();
+    await label("構成図の詳細度").selectOption("4");
+    await button("図を調整").click();
+    await chooseDiagram.selectOption({ label: "障害調査" });
+    await waitCount(work.locator('g[aria-label="監視対象"]'), 1);
+    await adjust("閉じる").click();
+    await button(/解析を実行/)
+      .first()
+      .click();
+    await button(/解析を実行/)
+      .first()
+      .waitFor();
+    await waitCount(cards(), 4);
+    await button("図を調整").click();
+    await copyDiagram("移行説明", "解析 #1 ・ 移行説明");
+    await waitCount(roleCard, 1);
+    await copyDiagram("障害調査", "解析 #1 ・ 障害調査");
+    await waitCount(work.locator('g[aria-label="監視対象"]'), 1);
+    await adjust("閉じる").click();
+    console.log(
+      "two named diagrams and roles isolated after reload and reanalysis",
+    );
     for (const tab of ["リソース一覧", "構成図"]) {
       await button(tab).click();
       const results =
@@ -223,6 +278,23 @@ const root = "http://127.0.0.1:" + process.argv[2];
     await open("/p/alpha/");
     await label("構成図の詳細度").selectOption("4");
     await waitCount(cards(), 2);
+    // A default view with all remaining cards hidden must not lock the user out of named views.
+    const editedPage = page;
+    await editedPage.locator(".canvas g[data-index]").first().click();
+    await editedPage
+      .locator(".canvas g[data-index]")
+      .last()
+      .click({ modifiers: ["Control"] });
+    await editedPage.locator(".edits>summary").click();
+    await Promise.all([waitSave(), button("まとめて非表示").click()]);
+    await waitCount(cards(), 0);
+    await button("図を調整").click();
+    await label("表示する図").selectOption({ label: "移行説明" });
+    await waitCount(
+      editedPage.locator('.diagram-workspace g[aria-label="業務の入口"]'),
+      1,
+    );
+    await button("閉じる", editedPage.locator(".diagram-workspace")).click();
     await button("プロジェクト").click();
     await row("alpha").getByText("解析済み", { exact: true }).waitFor();
     console.log("server re-open and dashboard ok");

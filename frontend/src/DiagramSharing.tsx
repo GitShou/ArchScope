@@ -34,6 +34,7 @@ type Props = {
   submitted: boolean;
   hasDraft: boolean;
   locked: (state: boolean) => void;
+  discarding: (value: boolean) => void;
   busy: boolean;
 };
 
@@ -82,6 +83,7 @@ export function DiagramSharing({
   submitted,
   hasDraft,
   locked,
+  discarding,
   busy,
 }: Props) {
   const [ticket, setTicket] = useState<Ticket>();
@@ -265,16 +267,20 @@ export function DiagramSharing({
   }, [graph, options, before, ids, ticket, locked]);
   async function discard() {
     if (!ticket || !connection?.proposal_id) return;
+    discarding(true);
     try {
       await request("mcp/discard", "POST", {
         share_id: ticket.share_id,
         stamp: ticket.stamp,
         proposal_id: connection.proposal_id,
       });
+      if (active.current !== ticket) return;
       notify.current([]);
       setConnection(undefined);
     } catch {
-      finish("共有を終了しました。");
+      if (active.current === ticket) finish("共有を終了しました。");
+    } finally {
+      discarding(false);
     }
   }
   return (

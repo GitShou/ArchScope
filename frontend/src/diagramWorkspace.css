@@ -82,3 +82,64 @@ dialog.diagram-workspace {
     grid-template-rows: 1fr 1fr;
   }
 }
+
+.named-diagrams select,
+.named-diagrams input:not([type="checkbox"]) {
+  width: 100%;
+  margin-block: 6px;
+  min-width: 0;
+}
+.named-diagrams summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.named-diagrams p {
+  margin-block: 6px;
+}
+
+.diagram-workspace > header span {
+  color: #dfebf6;
+}
+.workspace-grid > section strong {
+  font-size: 16px;
+  color: #086960;
+  letter-spacing: normal;
+}
+.night .workspace-grid > section strong {
+  color: #79ecd6;
+}
+.diagram-workspace button:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+.workspace-grid fieldset label {
+  margin-left: 0;
+  white-space: normal;
+}
+.workspace-grid fieldset label:has(input[type="checkbox"]) {
+  padding: 3px 0;
+}
+.workspace-grid fieldset input:not([type="checkbox"]) {
+  font: inherit;
+  padding: 7px 9px;
+  width: 100%;
+  border: 1px solid #8996a8;
+  border-radius: 6px;
+}
+.workspace-grid .workspace-actions button {
+  font-size: 13px;
+  padding: 7px 10px;
+}
+.workspace-grid > section > .workspace-actions:last-child {
+  position: sticky;
+  bottom: -14px;
+  margin: 10px -14px -14px;
+  padding: 10px 14px;
+  background: inherit;
+  border-top: 1px solid #8996a855;
+}
+@media (max-width: 760px) {
+  .workspace-grid > section > .workspace-actions:last-child {
+    position: static;
+  }
+}

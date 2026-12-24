@@ -51,7 +51,7 @@ Bedrock と OpenAI API には入力・出力単価（100万トークン当たり
 | 推論開始後に使用量が不明 | 未取得を明示し、Web は未精算の予約額を保持する。前のラウンドで判明した分は別に表示する |
 | Codex CLI | 推論の起動回数と CLI が報告したトークン数を表示する。USD には換算せず、契約残量や既定モデルの実名も取得しない |
 
-履歴は起動環境で分ける。通常補助のキャッシュはプロバイダー、モデル、リージョン、接続先、プロファイル、候補と根拠などで照合する。再利用時は新たな推論を行わない。接続テストも推論は行わず、推論権限や料金を保証しない。
+履歴はプロジェクトと登録世代ごとに分ける。通常補助のキャッシュはプロバイダー、モデル、リージョン、接続先、プロファイル、候補と根拠などで照合する。再利用時は新たな推論を行わない。接続テストも推論は行わず、推論権限や料金を保証しない。
 
 [Codex非対話実行](https://developers.openai.com/codex/noninteractive/) ・ [認証](https://developers.openai.com/codex/auth/) ・ [OpenAI API](https://developers.openai.com/api/docs/quickstart) ・ [入力トークン計数](https://developers.openai.com/api/reference/resources/responses/subresources/input_tokens/methods/count)
 

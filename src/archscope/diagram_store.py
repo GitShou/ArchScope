@@ -9,11 +9,15 @@ from typing import Annotated, Literal
 from fastapi import HTTPException, Query
 from pydantic import Field, model_validator
 
-from . import history
+from . import diagram_transfer, history
 from .layout_store import Edit, Group, Id, Mode, Model, Repository, decode
 
 RunId = Annotated[int, Field(ge=1, lt=2**53)]
-ActionId = Annotated[str, Field(pattern=r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")]
+_UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+ActionId = Annotated[str, Field(pattern="^" + _UUID + "$")]
+Diagram = Annotated[str, Field(pattern="^(?:work|d-" + _UUID + ")$")]
+Title = Annotated[str, Field(min_length=1, max_length=60)]
+WORK_NAME = "作業用コピー"
 Ids = Annotated[list[Id], Field(min_length=1, max_length=20000)]
 GroupId = Annotated[str, Field(pattern=r"^group-[a-f0-9-]+$", max_length=1024)]
 _WHERE = "scope=? AND run_id=? AND mode=? AND repository=? AND instances=? AND diagram=?"
@@ -66,7 +70,7 @@ class View(Model):
     mode: Mode
     repository: Repository
     instances: bool
-    diagram: Literal["work"]
+    diagram: Diagram
     revision: int = Field(ge=0, lt=2**53)
     context: str = Field(pattern=r"^[a-f0-9]{64}$")
 
@@ -81,18 +85,52 @@ class Update(View):
     grant: Submission | None = None
     version: int = Field(ge=1, le=1)
     action_id: ActionId
-    action: Literal["apply", "restore", "manual"]
+    action: Literal["apply", "restore", "manual", "roles"]
     edit: Edit | None = None
     intent: Intent | None = None
+    roles: dict[Id, Title] | None = Field(default=None, max_length=20000)
 
     @model_validator(mode="after")
     def required(self):
         if (self.intent is not None and self.intent.origin == "mcp") != (self.grant is not None):
             raise ValueError("提出された案の識別子を確認してください")
-        if (self.action == "restore") != (self.edit is None) or (self.action == "apply") != (
-            self.intent is not None
-        ):
+        if (self.action == "roles") != (self.roles is not None):
+            raise ValueError("役割名を確認してください")
+        if (self.action in ("restore", "roles")) != (self.edit is None) or (
+            self.action == "apply"
+        ) != (self.intent is not None):
             raise ValueError("操作に必要な編集と配置意図を確認してください")
+        return self
+
+
+class Source(Model):
+    run_id: RunId
+    diagram: Diagram
+    revision: int = Field(ge=0, lt=2**53)
+    context: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class Copy(Model):
+    version: int = Field(ge=1, le=1)
+    action_id: ActionId
+    view_key: str
+    mode: Mode
+    repository: Repository
+    instances: bool
+    name: Title
+    source: Source
+    preview: bool
+    target_context: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+    @model_validator(mode="after")
+    def required(self):
+        self.name = self.name.strip()
+        if (
+            not self.name
+            or self.name == WORK_NAME
+            or (not self.preview and not self.target_context)
+        ):
+            raise ValueError("図の名前とプレビューを確認してください")
         return self
 
 
@@ -111,6 +149,70 @@ def _content(edit):
     if len(raw.encode("utf-16-le")) > 4_000_000:
         raise HTTPException(413, "編集データが大きすぎます")
     return raw
+
+
+def _context(source, revision, raw, notes):
+    # The old working copy had no attached knowledge. Preserve its undo token.
+    return _digest([source, revision, raw] + ([notes] if notes is not None else []))
+
+
+def _notes(raw):
+    if raw is None:
+        return {"roles": {}, "intents": [], "changes": [], "evidence": {}}
+    try:
+        data = json.loads(raw)
+        if not all(
+            isinstance(data[k], kind)
+            for k, kind in (
+                ("roles", dict),
+                ("intents", list),
+                ("changes", list),
+                ("evidence", dict),
+            )
+        ):
+            raise ValueError
+        return data
+    except (ValueError, TypeError, KeyError, RecursionError) as exc:
+        raise HTTPException(409, "保存した図の情報を確認してください") from exc
+
+
+def _public(notes):
+    return {k: notes[k] for k in ("roles", "intents", "changes")}
+
+
+def _legacy_notes(c, key):
+    # Read only receipts for this exact default-copy key. Do not rewrite old
+    # content, the original response, or its undo token during the upgrade.
+    scope, run, mode, repository, instances, diagram = key
+    notes = _notes(None)
+    previous = None
+    try:
+        for raw, result in c.execute(
+            "SELECT detail,response FROM diagram_actions WHERE "
+            "scope=? AND run_id=? AND diagram=? ORDER BY rowid",
+            (scope, run, diagram),
+        ):
+            response = json.loads(result)
+            if (response["mode"], response["repository"], response["instances"]) != (
+                mode,
+                repository,
+                instances,
+            ):
+                continue
+            detail = json.loads(raw)
+            if detail["action"] == "apply":
+                previous = _json(notes)
+                notes["intents"].append(Intent.model_validate(detail["intent"]).model_dump())
+                notes["evidence"].update(detail.get("evidence", {}))
+            elif detail["action"] == "restore":
+                notes = _notes(previous)
+                previous = None
+            else:
+                notes = _notes(None)
+                previous = None
+    except (ValueError, TypeError, KeyError, RecursionError) as exc:
+        raise HTTPException(409, "旧版の操作履歴を確認してください") from exc
+    return notes, previous
 
 
 def _read(c, key, view_key):
@@ -135,7 +237,7 @@ def _read(c, key, view_key):
     ).fetchall()
     source = _digest(
         [
-            key,
+            (*key[:-1], "work"),
             view_key,
             latest,
             hashlib.sha256(row[0].encode()).hexdigest(),
@@ -145,11 +247,28 @@ def _read(c, key, view_key):
             reviews,
         ]
     )
+    if diagram != "work":
+        source = _digest([source, diagram])
     work = c.execute(
-        "SELECT revision,content,previous,applied FROM diagrams WHERE " + _WHERE, key
+        "SELECT revision,content,previous,applied,name,notes,previous_notes FROM diagrams WHERE "
+        + _WHERE,
+        key,
     ).fetchone()
-    revision, raw, previous, applied = work or (0, _content(base_edit), None, None)
-    context = _digest([source, revision, raw])
+    if not work and diagram != "work":
+        raise HTTPException(404, "該当する図が見つかりません")
+    revision, raw, previous, applied, name, saved, previous_notes = work or (
+        0,
+        _content(base_edit),
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    context = _context(source, revision, raw, saved)
+    notes = _notes(saved)
+    if work and saved is None:
+        notes, previous_notes = _legacy_notes(c, key)
     state = {
         "version": 1,
         "view_key": view_key,
@@ -158,6 +277,8 @@ def _read(c, key, view_key):
         "repository": repository,
         "instances": instances,
         "diagram": diagram,
+        "name": name or WORK_NAME,
+        **_public(notes),
         "revision": revision,
         "latest_run": latest,
         "base_revision": base[0] if base else 0,
@@ -165,7 +286,7 @@ def _read(c, key, view_key):
         "can_restore": applied == context,
         "edit": decode(raw).model_dump() if raw is not None else None,
     }
-    return state, source, raw, previous
+    return state, source, raw, previous, notes, previous_notes
 
 
 def _matches(view, state):
@@ -272,19 +393,11 @@ def _changes(before, after, intent):
 
 def _evidence(graph, body, before):
     """Keep identity, ownership and incident relation fingerprints, not raw source data."""
-    selected = set(body.intent.targets)
-    targets = {}
-    base = {}
-    for key, node in graph["nodes"].items():
-        if body.repository and node.get("repository") != body.repository:
-            continue
-        instances = node.get("tf_instances") if body.instances else None
-        for target in [k["id"] for k in instances] if isinstance(instances, list) else [key]:
-            if target in selected:
-                base[target] = key
-                targets[target] = {
-                    k: node.get(k) for k in ("type", "repository", "stack_id", "logical_id")
-                }
+    selected = set(body.roles if body.roles is not None else body.intent.targets)
+    material = diagram_transfer.identities(graph, body.repository, body.instances)
+    targets = {
+        i: material[i] for i in selected if i in material and not material[i].get("ambiguous")
+    }
     for g in before.groups:
         if g.id in selected:
             targets[g.id] = {"type": "group", "members": g.members}
@@ -292,21 +405,89 @@ def _evidence(graph, body, before):
         if name in selected:
             targets[name] = {"type": "external"}
     _check(selected == targets.keys())
-    links = {k: [] for k in base.values()}
-    for edge in graph["edges"]:
-        endpoints = {edge["source_id"], edge["target_id"]} & links.keys()
-        if endpoints:
-            digest = _digest(edge)
-            for key in endpoints:
-                links[key].append(digest)
-    fingerprints = {k: _digest(sorted(v)) for k, v in links.items()}
-    for name, key in base.items():
-        targets[name].update(node=key, relations=fingerprints[key])
     return targets
+
+
+def _replay(c, scope, body, digest, run_id):
+    old = c.execute(
+        "SELECT request_hash,response FROM diagram_actions WHERE scope=? AND action_id=?",
+        (scope, body.action_id),
+    ).fetchone()
+    if old:
+        if old[0] != digest:
+            previous = []
+            if isinstance(body, Update) and body.roles is None:
+                previous.append(body.model_dump(exclude={"roles"}))
+                if not body.grant:
+                    previous.append(body.model_dump(exclude={"roles", "grant"}))
+                    if body.intent and body.intent.origin == "manual":
+                        previous.append(
+                            body.model_dump(
+                                exclude={"roles": True, "grant": True, "intent": {"origin"}}
+                            )
+                        )
+            if not any(old[0] == _digest([run_id, value]) for value in previous):
+                raise HTTPException(409, "同じ適用IDで異なる変更が保存されています")
+        return json.loads(old[1])
+
+
+def _save(
+    c,
+    key,
+    action_id,
+    digest,
+    state,
+    source,
+    content,
+    notes,
+    detail,
+    *,
+    prior=None,
+    previous_notes=None,
+):
+    scope, run, *_, diagram = key
+    saved = _json(notes)
+    if len(saved.encode()) > 8_000_000:
+        raise HTTPException(413, "保存する図の情報が大きすぎます")
+    revision = state["revision"] + 1
+    context = _context(source, revision, content, saved)
+    apply = detail["action"] == "apply"
+    c.execute(
+        "INSERT INTO diagrams(scope,run_id,mode,repository,instances,diagram,revision,content,previous,applied,name,notes,previous_notes) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(scope,run_id,mode,repository,instances,diagram) DO UPDATE SET "
+        "revision=excluded.revision,content=excluded.content,previous=excluded.previous,applied=excluded.applied,"
+        "notes=excluded.notes,previous_notes=excluded.previous_notes",
+        (
+            *key,
+            revision,
+            content,
+            prior if apply else None,
+            context if apply else None,
+            state["name"],
+            saved,
+            previous_notes if apply else None,
+        ),
+    )
+    result = {
+        **state,
+        **_public(notes),
+        "action_id": action_id,
+        "context": context,
+        "revision": revision,
+        "edit": decode(content).model_dump() if content is not None else None,
+        "can_restore": apply,
+    }
+    c.execute(
+        "INSERT INTO diagram_actions VALUES(?,?,?,?,?,?,?)",
+        (scope, action_id, run, diagram, digest, _json(detail), _json(result)),
+    )
+    return result
 
 
 def register(app, db, scope, view_key, begin_write, *, bridge=None):
     with closing(sqlite3.connect(db)) as c, c:
+        c.execute("BEGIN IMMEDIATE")
         c.execute(
             "CREATE TABLE IF NOT EXISTS diagrams(scope TEXT,run_id INTEGER,mode INTEGER,repository TEXT,"
             "instances INTEGER,diagram TEXT,revision INTEGER,content TEXT,previous TEXT,applied TEXT,"
@@ -316,6 +497,10 @@ def register(app, db, scope, view_key, begin_write, *, bridge=None):
             "CREATE TABLE IF NOT EXISTS diagram_actions(scope TEXT,action_id TEXT,run_id INTEGER,"
             "diagram TEXT,request_hash TEXT,detail TEXT,response TEXT,PRIMARY KEY(scope,action_id))"
         )
+        fields = {row[1] for row in c.execute("PRAGMA table_info(diagrams)")}
+        for column in ("name", "notes", "previous_notes"):
+            if column not in fields:
+                c.execute(f"ALTER TABLE diagrams ADD COLUMN {column} TEXT")
 
     @app.get("/api/diagrams/{run_id}")
     def read(
@@ -323,7 +508,7 @@ def register(app, db, scope, view_key, begin_write, *, bridge=None):
         mode: Annotated[Mode, Query()],
         repository: Repository = "",
         instances: bool = False,
-        diagram: Literal["work"] = "work",
+        diagram: Diagram = "work",
     ):
         with closing(sqlite3.connect(db)) as c:
             c.execute("BEGIN")
@@ -340,6 +525,99 @@ def register(app, db, scope, view_key, begin_write, *, bridge=None):
             raise HTTPException(404, "この適用IDの保存記録はありません")
         return json.loads(row[0])
 
+    @app.get("/api/diagrams/{run_id}/list")
+    def available(
+        run_id: RunId,
+        mode: Annotated[Mode, Query()],
+        repository: Repository = "",
+        instances: bool = False,
+    ):
+        with closing(sqlite3.connect(db)) as c:
+            c.execute("BEGIN")
+            if not c.execute(
+                "SELECT 1 FROM runs WHERE id=? AND scope=?", (run_id, scope)
+            ).fetchone():
+                raise HTTPException(404, "指定された履歴がありません")
+            rows = c.execute(
+                "SELECT run_id,diagram,name,revision FROM diagrams d "
+                "WHERE scope=? AND run_id<=? AND mode=? AND repository=? AND instances=? "
+                "AND EXISTS (SELECT 1 FROM runs r WHERE r.scope=d.scope AND r.id=d.run_id) "
+                "ORDER BY run_id DESC,name,diagram",
+                (scope, run_id, mode, repository, instances),
+            )
+            return {
+                "diagrams": [
+                    {
+                        "run_id": run,
+                        "diagram": diagram,
+                        "name": name or WORK_NAME,
+                        "revision": revision,
+                    }
+                    for run, diagram, name, revision in rows
+                ]
+            }
+
+    @app.post("/api/diagrams/{run_id}")
+    def duplicate(run_id: RunId, body: Copy):
+        if body.view_key != view_key or run_id < body.source.run_id:
+            raise HTTPException(409, "移行元のプロジェクトと解析回を確認してください")
+        digest = _digest([run_id, body.model_dump()])
+        selection = (body.mode, body.repository, body.instances)
+        source_key = (scope, body.source.run_id, *selection, body.source.diagram)
+        target_key = (scope, run_id, *selection)
+        diagram = "d-" + body.action_id
+        with closing(sqlite3.connect(db)) as c, c:
+            if body.preview:
+                c.execute("BEGIN")
+            else:
+                begin_write(c)
+                if old := _replay(c, scope, body, digest, run_id):
+                    return old
+            source, _, content, _, notes, _ = _read(c, source_key, view_key)
+            if (
+                body.source.revision != source["revision"]
+                or body.source.context != source["context"]
+            ):
+                raise HTTPException(409, "元の図が変更されました。再読み込みしてください")
+            if c.execute(
+                "SELECT 1 FROM diagrams WHERE scope=? AND run_id=? AND mode=? AND repository=? AND instances=? AND name=?",
+                (*target_key, body.name),
+            ).fetchone():
+                raise HTTPException(409, "同じ名前の図があります。別の名前を指定してください")
+            target, baseline, *_ = _read(c, (*target_key, "work"), view_key)
+            token = _digest([body.name, source["context"], target["context"]])
+            if not body.preview and body.target_context != token:
+                raise HTTPException(409, "引き継ぎ先が変更されました。再度確認してください")
+            if run_id != body.source.run_id:
+                graph = history.load(db, scope, body.source.run_id, details=True)
+                current_graph = history.load(db, scope, run_id, details=True)
+                edit, notes = diagram_transfer.transfer(
+                    graph, current_graph, source["edit"], notes, body.repository, body.instances
+                )
+                content = _content(Edit.model_validate(edit))
+            else:
+                notes["changes"] = []
+            target.update(
+                name=body.name, diagram=diagram, revision=0, can_restore=False, target_context=token
+            )
+            if body.preview:
+                return {
+                    **target,
+                    **_public(notes),
+                    "edit": decode(content).model_dump() if content is not None else None,
+                }
+            return _save(
+                c,
+                (*target_key, diagram),
+                body.action_id,
+                digest,
+                target,
+                _digest([baseline, diagram]),
+                content,
+                notes,
+                {"action": "copy", "source": body.source.model_dump()},
+            )
+
     @app.put("/api/diagrams/{run_id}")
     def write(run_id: RunId, body: Update):
         if body.view_key != view_key:
@@ -354,69 +632,65 @@ def register(app, db, scope, view_key, begin_write, *, bridge=None):
         digest = _digest([run_id, body.model_dump()])
         approval = nullcontext()
         if body.grant:
-            # Receipts outlive a single-use grant. Never repeat a successful write.
+            # A committed receipt survives expiry or revocation. Never apply it twice.
             with closing(sqlite3.connect(db)) as saved:
-                receipt_row = saved.execute(
-                    "SELECT request_hash,response FROM diagram_actions WHERE scope=? AND action_id=?",
-                    (scope, body.action_id),
-                ).fetchone()
-                if receipt_row:
-                    if receipt_row[0] != digest:
-                        raise HTTPException(409, "同じ適用IDで異なる変更が保存されています")
-                    return json.loads(receipt_row[1])
+                if old := _replay(saved, scope, body, digest, run_id):
+                    return old
             if not bridge or not body.intent or body.intent.level != 2:
                 raise HTTPException(409, "共有中の図と提案が一致しません")
             approval = bridge.submitted(
                 {"run_id": run_id, **body.model_dump(include=set(View.model_fields))},
-                body.grant.share_id, body.grant.stamp, body.grant.proposal_id,
-                [op.model_dump() for op in body.intent.operations], body.intent.targets,
+                body.grant.share_id,
+                body.grant.stamp,
+                body.grant.proposal_id,
+                [op.model_dump() for op in body.intent.operations],
+                body.intent.targets,
             )
-        # Use the same lock ordering as the MCP tools: bridge first, then SQLite.
+        # The MCP tools acquire the bridge before opening a database transaction.
         with approval, closing(sqlite3.connect(db)) as c, c:
             begin_write(c)
             if body.grant:
-                prefs = c.execute("SELECT content FROM preferences WHERE scope=?", (scope,)).fetchone()
+                prefs = c.execute(
+                    "SELECT content FROM preferences WHERE scope=?", (scope,)
+                ).fetchone()
                 if not prefs or json.loads(prefs[0]).get("mcp_enabled") is not True:
                     raise HTTPException(409, "共有設定が変更されました")
-            old = c.execute(
-                "SELECT request_hash,response FROM diagram_actions WHERE scope=? AND action_id=?",
-                (scope, body.action_id),
-            ).fetchone()
-            if old:
-                if old[0] != digest:
-                    raise HTTPException(409, "同じ適用IDで異なる変更が保存されています")
-                return json.loads(old[1])
-            state, source, prior, previous = _read(c, key, view_key)
+            if old := _replay(c, scope, body, digest, run_id):
+                return old
+            state, source, prior, previous, notes, previous_notes = _read(c, key, view_key)
             if not _matches(body, state):
                 raise HTTPException(409, "図または解析結果が変更されました。再読み込みしてください")
+            saved = _json(notes)
             if body.action == "restore":
                 if not state["can_restore"]:
                     raise HTTPException(409, "この版を復元できません")
                 content = previous
-            elif body.intent:
+                notes = _notes(previous_notes)
+            elif body.intent or body.roles is not None:
                 before = decode(prior) if prior else Edit(pins={}, hidden=[], muted=[], added=[])
-                _changes(before, body.edit, body.intent)
-                graph = history.load(db, scope, run_id)
+                if body.intent:
+                    _changes(before, body.edit, body.intent)
+                    notes["intents"].append(body.intent.model_dump())
+                else:
+                    content = prior
+                    roles = {i: role.strip() for i, role in (body.roles or {}).items()}
+                    _check(all(roles.values()))
+                    notes["roles"] = roles
+                graph = history.load(db, scope, run_id, details=True)
                 detail["evidence"] = _evidence(graph, body, before)
-            revision = body.revision + 1
-            context = _digest([source, revision, content])
-            apply = body.action == "apply"
-            c.execute(
-                "INSERT INTO diagrams VALUES(?,?,?,?,?,?,?,?,?,?) "
-                "ON CONFLICT(scope,run_id,mode,repository,instances,diagram) DO UPDATE SET "
-                "revision=excluded.revision,content=excluded.content,previous=excluded.previous,applied=excluded.applied",
-                (*key, revision, content, prior if apply else None, context if apply else None),
+                notes["evidence"].update(detail["evidence"])
+            else:
+                notes["intents"] = []
+            return _save(
+                c,
+                key,
+                body.action_id,
+                digest,
+                state,
+                source,
+                content,
+                notes,
+                detail,
+                prior=prior,
+                previous_notes=saved,
             )
-            result = {
-                **state,
-                "action_id": body.action_id,
-                "context": context,
-                "revision": revision,
-                "edit": decode(content).model_dump() if content is not None else None,
-                "can_restore": apply,
-            }
-            c.execute(
-                "INSERT INTO diagram_actions VALUES(?,?,?,?,?,?,?)",
-                (scope, body.action_id, run_id, body.diagram, digest, _json(detail), _json(result)),
-            )
-        return result
