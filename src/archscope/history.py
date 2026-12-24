@@ -79,6 +79,7 @@ def load(db: Path, scope: str, run_id: int, *, details: bool = False) -> dict:
             raise HTTPException(422, "保存した解析履歴の形式を確認してください") from exc
         if details:
             _decorate(conn, scope, graph)
+            _application_details(conn, scope, run_id, graph)
         return graph
 
 
@@ -125,3 +126,124 @@ def _decorate(conn: sqlite3.Connection, scope: str, graph: dict) -> None:
         for step in report["plan"]:
             if step["id"] in resolved:
                 step.pop("reason", None)
+
+
+def _relations(graph):
+    def name(key):
+        node = graph["nodes"].get(key, {})
+        file = (node.get("source") or {}).get("template", "")
+        label = node.get("logical_id", key)
+        return f"{file} ({label})" if file else label
+
+    pairs = {
+        f"{name(edge['source_id'])} → {name(edge['target_id'])} [{edge['kind']}]"
+        for edge in graph.get("edges", ())
+        if edge["kind"].startswith("APP_") or edge["kind"] == "SERVICE_DNS"
+    }
+    pairs.update(
+        f"{op['source']['file']} → {name(op['to'])} [{op['operation']}]"
+        for op in graph.get("code_operations", ())
+    )
+    return pairs
+
+
+def _application_details(conn, scope, run_id, graph):
+    report = graph.get("application")
+    if not report:
+        return
+    previous = conn.execute(
+        "SELECT id,partial,data FROM runs WHERE scope=? AND id<? ORDER BY id DESC LIMIT 1",
+        (scope, run_id),
+    ).fetchone()
+    if previous:
+        try:
+            old = json.loads(previous[2])
+            _validate(old)
+            if old.get("metadata", {}).get("schema_version", 0) in (0, SCHEMA_VERSION):
+                before = _relations(old)
+                after = _relations(graph)
+                if not (
+                    before
+                    or after
+                    or report["flows"]
+                    or any(r["languages"] for r in report["repositories"])
+                ):
+                    return
+                added, removed = sorted(after - before), sorted(before - after)
+                report["changes"] = {
+                    "previous": previous[0],
+                    "added": added,
+                    "removed": removed,
+                    "unchanged": len(before & after),
+                    "partial": bool(
+                        previous[1]
+                        or old.get("metadata", {}).get("partial")
+                        or (old.get("investigation") or {}).get("reason") == "cancelled"
+                        or graph["metadata"].get("partial")
+                        or not old.get("application")
+                    ),
+                }
+        except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
+            # A corrupt or newer previous run must never block the current view.
+            pass
+    _application_inferences(graph)
+
+
+def _application_inferences(graph):
+    """Attach checked suggestions to their precise call site on read only."""
+    from .investigation_sources import APP_TARGETS
+
+    by_site = {}
+    for item in graph.get("inferred", ()):
+        if (
+            item.get("decision") == "rejected"
+            or item.get("review_edge")
+            or (item.get("conflict") and not item.get("conflict_resolved"))
+        ):
+            continue
+        if item.get("operation") not in APP_TARGETS:
+            continue
+        by_site.setdefault(
+            (
+                item.get("from"),
+                item.get("file"),
+                item.get("line"),
+                item.get("reference"),
+                item.get("step_index"),
+            ),
+            set(),
+        ).add(item.get("to"))
+    if not by_site:
+        return
+    nodes = graph["nodes"]
+    for flow in graph["application"]["flows"]:
+        steps = []
+        positions = []
+        for index, step in enumerate(flow["steps"]):
+            if "caller" in step:
+                step = {**step, "caller": positions[step["caller"]]}
+            positions.append(len(steps))
+            steps.append(step)
+            file = nodes.get(step["node"], {}).get("source", {}).get("template")
+            suggestions = by_site.get((step["node"], file, step["line"], flow["id"], index), set())
+            selected = suggestions.intersection(step.get("candidates", ()))
+            if len(selected) != 1:
+                continue
+            key = selected.pop()
+            dest = nodes[key]
+            repo = dest.get("repository") or graph["metadata"]["scope"].get("repository", "main")
+            file = dest["source"]["template"]
+            if dest.get("repository"):
+                file = file.removeprefix(repo + "/")
+            steps.append(
+                {
+                    "node": key,
+                    "kind": "route" if dest["type"] == "CI::Code::Route" else "infrastructure",
+                    "label": dest["logical_id"],
+                    "status": "inferred",
+                    "file": file,
+                    "line": dest["source"]["line"],
+                    "repository": repo,
+                }
+            )
+        flow["steps"] = steps

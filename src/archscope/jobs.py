@@ -38,6 +38,8 @@ def fingerprint(
     # The CLI accepts explicitly configured templates regardless of extension.
     # Match them during the normal walk so a missing/excluded file, symlink or
     # out-of-scope path can never supply a cache hit or be read by this shortcut.
+    from .app_inventory import recognized
+
     roots = settings.get("roots", []) if isinstance(settings, dict) else None
     if not isinstance(roots, list):
         return None
@@ -81,7 +83,7 @@ def fingerprint(
                     ".ps1",
                     ".sh",
                 }
-                and name != "Dockerfile"
+                and not recognized(f)
                 and f not in required
             ):
                 continue

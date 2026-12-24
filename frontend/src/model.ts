@@ -1,4 +1,5 @@
 import type { Schema } from "./cloudformation";
+import type { Application } from "./sourceAnalysis";
 
 export type Annotation = { label: string; note: string };
 type NodeData = {
@@ -37,6 +38,7 @@ export type Link = {
 import type { Network } from "./network";
 import type { Investigation, ModelStats, Proposal } from "./investigation";
 export type Graph = {
+  application?: Application;
   network?: Network;
   metadata?: { repository_roles?: Record<string, string[]> };
   unmappedEdges?: number;

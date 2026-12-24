@@ -8,6 +8,10 @@ from .adapters import ANALYSIS_ERRORS
 class NoAnalysisTargets(ValueError):
     """Auto-discovery found neither an IaC root nor another supported input."""
 
+    def __init__(self, message, report=None):
+        super().__init__(message)
+        self.report = report
+
 
 def tag(graph, repo):
     for node in graph["nodes"].values():
@@ -44,6 +48,7 @@ def merge(target, part):
     ):
         if key in part:
             target[key].extend(part[key])
+    target.setdefault("_applications", []).extend(part.get("_applications", []))
     if "_source_bindings" in part:
         target.setdefault("_source_bindings", []).extend(part["_source_bindings"])
     for group in ("cfn", "nested_templates"):
@@ -102,6 +107,7 @@ def workspace(base: Path, settings, analyze, preview, *, registered=None, source
         source_map.update({key: path for key, (path, _) in sources.items()})
     combined = None
     problems = []
+    skipped = []
     for name, (directory, item) in sorted(sources.items()):
         if not directory.is_dir():
             raise ValueError("repository missing")
@@ -118,6 +124,8 @@ def workspace(base: Path, settings, analyze, preview, *, registered=None, source
         except NoAnalysisTargets as exc:
             if "roots" in item:
                 raise ValueError("roots") from exc
+            if exc.report:
+                skipped.append({"report": exc.report})
             problems.append({"severity": "warning", "code": "REPOSITORY_EMPTY", "scope": name})
             continue
         except ANALYSIS_ERRORS as exc:
@@ -141,6 +149,7 @@ def workspace(base: Path, settings, analyze, preview, *, registered=None, source
         if all(d["code"] == "REPOSITORY_EMPTY" for d in problems):
             raise NoAnalysisTargets("empty project")
         raise ValueError("no usable repository")
+    combined.setdefault("_applications", []).extend(skipped)
     meta = combined["metadata"]
     meta["scope"].pop("repository")
     meta["repositories"] = sorted(sources)

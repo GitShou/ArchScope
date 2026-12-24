@@ -38,6 +38,8 @@ export function visible(
     lines = lines.filter(
       (x) =>
         x.src ||
+        x.kind?.startsWith("APP_") ||
+        x.parts?.some((p) => p.kind?.startsWith("APP_")) ||
         /^(条件付き )?(起動時|タスク呼び出し|配置候補|環境変数|DB 接続候補|HTTP 接続候補|DATA_ACCESS|TRAFFIC|EVENT|TRIGGER|PUBLISH|HTTP|TCP|UDP|TLS|DB|SQL|サービスDNS|ラベル一致)/.test(
           x.label,
         ),

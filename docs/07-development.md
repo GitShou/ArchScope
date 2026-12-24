@@ -57,9 +57,12 @@ Playwright を Node.js から読み込めて Edge が利用できる環境では
 ```powershell
 node tools/ui-benchmark.cjs --smoke --assets src/archscope/static
 node frontend/tests/editBrowser.cjs
+node frontend/tests/sourceBrowser.cjs
 uv run --frozen python tools/project_smoke.py
 ```
 
-編集の単体操作はメモリー上の画面と模擬 API で確認する。プロジェクトの通し試験は一時フォルダーに合成入力と履歴 DB を作り、ループバック上でビルド済みの画面を操作する。通常の登録内容や認証情報は使わない。
+編集とソース解析の単体操作はメモリー上の画面と模擬 API で確認する。ソース解析ではシーケンス図、候補の表示、定義元への移動、旧履歴の表示を確認する。プロジェクトの通し試験は一時フォルダーに合成入力と履歴 DB を作り、ループバック上でビルド済みの画面を操作する。通常の登録内容や認証情報は使わない。
+
+[ソース解析の統合試験](../tests/test_application.py)は合成のフロントエンド、Express、IaC を一時フォルダーに作成する。起動コマンドは解析入力の文字列として扱う。Docker の実行や外部ネットワークは不要。
 
 レビューには、変更に関係する試験結果、実行条件と未検証範囲を添える。[検証記録の例](10-benchmarks.md#checks-551a7d7)のように、通常試験と実通信、操作確認と性能測定を区別する。

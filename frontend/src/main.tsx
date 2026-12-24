@@ -58,6 +58,8 @@ import {
 import "./investigation.css";
 import type { Annotation, Graph, Link } from "./model";
 import { Projects } from "./projects";
+import { SourcePanel } from "./SourcePanel";
+import { sourceLocation, type SourceStep } from "./sourceAnalysis";
 type Job = {
   job: string;
   run?: number;
@@ -625,6 +627,8 @@ function App() {
     [listFilter, setListFilter] = useState(noFilter),
     [listSort, setListSort] = useState(defaultResourceSort);
   const [extraCards, setExtraCards] = useState<string[]>([]);
+  const [sourceTarget, setSourceTarget] = useState("");
+  const [sourceSite, setSourceSite] = useState<SourceStep>();
   const pick = useCallback((id: string) => {
     setExtraCards([]);
     selectDiagram(id);
@@ -663,6 +667,8 @@ function App() {
       .then((data) => {
         if (alive) {
           setG(data);
+          setSourceTarget("");
+          setSourceSite(undefined);
           setListFilter(noFilter);
           pickStack("");
           if (
@@ -941,6 +947,24 @@ function App() {
       ? ((rows.find((row) => row.id === rowSelection) ?? rows[0])?.id ?? "")
       : selection;
   const n = subset?.nodes[sel];
+  function openSource(step: SourceStep) {
+    if (!step.node || !g?.nodes[step.node]) return;
+    if (repository && repository !== g.nodes[step.node].repository)
+      filterRepo("");
+    setListFilter({ ...noFilter, ids: [step.node] });
+    setSourceSite(step);
+    selectRow(step.node);
+    view(1);
+  }
+  const application = g?.application?.version === 1 ? g.application : undefined;
+  const hasFlow = useMemo(
+    () =>
+      !!n &&
+      !!application?.flows.some((flow) =>
+        flow.steps.some((step) => step.node === n.id),
+      ),
+    [n, application],
+  );
   const selectedCards = n
     ? [sel, ...extraCards.filter((key) => Object.hasOwn(subset!.nodes, key))]
     : [];
@@ -1146,7 +1170,7 @@ function App() {
             ))}
         </div>
       )}
-      <nav>
+      <nav className={snapshot ? undefined : "app-tabs"}>
         {[
           "構成図",
           "リソース一覧",
@@ -1154,11 +1178,13 @@ function App() {
           "診断",
           "AWS 照合",
           "AI 推定",
+          "ソース解析",
         ].map((t, i) =>
-          snapshot && (i === 2 || (shared && i > 1)) ? null : (
+          snapshot && (i === 2 || i === 6 || (shared && i > 1)) ? null : (
             <button
               key={t}
               onClick={() => {
+                if (i === 6) setSourceTarget("");
                 view(i);
                 alert("");
               }}
@@ -1187,7 +1213,7 @@ function App() {
             {dark ? "☀ ライト" : "☾ ダーク"}
           </button>
         )}
-        {g && !shared && editor.available && (
+        {g && tab !== 6 && !shared && editor.available && (
           <details
             className="download"
             onToggle={(event) => setOutputOpen(event.currentTarget.open)}
@@ -1354,23 +1380,41 @@ function App() {
                     "診断",
                     "AWS 照合",
                     "AI 推定",
+                    "ソース解析",
                   ][tab]
                 }
               </h2>
               {tab === 0 && mode === 2 && !snapshot && targetGraph?.network && (
                 <NetworkPanel graph={targetGraph} />
               )}
-              <span>
-                {tab === 1 ? (
-                  <b role="status">
-                    {rows.length} / {nodes.length} 件
-                  </b>
-                ) : (
-                  nodes.length + " リソース"
+              {tab === 6 ? (
+                <span>全リポジトリ</span>
+              ) : (
+                <span>
+                  {tab === 1 ? (
+                    <b role="status">
+                      {rows.length} / {nodes.length} 件
+                    </b>
+                  ) : (
+                    nodes.length + " リソース"
+                  )}
+                  {"　/　"}
+                  {g.code_operations.length} コード操作
+                </span>
+              )}
+              {tab === 0 &&
+                (mode === 3 || mode === 4) &&
+                application &&
+                !snapshot && (
+                  <button
+                    onClick={() => {
+                      setSourceTarget("");
+                      view(6);
+                    }}
+                  >
+                    呼び出し経路を確認（{application.flows.length} 件）
+                  </button>
                 )}
-                {"　/　"}
-                {g.code_operations.length} コード操作
-              </span>
               {tab < 2 && repos.length > 0 && (
                 <select
                   aria-label="リポジトリ"
@@ -1394,7 +1438,7 @@ function App() {
                   ))}
                 </select>
               )}
-              {g.targets && (
+              {tab !== 6 && g.targets && (
                 <select
                   aria-label="AWS 対象"
                   value={targetIndex}
@@ -1822,6 +1866,23 @@ function App() {
                             .join("・")}
                         </p>
                       ) : null}
+                      {tab === 1 && sourceSite?.node === n.id && (
+                        <p>
+                          ソース解析の参照箇所　
+                          <code>{sourceLocation(sourceSite)}</code>
+                        </p>
+                      )}
+                      {hasFlow && !snapshot && (
+                        <button
+                          className="rel"
+                          onClick={() => {
+                            setSourceTarget(n.id);
+                            view(6);
+                          }}
+                        >
+                          関連する処理フローを見る →
+                        </button>
+                      )}
                       {n.schedule_expression && (
                         <p>
                           実行条件　<code>{n.schedule_expression}</code>
@@ -1944,6 +2005,11 @@ function App() {
                                   APP_DATABASE: "DB 接続候補",
                                   APP_HTTP: "HTTP 接続候補",
                                   APP_WRAPPER: "呼び出し候補",
+                                  APP_REQUEST: "HTTP リクエスト候補",
+                                  APP_ROUTE: "API 転送候補",
+                                  APP_STORAGE: "データ操作候補",
+                                  APP_SDK: "AWS SDK 操作候補",
+                                  APP_CALL: "処理の呼び出し候補",
                                 } as Record<string, string>
                               )[edge.kind] || "候補"}
                               の根拠
@@ -2010,6 +2076,15 @@ function App() {
                   )}
                 </aside>
               </main>
+            ) : tab === 6 ? (
+              <SourcePanel
+                key={id}
+                graph={g}
+                target={sourceTarget}
+                clear={() => setSourceTarget("")}
+                open={openSource}
+                review={() => view(5)}
+              />
             ) : (
               <article>
                 {tab === 4 && g.inventory && (
@@ -2175,9 +2250,11 @@ function App() {
                 )}
               </article>
             )}
-            <footer>
-              青は通信、緑はデータ操作、橙は送信、紫はイベント、灰は構成上の関係です。通信実績は未確認です。
-            </footer>
+            {tab !== 6 && (
+              <footer>
+                青は通信、緑はデータ操作、橙は送信、紫はイベント、灰は構成上の関係です。通信実績は未確認です。
+              </footer>
+            )}
           </>
         )
       )}

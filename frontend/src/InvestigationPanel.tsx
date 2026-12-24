@@ -45,6 +45,14 @@ export function actionText(action: string) {
 }
 
 const siteKinds: Record<string, string> = {
+  page: "画面",
+  component: "コンポーネント",
+  hook: "フック",
+  http: "HTTP 呼び出し",
+  proxy: "プロキシ",
+  route: "ルーター",
+  container: "コンテナ",
+  spec: "API 仕様",
   handler: "ハンドラー",
   function: "関数",
   class: "クラス",
@@ -191,6 +199,10 @@ const metrics: Record<string, string> = {
   zones: "AZ",
   healthy: "正常な対象",
   files: "ファイル",
+  configuration_files: "設定ファイル",
+  routes: "API ルート",
+  proxies: "プロキシ",
+  containers: "コンテナ",
   sites: "根拠箇所",
   methods: "メソッド",
   functions: "関数",

@@ -4,7 +4,7 @@ import hashlib
 import json
 from collections import defaultdict
 
-from .investigation_sources import discover_sources
+from .investigation_sources import APP_TARGETS, discover_sources
 
 MAX_SOURCE = 32
 MAX_AWS = 32
@@ -15,8 +15,15 @@ def _site(row):
     return row["from"], row["operation"], row["file"], row["line"]
 
 
+def _call(row):
+    key = (*_site(row), row.get("column"))
+    return (
+        (*key, row["reference"], row.get("step_index")) if row["operation"] in APP_TARGETS else key
+    )
+
+
 def _identity(row):
-    return (*_site(row), row.get("column"), row["to"], row.get("review_edge"))
+    return (*_call(row), row["to"], row.get("review_edge"))
 
 
 def expand_candidates(data: dict, repo, review: bool) -> None:
@@ -155,6 +162,7 @@ def add_inference(data: dict, row: dict, uid: str, evidence: dict, model: str, s
             "file",
             "line",
             "column",
+            "step_index",
             "source_digest",
             "reference",
         )
@@ -188,7 +196,7 @@ def finish_plan(data: dict, reason: str) -> None:
         # Targets are exclusive only for the very same call, not for every
         # use of an operation within a function or on a single source line.
         if not item.get("review_edge"):
-            choices[(*_site(item), item.get("column"))].append(item)
+            choices[_call(item)].append(item)
     report["conflicts"] = 0
     for key, group in choices.items():
         if len({item["to"] for item in group}) < 2:

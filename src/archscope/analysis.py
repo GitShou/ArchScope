@@ -68,13 +68,22 @@ def _analyze_single(base, settings, *, preview=False):
         if "roots" in settings
         else discover(base, scope=scope, cfn_inputs=settings.get("cfn_inputs"))["roots"]
     )
+    from .app_inventory import Inventory
     from .pipeline import extract
 
-    ci, edges, warnings = extract(base, scope, application=True)
-    if not items and not ci:
+    inventory = Inventory(scope[1])
+    ci, edges, warnings = extract(base, scope, application=True, inventory=inventory)
+    unit = inventory.finish(warnings)
+    has_app = (
+        any(unit["server"].get(k) for k in ("routes", "operations", "specs"))
+        or any(unit["client"].get(k) for k in ("pages", "calls"))
+        or unit["deploy"].get("proxies")
+        or unit["report"]["languages"]
+    )
+    if not items and not ci and not has_app:
         from .workspace import NoAnalysisTargets
 
-        raise NoAnalysisTargets("no analysis targets")
+        raise NoAnalysisTargets("no analysis targets", unit["report"])
     for item in items:
         if not isinstance(item, dict) or set(item) - {"region", "parameters", "stack_name"} != {
             "id",
@@ -157,6 +166,7 @@ def _analyze_single(base, settings, *, preview=False):
         result = parse(base, valid, preview=preview, cfn_inputs=inputs)
         result["diagnostics"].extend(problems)
         result["metadata"]["partial"] = True
+    result["_applications"] = [unit]
     result["nodes"].update(ci)
     result["edges"].extend(edges)
     result["diagnostics"].extend(warnings)

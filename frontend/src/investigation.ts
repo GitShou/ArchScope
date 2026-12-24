@@ -3,6 +3,7 @@ import type { Options } from "./settings";
 export type Site = { file: string; line: number; kind?: string };
 export type Proposal = {
   review_edge?: string;
+  reference?: string;
   decision?: "approved" | "rejected" | "pending";
   from: string;
   to: string;
@@ -176,6 +177,8 @@ const reasons: Record<string, string> = {
   UNRESOLVED_CONDITION: "条件を判定できません",
   REFERENCE_UNRESOLVED: "参照先を特定できません",
   INVESTIGATION_SOURCE_LIMIT: "関連ファイル・候補探索の上限",
+  APPLICATION_LIMIT: "アプリの経路数・処理数の上限",
+  APPLICATION_INCOMPLETE: "アプリ解析の上限またはファイルの解析失敗",
   TF_EXPRESSION_UNRESOLVED: "Terraform の式を解決できません",
   WORKFLOW_TARGET_UNRESOLVED: "ワークフローの実行先を特定できません",
   UNSUPPORTED_INTRINSIC: "未対応の組み込み関数",

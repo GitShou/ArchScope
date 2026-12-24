@@ -317,6 +317,52 @@ test("history links action IDs to the correct destination and displays proof cou
   );
 });
 
+test("application source investigation labels stages and numeric facts in Japanese", () => {
+  const kinds = [
+    "page",
+    "component",
+    "hook",
+    "http",
+    "proxy",
+    "route",
+    "container",
+    "spec",
+  ];
+  const sites = kinds.map((kind, i) => ({
+    kind,
+    file: "demo.ts",
+    line: i + 1,
+  }));
+  const data = {
+    ...plan,
+    plan: [{ ...plan.plan[0], sites }],
+    reason: "complete",
+    intent: ["code"],
+    history: [
+      {
+        node: review.from,
+        id: "e0",
+        round: 1,
+        action: "inspect_source",
+        result: {
+          configuration_files: 3,
+          routes: 2,
+          proxies: 1,
+          containers: 0,
+          other: "NEVER_PRINT",
+        },
+      },
+    ],
+  };
+  const html = render("InvestigationHistory", { data, label });
+  assert.match(
+    html,
+    /画面.*コンポーネント.*フック.*HTTP 呼び出し.*プロキシ.*ルーター.*コンテナ.*API 仕様/s,
+  );
+  assert.match(html, /設定ファイル 3.*API ルート 2.*プロキシ 1.*コンテナ 0/s);
+  assert.doesNotMatch(html, /NEVER_PRINT/);
+});
+
 test("preview shows planned evidence and omissions, not filtered rows or credentials", () => {
   const html = render("InvestigationPlan", {
     data: plan,

@@ -11,6 +11,7 @@ Windows / Python 3.12 / Git / uv。初回セットアップには依存取得の
 - 構成図の「ミニマップ」で表示範囲を移動できます。カードを選んで「選択を中央に」を押すと、そのカードが見える位置に移動します。
 - 「TF 個別展開」で、静的に判明した Terraform のインスタンスを個別に表示できます。
 - Web 版の「ネットワーク」図では、対象の設定があるときに「通信経路」を開けます。SG・ACL の規則、経路、DNS と TCP・UDP の許可条件を確認できます。実通信は行いません。
+- Web 版の[ソース解析](docs/04-screen-design.md#source-analysis)では、リポジトリ別の解析状況、前回から増減した接続、画面から API や DB までの呼び出し経路を確認できます。
 - [5サービス12型](docs/08-priority-s.md#static-services)を静的解析に追加しました。AWS から取得する対象は引き続き53型です。
 
 [操作手順](docs/04-screen-design.md#inspect-diagram) ・ [対応範囲と制限](docs/02-spec.md#p1-p4) ・ [レビューと試験](docs/10-benchmarks.md#checks-p1-p4)
@@ -27,6 +28,7 @@ uv run archscope generate --repo examples/orders --preview
 - 既定はJSONのみ。HTMLも生成するには generate に `--dot "C:\Program Files\Graphviz\bin\dot.exe"` のように信頼できるGraphvizの絶対パスを追加します。出力は diagram-output。JSONだけの再実行では前回HTMLは更新されません。
 - 設定を省略すると候補を再帰探索します。CloudFormation は渡されたパラメーターを反映し、親から特定できた子・孫を独立ルートから外します。Terraform は `module` ブロックのローカル参照を使い、コメント内の記述は無視します。動的な参照などで対象を特定できない場合は設定例のようにルートを明示してください。roots.path はrepo基準です。project、repository、environment、root IDは英字開始の英数字・下線・ハイフンで指定します。
 - `edges` は設定上の依存関係も含みます。`code_operations` は Lambda ハンドラーを起点に Python boto3、JavaScript・TypeScript の AWS SDK v3、PHP の AWS SDK の GetItem、PutItem、GetObject、PutObject、SendMessage を検出します。
+- `application` には、Lambda の定義がない Node.js アプリでも、対応する AWS SDK v2・v3 や DB の操作、API の処理フローが入ります。ローカル用の結果にはファイル名、API パス、nginx の転送先などが含まれます。
 - Python の同じディレクトリ内のヘルパー、JS・TS の相対 import、PHP の静的な include・require は一部追跡できます。再代入などで呼び出し先を特定できない操作は確定扱いを避けます。実際の通信や権限は別途確認してください。
 - 読み込みに失敗したルートを除外した場合は診断に記録します。警告時の非ゼロ終了には --fail-on-warning を指定します。
 
@@ -259,6 +261,14 @@ EC2 などを選ぶと、関連付けを特定できた SG などを「配置・
 図の余白をクリックするか、詳細欄の × を押すと選択が解除されます。依存関係の枠とラベルは消え、束ねた矢印と件数は残ります。「影響範囲」では選択したリソースを調査の起点として維持します。
 
 AWS環境がなくても[個人用Codexの検証手順](docs/09-providers.md)で、補助解析・自律調査・模擬RDS照会を確認できます。実推論は `--live` 指定時に限ります。
+
+### 画面から API と配置先をたどる
+
+1. Next.js の画面、Express のバックエンド、IaC が別のリポジトリにある場合は、同じプロジェクトに登録して解析します。対象のアプリやコンテナを起動する必要はありません。
+2. 「ソース解析」→「API と呼び出し経路」でパスを検索します。例えば、`GET /api/users` が nginx で `/users` に書き換わる場合、転送先のサービス名・ポートと Express の待受を確認します。
+3. 「処理フロー」「シーケンス図」で DB や AWS SDK の操作を追います。「仕様・配置の根拠」で OpenAPI、Docker、ECS・EC2 の対応を確認できます。実際の通信や稼働状況は別途確認してください。
+
+経路が出ない場合は「リポジトリ・言語別の内訳と理由」と「診断」を確認します。動的な URL や同名の API が複数ある場合などは、接続先を絞り込めないことがあります。[対応範囲と制限](docs/02-spec.md#source-analysis)も参照してください。
 
 ### PHPアプリケーションをローカルで検証する
 

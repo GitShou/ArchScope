@@ -10,7 +10,9 @@ from .integration_sources import application_signals, docker_builds
 from .operations import scan
 
 
-def extract(base, scope, *, php_files=None, application=False) -> tuple[dict, list, list]:
+def extract(
+    base, scope, *, php_files=None, application=False, inventory=None
+) -> tuple[dict, list, list]:
     services: list = []
     workloads: list = []
     nodes: dict = {}
@@ -76,6 +78,10 @@ def extract(base, scope, *, php_files=None, application=False) -> tuple[dict, li
             if d
             not in {
                 ".git",
+                ".codex",
+                ".next",
+                ".yarn",
+                "coverage",
                 ".aws",
                 ".venv",
                 "node_modules",
@@ -91,28 +97,39 @@ def extract(base, scope, *, php_files=None, application=False) -> tuple[dict, li
         for name in sorted(files):
             path = folder / name
             workflow = folder == base / ".github" / "workflows" and path.suffix in (".yaml", ".yml")
-            if name != "Dockerfile" and path.suffix.lower() not in (
-                ".yaml",
-                ".yml",
-                ".sh",
-                ".ps1",
-                ".js",
-                ".ts",
-                ".py",
-                ".php",
-                ".json",
-                ".sql",
+            rel = path.relative_to(base).as_posix()
+            if inventory is not None and not inventory.include(path, rel):
+                continue
+            if (
+                inventory is None
+                and name != "Dockerfile"
+                and path.suffix.lower()
+                not in (
+                    ".yaml",
+                    ".yml",
+                    ".sh",
+                    ".ps1",
+                    ".js",
+                    ".ts",
+                    ".py",
+                    ".php",
+                    ".json",
+                    ".sql",
+                )
             ):
                 continue
             if path.is_symlink() or not path.is_file():
                 continue
-            rel = path.relative_to(base).as_posix()
             try:
                 if path.stat().st_size > (2097152 if path.suffix.lower() == ".php" else 524288):
+                    if inventory is not None:
+                        inventory.exclude(rel, "ファイル容量の上限")
                     if not workflow and name != "Dockerfile":
                         continue
                     raise ValueError
                 text = path.read_text(encoding="utf-8-sig")
+                if inventory is not None:
+                    inventory.capture(path, rel, text)
                 if path.suffix.lower() in {".sh", ".ps1"} and "docker" in text:
                     for target, build in docker_builds(rel, text):
                         images.setdefault(target, []).append(build)

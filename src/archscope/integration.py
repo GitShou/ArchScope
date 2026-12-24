@@ -22,6 +22,9 @@ def _server(value):
         and value.value.attribute
         in {
             "Endpoint.Address",
+            "PrimaryEndPoint.Address",
+            "ReaderEndPoint.Address",
+            "RedisEndpoint.Address",
             "Endpoint",
             "ReadEndpoint.Address",
             "DNSName",
@@ -43,6 +46,10 @@ def startup_hints(node, script, line):
     """Only inspect selected startup text. Never keep a clone URL or command body."""
     if node.get("state") != "true":
         return
+    from .app_deployment import startup_images
+
+    if images := startup_images(script, line):
+        node.setdefault("_app_hints", {}).setdefault("images", {}).update(images)
     frameworks = []
     if re.search(r"(?m)^\s*(?:sudo\s+)?(?:/\S*/)?wp\s+core\s+(?:download|config)\b", script):
         frameworks.append("WordPress")
@@ -69,6 +76,21 @@ def infrastructure_hints(graph, result):
         kind = node["type"]
         props = resource.evaluated_properties
         facts = {}
+        engine = _string(props.property("Engine") or props.property("engine")).lower()
+        if engine and kind.startswith(("AWS::RDS::", "AWS::ElastiCache::")):
+            facts["engine"] = (
+                engine
+                if engine in {"postgres", "aurora-postgresql", "redis", "valkey"}
+                else "other"
+            )
+        name_keys = {
+            "AWS::S3::Bucket": ("BucketName", "bucket"),
+            "AWS::DynamoDB::Table": ("TableName", "name"),
+            "AWS::SQS::Queue": ("QueueName", "name"),
+        }
+        for prop in name_keys.get(kind, ()):
+            if literal := _string(props.property(prop)):
+                facts["physical_token"] = token(literal)
         if kind == "AWS::Lambda::Function":
             handler = props.property("Handler") or props.property("handler")
             runtime = props.property("Runtime") or props.property("runtime")
@@ -102,6 +124,45 @@ def infrastructure_hints(graph, result):
                         facts.setdefault("images", {})[token(_string(image))] = (
                             image.source.line if image.source else None
                         )
+                        environment = container.property("Environment")
+                        variables = {}
+                        facts.setdefault("container_env", {}).setdefault(
+                            token(_string(image)), []
+                        ).append(variables)
+                        if environment and environment.kind == "array":
+                            for binding in environment.value:
+                                name = _string(binding.property("Name"))
+                                value = binding.property("Value")
+                                if not name or re.search(
+                                    "pass|secret|token|key|credential", name, re.IGNORECASE
+                                ):
+                                    continue
+                                selector = token(name)
+                                if (
+                                    selector in variables
+                                    or not value
+                                    or value.state != "true"
+                                    or value.kind != "resource_attribute"
+                                ):
+                                    variables[selector] = None
+                                    continue
+                                target = value.value.resource_id
+                                resource_type = result["nodes"].get(target, {}).get("type", "")
+                                if resource_type.startswith(
+                                    ("AWS::RDS::", "AWS::DocDB::", "AWS::ElastiCache::")
+                                ):
+                                    target = _server(value)
+                                elif value.value.attribute is not None and not (
+                                    value.value.attribute == "Arn"
+                                    and resource_type
+                                    in {
+                                        "AWS::Lambda::Function",
+                                        "AWS::SNS::Topic",
+                                        "AWS::StepFunctions::StateMachine",
+                                    }
+                                ):
+                                    target = None
+                                variables[selector] = target
         elif kind == "AWS::Route53::RecordSet":
             target = props.property("AliasTarget")
             records = props.property("ResourceRecords")
@@ -299,6 +360,9 @@ def integrate(graph):
             and "framework" not in nodes[key]
         ):
             del nodes[key]
+    from .application import assemble
+
+    assemble(graph, facts, roles)
     if "repositories" in graph["metadata"]:
         graph["metadata"]["repository_roles"] = {
             key: sorted(group) for key, group in sorted(roles.items())

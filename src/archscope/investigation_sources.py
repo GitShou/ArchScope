@@ -16,14 +16,43 @@ _APP = {
     "APP_HTTP": "AppHTTP",
     "APP_WRAPPER": "AppWrapper",
 }
-APP_OPERATIONS = frozenset(_APP.values())
+_APP.update(
+    {
+        "APP_REQUEST": "AppRequest",
+        "APP_ROUTE": "AppRoute",
+        "APP_STORAGE": "AppStorage",
+        "APP_SDK": "AppSdk",
+        "APP_CALL": "AppCall",
+    }
+)
+_QUESTIONS = {
+    "database": "AppDatabaseTarget",
+    "sdk": "AppSdkTarget",
+    "http": "AppApiTarget",
+    "proxy": "AppApiTarget",
+}
+APP_TARGETS = frozenset(_QUESTIONS.values())
+APP_OPERATIONS = frozenset(_APP.values()) | APP_TARGETS
 _MAX_ROWS = 32
 _MAX_FILES = 96
 _MAX_BYTES = 8 * 1024**2
 _MAX_SITES = 20
 _MAX_STEPS = 512
 _MAX_DEPTH = 6
+_STAGES = {
+    "page",
+    "component",
+    "hook",
+    "http",
+    "proxy",
+    "route",
+    "container",
+    "handler",
+    "function",
+    "spec",
+}
 _KINDS = {
+    *_STAGES,
     "source",
     "target",
     "via",
@@ -36,7 +65,24 @@ _KINDS = {
     "sdk",
     "binding",
 }
-_FILES = {".py", ".js", ".ts", ".php", ".tf", ".yaml", ".yml", ".json", ".template", ".ps1", ".sh"}
+_FILES = {
+    ".tsx",
+    ".jsx",
+    ".mjs",
+    ".cjs",
+    ".conf",
+    ".py",
+    ".js",
+    ".ts",
+    ".php",
+    ".tf",
+    ".yaml",
+    ".yml",
+    ".json",
+    ".template",
+    ".ps1",
+    ".sh",
+}
 _DENIED = {"node_modules", "build", "dist", "diagram-output", "__pycache__"}
 
 
@@ -153,10 +199,17 @@ class _Files:
             return self.cache[file]
         self.spend()
         path = self.path(file)
-        if path.suffix.lower() not in _FILES and path.name != "Dockerfile":
+        if (
+            path.suffix.lower() not in _FILES
+            and path.name != "Dockerfile"
+            and not path.name.startswith("Dockerfile.")
+        ):
             raise ValueError
         limit = min(
-            2**20 if path.suffix.lower() in {".py", ".js", ".ts", ".php"} else 2**21, self.remaining
+            2**20
+            if path.suffix.lower() in {".py", ".js", ".ts", ".php", ".tsx", ".jsx", ".mjs", ".cjs"}
+            else 2**21,
+            self.remaining,
         )
         if not path.is_file():
             raise ValueError
@@ -215,6 +268,7 @@ def _receipt(row):
         "source_digest",
         "sites",
         "column",
+        "step_index",
         "review_edge",
         "conditional",
     )
@@ -550,6 +604,77 @@ def _sdk(data, files, entries):
             continue
 
 
+def _unresolved(data, files):
+    """Only investigate targets already constrained by service type or HTTP path."""
+    nodes = data["nodes"]
+    seen = set()
+    for flow in data.get("application", {}).get("flows", ()):
+        for index, step in enumerate(flow["steps"]):
+            kind = step["kind"]
+            op = _QUESTIONS.get(kind)
+            if op and step["status"] == "unresolved":
+                for b in step.get("candidates", ()):
+                    a = step["node"]
+                    tag = a, b, op, step["file"], step["line"], flow["id"], index
+                    if tag in seen or not _active(nodes, a) or not _active(nodes, b):
+                        continue
+                    seen.add(tag)
+                    if len(seen) > _MAX_ROWS or files.steps <= 0:
+                        files.limited = True
+                        return
+                    try:
+                        sites = []
+                        chain = set()
+                        parent = step.get("caller")
+                        while parent is not None and 0 <= parent < index and parent not in chain:
+                            chain.add(parent)
+                            parent = flow["steps"][parent].get("caller")
+                        # Only prune siblings inside Express. Client functions are already
+                        # on the selected path, including loaders that precede HTTP.
+                        route_index = min(chain, default=index)
+                        trail = [
+                            prior
+                            for k, prior in enumerate(flow["steps"][:index])
+                            if prior["kind"] in _STAGES
+                            and (
+                                prior["kind"] not in {"handler", "function"}
+                                or k in chain
+                                or k < route_index
+                            )
+                        ]
+                        # Preserve every referenced file, including nginx upstreams.
+                        # Multiple rows in one config are covered by the same file digest.
+                        seen_files = set()
+                        for previous in [*trail, step]:
+                            role = previous["kind"]
+                            refs = previous.get("sites") or (
+                                [previous] if previous is not step else []
+                            )
+                            for site in refs:
+                                name = site["file"]
+                                if isinstance(files.repo, dict):
+                                    name = previous["repository"] + "/" + name
+                                if role in {"container", "proxy"} and (name, role) in seen_files:
+                                    continue
+                                seen_files.add((name, role))
+                                sites.append(files.site(name, site["line"], role))
+                        main = files.site(nodes[a]["source"]["template"], step["line"], "source")
+                        dest = nodes[b]["source"]
+                        target = files.site(dest["template"], dest["line"], "target")
+                        yield _candidate(
+                            a,
+                            b,
+                            op,
+                            flow["id"],
+                            [*sites, main, target],
+                            main,
+                            conditional=True,
+                            step_index=index,
+                        )
+                    except _ERRORS:
+                        continue
+
+
 def discover_sources(
     data: dict, repo: Path | dict[str, Path], *, limits: list[str] | None = None
 ) -> list[dict]:
@@ -574,6 +699,7 @@ def discover_sources(
         if file.endswith(".py"):
             key = data["nodes"].get(row["from"], {}).get("repository")
             entries[row["from"]].add((file, key + "/" if key else ""))
+    additions = list(_unresolved(data, files))
     for edge in data.get("edges", ()):
         if edge.get("kind") not in _APP:
             continue
@@ -588,7 +714,7 @@ def discover_sources(
         if edge.get("rule_id") == "app.handler":
             key = data["nodes"][app["from"]].get("repository")
             entries[app["to"]].add((app["file"], key + "/" if key else ""))
-    result = []
+    result = additions
     for item in _sdk(data, files, entries):
         key = item["from"], item["operation"], item["file"], item["line"], item["to"]
         if (*key, None) not in seen and (*key, item["column"]) not in seen:
@@ -632,6 +758,22 @@ def inspect_related(repo: Path | dict[str, Path], row: dict) -> dict:
             if op not in APP_OPERATIONS:
                 raise ValueError
             return {**info, "conditional": True}
+        if op in _QUESTIONS.values():
+            if [s["kind"] for s in sites[-2:]] != ["source", "target"]:
+                raise ValueError
+            return {
+                **info,
+                "conditional": True,
+                "functions": sum(s["kind"] in {"function", "handler"} for s in sites),
+                "routes": sum(s["kind"] == "route" for s in sites),
+                "proxies": sum(s["kind"] == "proxy" for s in sites),
+                "containers": sum(s["kind"] == "container" for s in sites),
+                "configuration_files": sum(
+                    Path(f).suffix.lower() in {".json", ".yaml", ".yml", ".conf", ".tf"}
+                    or Path(f).name.startswith("Dockerfile")
+                    for f in files.cache
+                ),
+            }
         if sites[-1]["kind"] != "sdk":
             raise ValueError
         # A newly added package can make a previously unique import ambiguous
