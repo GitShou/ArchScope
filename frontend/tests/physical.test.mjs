@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
 import { createRequire } from "node:module";
-import { awsPhysical, settingsFor } from "../src/physical.ts";
+import { physicalView, componentLabel, settingsFor } from "../src/physical.ts";
 import { detail } from "../src/levels.ts";
 
 // Load the same TSX layout functions as the browser, using the real ELK router.
@@ -76,7 +76,7 @@ test("AWS placement uses hidden network settings and keeps SG and role in the in
   edge(g, "sg", "db", "ASSOCIATION");
   edge(g, "web", "s3", "CONFIG_REFERENCE");
   const original = structuredClone(g),
-    display = awsPhysical(g),
+    display = physicalView(g, "aws"),
     paths = groups(display, g);
   assert.deepEqual(Object.keys(display.nodes), ["web", "db", "igw", "s3"]);
   assert.deepEqual(display.edges, []);
@@ -97,8 +97,8 @@ test("AWS placement uses hidden network settings and keeps SG and role in the in
     Object.keys(display.nodes).sort(),
   );
   assert.deepEqual(g, original);
-  for (const level of [3, 4])
-    assert.ok(detail({ nodes: g.nodes, lines: [] }, level).nodes.sg);
+  assert.deepEqual(physicalView(g, "system"), display);
+  assert.ok(detail({ nodes: g.nodes, lines: [] }, 4).nodes.sg);
 });
 
 test("only registered targets complete the ALB route, conditionals survive", () => {
@@ -116,7 +116,8 @@ test("only registered targets complete the ALB route, conditionals survive", () 
   ref(g, "tg", "web", "Targets/0/Id");
   ref(g, "asg", "tg", "TargetGroupARNs/0");
   ref(g, "tg", "other", "Targets/1/Id", "unresolved");
-  const result = awsPhysical(g);
+  const result = physicalView(g, "aws");
+  assert.deepEqual(physicalView(g, "system").edges, result.edges);
   assert.deepEqual(
     result.edges.map((e) => [e.source_id, e.target_id, e.status, e.via]),
     [
@@ -125,7 +126,7 @@ test("only registered targets complete the ALB route, conditionals survive", () 
     ],
   );
   g.edges[1].status = "inactive";
-  assert.equal(awsPhysical(g).edges.length, 0);
+  assert.equal(physicalView(g, "aws").edges.length, 0);
 });
 
 test("API forwarding stops at the function, preserves data access and ignores cycles", () => {
@@ -142,7 +143,7 @@ test("API forwarding stops at the function, preserves data access and ignores cy
   edge(g, "integration", "fn");
   edge(g, "fn", "db", "DATA_ACCESS");
   assert.deepEqual(
-    awsPhysical(g).edges.map((e) => [e.source_id, e.target_id, e.kind]),
+    physicalView(g, "aws").edges.map((e) => [e.source_id, e.target_id, e.kind]),
     [
       ["api", "fn", "TRAFFIC"],
       ["fn", "db", "DATA_ACCESS"],
@@ -164,7 +165,7 @@ test("shared subnets do not duplicate an ALB or place it in one AZ", async () =>
   }
   ref(g, "web", "a", "SubnetId");
   edge(g, "lb", "web");
-  const paths = groups(awsPhysical(g), g);
+  const paths = groups(physicalView(g, "aws"), g);
   assert.deepEqual(
     paths.lb.map((x) => x[0]),
     ["Account", "VPC", "Subnets"],
@@ -186,10 +187,104 @@ test("network-only diagrams retain boundaries without falling back to configurat
     sg: "EC2::SecurityGroup",
   });
   ref(g, "sub", "vpc", "VpcId");
-  const view = await arrange(groups(awsPhysical(g), g), [], true);
+  const view = await arrange(groups(physicalView(g, "aws"), g), [], true);
   assert.deepEqual(view.pos, {});
   assert.deepEqual(
     view.frames.map((f) => f.kind),
     ["Account", "VPC", "Subnet"],
   );
+});
+
+test("system keeps external and on-premises paths outside AWS without configuration or build steps", async () => {
+  const g = graph({
+    vpc: "EC2::VPC",
+    sub: "EC2::Subnet",
+    web: "EC2::Instance",
+    sg: "EC2::SecurityGroup",
+    policy: "IAM::Policy",
+    r: "EC2::RouteTable",
+  });
+  for (const [id, type] of Object.entries({
+    office: "OnPrem::Server::Host",
+    partner: "External::Manual::System",
+    api: "CI::Endpoint::HTTP",
+    db: "CI::Endpoint::DB",
+    svc: "CI::Kubernetes::Service",
+    pod: "CI::Kubernetes::Deployment",
+    code: "CI::Code::Source",
+    config: "CI::Code::Config",
+    sql: "CI::Endpoint::SQL",
+    job: "CI::GitHub::Job",
+    secret: "CI::Kubernetes::Secret",
+  }))
+    g.nodes[id] = { id, type, logical_id: id, state: "true" };
+  ref(g, "sub", "vpc", "VpcId");
+  ref(g, "web", "sub", "SubnetId");
+  edge(g, "office", "web", "TRAFFIC");
+  edge(g, "web", "sg", "ASSOCIATION");
+  edge(g, "web", "partner", "DEPENDENCY");
+  edge(g, "web", "api", "HTTP", "conditional");
+  edge(g, "web", "db", "DB");
+  edge(g, "api", "svc", "SERVICE_DNS", "conditional");
+  edge(g, "svc", "pod", "SELECTOR", "conditional");
+  edge(g, "partner", "web", "TRAFFIC", "inactive");
+  edge(g, "code", "sql", "SQL");
+  const source = structuredClone(g);
+  const system = physicalView(g, "system"),
+    aws = physicalView(g, "aws");
+  assert.deepEqual(Object.keys(aws.nodes), ["web"]);
+  assert.deepEqual(aws.edges, []);
+  assert.deepEqual(Object.keys(system.nodes), [
+    "web",
+    "office",
+    "partner",
+    "api",
+    "db",
+    "svc",
+    "pod",
+  ]);
+  assert.deepEqual(
+    system.edges.map((e) => [e.source_id, e.target_id, e.kind, e.status]),
+    [
+      ["web", "api", "HTTP", "conditional"],
+      ["web", "db", "DB", "confirmed"],
+      ["office", "web", "TRAFFIC", "confirmed"],
+      ["api", "svc", "SERVICE_DNS", "conditional"],
+    ],
+  );
+  assert.equal(componentLabel(system.nodes.partner), "外部システム");
+  assert.equal(componentLabel(system.nodes.db), "DB 接続先");
+  const paths = groups(system, g);
+  assert.deepEqual(paths.web, groups(aws, g).web);
+  for (const id of ["office", "partner", "api", "db"])
+    assert.deepEqual(paths[id], []);
+  assert.deepEqual(
+    paths.svc.map((x) => x[0]),
+    ["Kubernetes"],
+  );
+  const view = await arrange(
+    paths,
+    system.edges.map((e) => ({ a: e.source_id, b: e.target_id })),
+    true,
+  );
+  assert.equal(view.paths.length, 4);
+  assert.deepEqual(
+    Object.keys(view.pos).sort(),
+    Object.keys(system.nodes).sort(),
+  );
+  assert.deepEqual(g, source);
+});
+
+test("system physical view does not fall back to settings or invent an AWS frame", async () => {
+  const g = graph({ sg: "EC2::SecurityGroup", role: "IAM::Role" });
+  assert.deepEqual(physicalView(g, "system").nodes, {});
+  g.nodes.erp = {
+    id: "erp",
+    logical_id: "ERP",
+    type: "External::Manual::System",
+  };
+  const system = physicalView(g, "system");
+  assert.deepEqual(Object.keys(system.nodes), ["erp"]);
+  const view = await arrange(groups(system, g), [], true);
+  assert.deepEqual(view.frames, []);
 });

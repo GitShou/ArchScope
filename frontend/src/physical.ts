@@ -3,7 +3,7 @@ import type { Graph } from "./main";
 type Edge = Graph["edges"][number];
 type Item = Graph["nodes"][string];
 
-// Only independently deployed components belong on the AWS placement diagram.
+// Both physical views use the same AWS components and forwarding paths.
 const components: Record<string, RegExp> = {
   EC2: /^(Instance|NatGateway|InternetGateway|EgressOnlyInternetGateway|VPCEndpoint|TransitGateway|VPNGateway|VPNConnection|CustomerGateway|VPCPeeringConnection|ClientVpnEndpoint)$/,
   ElasticLoadBalancing: /^LoadBalancer$/,
@@ -59,17 +59,29 @@ const flow = new Set([
 ]);
 const group = "AWS::ElasticLoadBalancingV2::TargetGroup";
 
-export function awsPhysical(g: Graph): Graph {
+const systemComponent =
+  /^(External::|OnPrem::|Manual::Group::|CI::Endpoint::(HTTP|DB)$|CI::Kubernetes::(Deployment|Service|DaemonSet|StatefulSet|Pod|Job|Ingress|CronJob)$)/;
+const systemFlow = new Set(["HTTP", "DB", "TCP", "UDP", "TLS"]);
+
+export function physicalView(g: Graph, scope: "system" | "aws"): Graph {
   const bySource = new Map<string, Edge[]>();
   const flows = g.edges.filter(
-    (e) => e.status !== "inactive" && flow.has(e.kind),
+    (e) =>
+      e.status !== "inactive" &&
+      (flow.has(e.kind) ||
+        (scope === "system" &&
+          systemFlow.has(e.kind) &&
+          [e.source_id, e.target_id].some((id) =>
+            systemComponent.test(g.nodes[id]?.type || ""),
+          ))),
   );
   const monitored = new Set(flows.flatMap((e) => [e.source_id, e.target_id]));
   for (const op of g.code_operations) monitored.add(op.to);
   const nodes = Object.fromEntries(
     Object.entries(g.nodes).filter(([id, n]) => {
       const [provider, service, kind] = n.type.split("::");
-      if (provider !== "AWS") return false;
+      if (provider !== "AWS")
+        return scope === "system" && systemComponent.test(n.type);
       if (service === "Logs" || service === "CloudWatch")
         return monitored.has(id);
       return (
@@ -181,7 +193,12 @@ export function settingsFor(g: Graph, id: string) {
 }
 
 export function componentLabel(n: Item) {
-  const [, service, kind] = n.type.split("::");
+  const [provider, service, kind] = n.type.split("::");
+  if (provider === "External") return "外部システム";
+  if (provider === "OnPrem") return "オンプレミス";
+  if (provider === "Manual") return "グループ";
+  if (provider === "CI" && service === "Endpoint") return kind + " 接続先";
+  if (provider === "CI" && service === "Kubernetes") return kind;
   if (service === "ElasticLoadBalancingV2" && kind === "LoadBalancer")
     switch (n.expected?.Type) {
       case "application":

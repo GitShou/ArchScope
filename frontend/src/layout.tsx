@@ -81,6 +81,15 @@ export function groups(g: Graph, placement?: Graph) {
       paths[id] = [["Summary", "サービス別"]];
       continue;
     }
+    if (placement && !n.type.startsWith("AWS::")) {
+      // A connection endpoint alone gives no evidence of deployment inside AWS.
+      paths[id] = n.manualGroup
+        ? [["Group", n.manualGroup]]
+        : n.type.startsWith("CI::Kubernetes::")
+          ? [["Kubernetes", ""]]
+          : [];
+      continue;
+    }
     if (/^CI::(Code|Endpoint|Kubernetes)::/.test(n.type)) {
       paths[id] = [["Application", n.type.split("::")[1]]];
       continue;
@@ -443,7 +452,7 @@ export function Frames({
                   : f.kind === "Public" || f.kind === "Private"
                     ? f.kind + " Subnet"
                     : f.kind}
-                {["AWS Account", "Region"].includes(f.label)
+                {!f.label || ["AWS Account", "Region"].includes(f.label)
                   ? ""
                   : " · " + f.label.slice(0, 24)}
               </text>

@@ -1,4 +1,4 @@
-import { awsPhysical, componentLabel, settingsFor } from "./physical";
+import { physicalView, componentLabel, settingsFor } from "./physical";
 import { shortLabel, project, type Level } from "./share";
 import {
   downloadHtml,
@@ -245,6 +245,42 @@ function links(g: Graph, dep: boolean): Link[] {
   ].filter((e) => g.nodes[e.a] && g.nodes[e.b]);
 }
 import { applicationGrid, detail, levels, layered, tiers } from "./levels";
+function SystemIcon({ type }: { type: string }) {
+  const database = type === "CI::Endpoint::DB";
+  const workload = type.startsWith("CI::Kubernetes::");
+  return (
+    <g
+      transform="translate(78 1)"
+      fill="none"
+      stroke="white"
+      strokeWidth="1.8"
+      strokeLinejoin="round"
+    >
+      <rect
+        width="44"
+        height="44"
+        rx="8"
+        stroke="none"
+        fill={workload ? "#3569b8" : database ? "#326b80" : "#465974"}
+      />
+      {database ? (
+        <>
+          <ellipse cx="22" cy="13" rx="11" ry="4" />
+          <path d="M11 13v18a11 4 0 0 0 22 0V13M11 22a11 4 0 0 0 22 0" />
+        </>
+      ) : workload ? (
+        <path d="M22 8 34 15v14L22 36 10 29V15ZM10 15l12 7 12-7M22 22v14" />
+      ) : (
+        <>
+          <circle cx="22" cy="22" r="13" />
+          <ellipse cx="22" cy="22" rx="6" ry="13" />
+          <path d="M9 22h26M11 15h22M11 29h22" />
+        </>
+      )}
+    </g>
+  );
+}
+
 function Diagram({
   placement,
   depth,
@@ -455,6 +491,8 @@ function Diagram({
                       height="44"
                       href={icon(n.type)}
                     />
+                  ) : !n.type.startsWith("AWS::") ? (
+                    <SystemIcon type={n.type} />
                   ) : (
                     <rect
                       x="80"
@@ -732,8 +770,9 @@ function App() {
   const [nearby, includeNearby] = useState(initial?.nearby ?? false);
   const [narrow, narrowBy] = useState(initial?.narrow ?? "");
   const hidden = new Set(editor.data.hidden);
+  const physical = depth === 3 && mode <= 1;
   const placement =
-    mode === 1 && depth === 3 && !narrow && source
+    physical && !narrow && source
       ? {
           ...source,
           nodes: Object.fromEntries(
@@ -741,7 +780,9 @@ function App() {
           ),
         }
       : undefined;
-  const viewSource = placement ? awsPhysical(placement) : source;
+  const viewSource = placement
+    ? physicalView(placement, mode === 0 ? "system" : "aws")
+    : source;
   const initialView =
     viewSource &&
     visible(
@@ -755,7 +796,7 @@ function App() {
     initialView && source && tab === 0
       ? editor.apply({ ...source, nodes: initialView.nodes }, initialView.lines)
       : initialView;
-  // AWS physical projection already chose its components before applying manual edits.
+  // The physical projection already chose its components before applying manual edits.
   const reduced =
     edited && tab === 0
       ? placement
@@ -1265,8 +1306,11 @@ function App() {
                   <small>
                     {nodes.length} 表示 ／{" "}
                     {placement
-                      ? Object.values(placement.nodes).filter((x) =>
-                          x.type.startsWith("AWS::"),
+                      ? Object.values(placement.nodes).filter(
+                          (x) => mode === 0 || x.type.startsWith("AWS::"),
+                        ).length +
+                        Object.keys(editor.data.external || {}).filter(
+                          (id) => !hidden.has(id) && !placement.nodes[id],
                         ).length
                       : Object.keys(edited?.nodes || {}).length}{" "}
                     件
@@ -1361,35 +1405,32 @@ function App() {
                   推定を表示
                 </label>
               )}
-              {tab === 0 &&
-                ((mode === 1 && depth === 3) ||
-                  repoNodes.length > 15 ||
-                  narrow) && (
-                  <>
-                    <input
-                      type="search"
-                      aria-label="図を絞り込み"
-                      placeholder="論理名・種類・定義元を検索"
-                      value={narrow}
-                      onChange={(e) => narrowBy(e.target.value)}
-                    />
-                    {narrow && (
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={nearby}
-                          onChange={(e) => includeNearby(e.target.checked)}
-                        />
-                        直接の接続先も表示
-                      </label>
-                    )}
-                    {filtered?.summary && (
-                      <small>
-                        {filtered.total} 件を集約中（250件以下で詳細表示）
-                      </small>
-                    )}
-                  </>
-                )}
+              {tab === 0 && (physical || repoNodes.length > 15 || narrow) && (
+                <>
+                  <input
+                    type="search"
+                    aria-label="図を絞り込み"
+                    placeholder="論理名・種類・定義元を検索"
+                    value={narrow}
+                    onChange={(e) => narrowBy(e.target.value)}
+                  />
+                  {narrow && (
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={nearby}
+                        onChange={(e) => includeNearby(e.target.checked)}
+                      />
+                      直接の接続先も表示
+                    </label>
+                  )}
+                  {filtered?.summary && (
+                    <small>
+                      {filtered.total} 件を集約中（250件以下で詳細表示）
+                    </small>
+                  )}
+                </>
+              )}
               {tab === 0 &&
                 !filtered?.summary &&
                 depth !== 1 &&
