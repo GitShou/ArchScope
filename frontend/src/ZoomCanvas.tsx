@@ -23,9 +23,11 @@ export function captureCamera() {
 export function ZoomCanvas({
   children,
   camera,
+  onBackgroundClick,
 }: {
   children: ReactNode;
   camera?: Camera;
+  onBackgroundClick?: () => void;
 }) {
   const diagram = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
@@ -33,6 +35,7 @@ export function ZoomCanvas({
 
   const pan = useRef<{
     id: number;
+    moved: boolean;
     x: number;
     y: number;
     left: number;
@@ -59,6 +62,7 @@ export function ZoomCanvas({
     const image = el.querySelector("svg")!.getBoundingClientRect();
     pan.current = {
       id: e.pointerId,
+      moved: false,
       x: e.clientX,
       y: e.clientY,
       left: image.left - frame.left,
@@ -72,6 +76,7 @@ export function ZoomCanvas({
     if (!drag || drag.id !== e.pointerId) return;
     const el = e.currentTarget;
     const frame = el.getBoundingClientRect();
+    if (e.clientX !== drag.x || e.clientY !== drag.y) drag.moved = true;
     // Track exact origins instead of accumulating the browser's subpixel rounding.
     const x = panAxis(frame.width, drag.left, e.clientX - drag.x, zoom.current);
     const y = panAxis(frame.height, drag.top, e.clientY - drag.y, zoom.current);
@@ -84,8 +89,11 @@ export function ZoomCanvas({
 
   function endPan(e: PointerEvent<HTMLDivElement>) {
     if (pan.current?.id !== e.pointerId) return;
+    const clicked =
+      e.type === "pointerup" && e.button === 0 && !pan.current.moved;
     pan.current = null;
     delete e.currentTarget.dataset.panning;
+    if (clicked) onBackgroundClick?.();
   }
 
   function resize(factor: number, pointer?: WheelEvent) {

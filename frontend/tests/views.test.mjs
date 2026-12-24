@@ -31,3 +31,13 @@ const result=overview({nodes,lines},"api",true)
 assert.deepEqual(Object.keys(result.nodes).sort(),["api","db","start"])
 assert.equal(result.lines.length,2)
 })
+
+test("impact view can trace a default root without requiring a selected card", () => {
+  const nodes = Object.fromEntries(["unused", "api", "db"].map(id=>[id,{id}]));
+  const lines = [{a:"api",b:"db"}];
+  const graph = {nodes,code_operations:[{from:"api"}]};
+  assert.deepEqual(Object.keys(visible(graph,lines,10,"").nodes),["api","db"]);
+  assert.deepEqual(Object.keys(visible(graph,lines,10,"unused").nodes),["unused"]);
+  assert.deepEqual(Object.keys(visible({nodes},lines,10,"").nodes),["unused"]);
+  assert.deepEqual(visible({nodes:{}},[],10,"").nodes,{});
+});

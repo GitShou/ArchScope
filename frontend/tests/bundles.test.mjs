@@ -24,7 +24,7 @@ function trunks(bundle) {
 test("many incoming lines have individual branches, one arrow and a source outline", () => {
   const { lines, layout } = fixture(15),
     before = structuredClone({ lines, layout });
-  const result = bundleRoutes(layout, lines);
+  const result = bundleRoutes(layout, lines, "db");
   const [common] = trunks(result);
   assert.equal(trunks(result).length, 1);
   assert.equal(common.count, 15);
@@ -41,10 +41,10 @@ test("many incoming lines have individual branches, one arrow and a source outli
 });
 test("moving either end reroutes the shared arrow, including vertical and reverse approaches", () => {
   const { lines, layout } = fixture(4);
-  const before = bundleRoutes(layout, lines);
+  const before = bundleRoutes(layout, lines, "db");
   layout.pos.src0 = { x: 130, y: 20 };
   layout.pos.db = { x: 540, y: 310 };
-  const after = bundleRoutes(layout, lines);
+  const after = bundleRoutes(layout, lines, "db");
   assert.notDeepEqual(after.outlines, before.outlines);
   assert.deepEqual(after.branches.get(0).path[0], { x: 330, y: 63 });
   assert.deepEqual(trunks(after)[0].arrow[1], { x: 540, y: 353 });
@@ -98,19 +98,19 @@ test("unrelated endpoints, parallel copies and incompatible line styles never me
 test("avoid routing across unrelated cards or enclosing them in the source frame", () => {
   const { lines, layout } = fixture(5);
   layout.pos.block = { x: 250, y: 50 };
-  const result = bundleRoutes(layout, lines);
+  const result = bundleRoutes(layout, lines, "db");
   assert.equal(result.branches.has(0), false);
   assert.equal(trunks(result)[0].count, 4);
   delete layout.pos.block;
   layout.pos.src4.y += 140;
   layout.pos.other = { x: 20, y: 570 };
-  assert.equal(bundleRoutes(layout, lines).outlines.length, 0);
+  assert.equal(bundleRoutes(layout, lines, "db").outlines.length, 0);
   delete layout.pos.other;
   layout.frames = [
     { id: "zone1", x: 0, y: 0, w: 240, h: 290 },
     { id: "zone2", x: 0, y: 295, w: 240, h: 540 },
   ];
-  assert.equal(bundleRoutes(layout, lines).outlines.length, 2);
+  assert.equal(bundleRoutes(layout, lines, "db").outlines.length, 2);
 });
 
 test("selection shows incoming, outgoing and dual roles without changing edge direction", () => {
@@ -129,13 +129,41 @@ test("two shared destinations keep separate junctions and source ports", () => {
   layout.pos.other = { x: 460, y: 510 };
   lines.push(...lines.map((l) => ({ ...l, b: "other" })));
   layout.paths.push(...layout.paths);
-  const grouped = bundleRoutes(layout, lines);
+  const grouped = bundleRoutes(layout, lines, "db");
   const [db, other] = trunks(grouped);
   assert.notEqual(db.rail[0].x, other.rail[0].x);
   assert.notEqual(
     grouped.branches.get(0).path[0].y,
     grouped.branches.get(5).path[0].y,
   );
-  assert.equal(grouped.targets.size, 2);
+  assert.deepEqual([...grouped.targets], ["db"]);
   assert.equal(grouped.outlines.length, 1);
+});
+
+test("without a visible selection all role markers stay hidden even when arrows are bundled", () => {
+  const { layout, lines } = fixture(6);
+  const focused = bundleRoutes(layout, lines, "db");
+  assert.equal(trunks(focused)[0].count, 6);
+  for (const selected of [undefined, "", "not-visible"]) {
+    const result = bundleRoutes(layout, lines, selected);
+    assert.deepEqual(result.branches, focused.branches);
+    assert.equal(result.sources.size, 0);
+    assert.equal(result.targets.size, 0);
+    assert.deepEqual(result.outlines, []);
+  }
+});
+
+test("selecting one branch never marks siblings or unrelated bundles", () => {
+  const { layout, lines } = fixture(6);
+  layout.pos.other = { x: 480, y: 720 };
+  for (const line of lines.slice(3)) line.b = "other";
+  const focus = bundleRoutes(layout, lines, "src0");
+  assert.equal(trunks(focus).length, 2);
+  assert.deepEqual([...focus.sources], ["src0"]);
+  assert.deepEqual([...focus.targets], ["db"]);
+  assert.deepEqual(focus.outlines, []);
+  const dest = bundleRoutes(layout, lines, "other");
+  assert.deepEqual([...dest.sources], ["src3", "src4", "src5"]);
+  assert.deepEqual([...dest.targets], ["other"]);
+  assert.equal(dest.outlines.length, 1);
 });

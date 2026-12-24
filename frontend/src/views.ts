@@ -48,7 +48,15 @@ export function visible(
       )
         keep.add(c.node);
   } else if (view === 10) {
-    if (g.nodes[selected]) keep.add(selected);
+    // A default traversal root keeps the impact view usable without selecting a card.
+    const firstOperation = g.code_operations?.[0]?.from;
+    const root = g.nodes[selected]
+      ? selected
+      : firstOperation && g.nodes[firstOperation]
+        ? firstOperation
+        : (Object.values(g.nodes).find((n) => n.state !== "false")?.id ??
+          Object.keys(g.nodes)[0]);
+    if (root) keep.add(root);
     for (const direction of ["a", "b"] as const) {
       const next = new Map<string, string[]>();
       for (const x of lines) {
@@ -56,7 +64,7 @@ export function visible(
         if (!next.has(key)) next.set(key, []);
         next.get(key)!.push(x[direction === "a" ? "b" : "a"]);
       }
-      const reached = new Set(keep.has(selected) ? [selected] : []);
+      const reached = new Set(root ? [root] : []);
       for (const id of reached)
         for (const dest of next.get(id) || []) {
           reached.add(dest);

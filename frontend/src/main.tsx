@@ -9,7 +9,7 @@ import {
 import { captureCamera } from "./ZoomCanvas";
 import { downloadFigure } from "./export";
 import { ZoomCanvas } from "./ZoomCanvas";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { arrange, groups, Frames, icon, color, type Layout } from "./layout";
 import "./style.css";
@@ -343,6 +343,7 @@ function Diagram({
   graph,
   select,
   selected,
+  clearSelection,
   editor,
   lines,
 }: {
@@ -351,10 +352,12 @@ function Diagram({
   depth: number;
   select: (v: string) => void;
   selected: string;
+  clearSelection?: () => void;
   editor: ReturnType<typeof useEdits>;
   lines: Link[];
 }) {
   const [base, set] = useState<Layout>();
+  const dragged = useRef(false);
   const [drag, dragging] = useState<{
     id: string;
     x: number;
@@ -435,7 +438,7 @@ function Diagram({
     layout.h - 20,
   );
   return (
-    <ZoomCanvas camera={initial?.camera}>
+    <ZoomCanvas camera={initial?.camera} onBackgroundClick={clearSelection}>
       <svg viewBox={`-20 -20 ${layout.w} ${layout.h}`}>
         <defs>
           <marker
@@ -572,8 +575,11 @@ function Diagram({
                 if (e.key === "Enter") select(id);
               }}
               transform={`translate(${p.x} ${p.y})`}
-              onClick={() => select(id)}
+              onClick={(e) => {
+                if (!dragged.current || e.detail === 0) select(id);
+              }}
               onPointerDown={(e) => {
+                dragged.current = false;
                 if (n.type.startsWith("Summary::")) return;
                 if (e.button !== 0) return;
                 e.currentTarget.setPointerCapture(e.pointerId);
@@ -589,7 +595,10 @@ function Diagram({
               onPointerUp={(e) => {
                 const dest = dragPoint(e, id);
                 dragging(undefined);
-                if (dest) editor.pin(id, dest);
+                if (dest) {
+                  dragged.current = true;
+                  editor.pin(id, dest);
+                }
               }}
               style={{
                 cursor: drag?.id === id ? "grabbing" : "grab",
@@ -726,9 +735,14 @@ function App() {
   const [id, setId] = useState(snapshot ? 1 : 0),
     [base, setBase] = useState(0);
   const [raw, setG] = useState<Graph | undefined>(snapshot?.graph),
-    [selection, pick] = useState(initial?.sel ?? ""),
+    [selection, selectDiagram] = useState(initial?.sel ?? ""),
+    [rowSelection, selectRow] = useState(initial?.sel ?? ""),
     [listFilter, setListFilter] = useState(noFilter),
     [listSort, setListSort] = useState(defaultResourceSort);
+  function pick(id: string) {
+    selectDiagram(id);
+    selectRow(id);
+  }
   const [diff, changes] = useState<Change[]>([]),
     [error, alert] = useState(""),
     [busy, setBusy] = useState(false);
@@ -769,12 +783,7 @@ function App() {
           choose(0);
           filterRepo("");
           setDiagramFilter(noFilter);
-          pick(
-            data.code_operations[0]?.from ||
-              Object.values(data.nodes).find((n) => n.state !== "false")?.id ||
-              Object.keys(data.nodes)[0] ||
-              "",
-          );
+          pick("");
         }
       })
       .catch((e) => {
@@ -979,17 +988,16 @@ function App() {
       : nodes;
   const sel =
     tab === 1
-      ? ((rows.find((row) => row.id === selection) ?? rows[0])?.id ?? "")
+      ? ((rows.find((row) => row.id === rowSelection) ?? rows[0])?.id ?? "")
       : selection;
-  const n =
-    subset?.nodes[sel] ?? (depth === 1 && !filtering ? nodes[0] : undefined);
+  const n = subset?.nodes[sel];
   const members =
     n &&
     (filtered && "members" in filtered && filtered.members
       ? filtered.members[n.id]
       : reduced?.members[n.id]);
   // The impact view needs its selected resource as the traversal root.
-  const collapsibleDetails = !!placement || (filtering && mode !== 10);
+  const collapsibleDetails = tab === 0 && mode !== 10;
   const relatedSettings = n && placement ? settingsFor(placement, n.id) : [];
   const hasBoundaries =
     placement &&
@@ -1063,7 +1071,7 @@ function App() {
                 nearby,
                 inferred,
                 targetIndex,
-                sel,
+                sel: selection,
                 edit: editor.data,
                 camera: tab === 0 ? captureCamera() : undefined,
               },
@@ -1425,11 +1433,7 @@ function App() {
                       ...noFilter,
                       query: current.query,
                     }));
-                    pick(
-                      Object.values(g.nodes).find(
-                        (x) => !v || x.repository === v,
-                      )?.id || "",
-                    );
+                    pick("");
                   }}
                 >
                   <option value="">全リポジトリ</option>
@@ -1554,14 +1558,7 @@ function App() {
                         onChange={(e) => {
                           pickStack(e.target.value);
                           setDiagramFilter(noFilter);
-                          pick(
-                            Object.values(g.nodes).find(
-                              (n) =>
-                                (!e.target.value ||
-                                  n.stack_id === e.target.value) &&
-                                (inactive || n.state !== "false"),
-                            )?.id || "",
-                          );
+                          pick("");
                         }}
                       >
                         <option value="">全スタック</option>
@@ -1678,7 +1675,10 @@ function App() {
                       depth={filtering ? 4 : depth}
                       graph={subset || g}
                       editor={editor}
-                      selected={n?.id || sel}
+                      selected={n?.id ?? ""}
+                      clearSelection={
+                        collapsibleDetails && n ? () => pick("") : undefined
+                      }
                       select={pick}
                       lines={lines}
                     />
@@ -1689,8 +1689,8 @@ function App() {
                     rows={rows}
                     sort={listSort}
                     onSort={(next) => {
-                      // Keep the current detail open even if it was a fallback after filtering.
-                      pick(sel);
+                      // A fallback row in the list must not select a diagram card.
+                      selectRow(sel);
                       setListSort(next);
                     }}
                     selected={sel}

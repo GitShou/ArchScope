@@ -76,7 +76,8 @@ export function bundleRoutes(layout: Layout, lines: Link[], selected?: string) {
   const incoming = new Map<string, number[]>();
   lines.forEach(({ a, b }, i) => {
     if (a === b || !layout.pos[a] || !layout.pos[b] || !layout.paths[i]) return;
-    if (a === selected || b === selected) {
+    // Bundling is independent of selection. Only highlight incident edges.
+    if (selected && (a === selected || b === selected)) {
       sources.add(a);
       targets.add(b);
     }
@@ -92,8 +93,6 @@ export function bundleRoutes(layout: Layout, lines: Link[], selected?: string) {
   }[] = [];
   for (const [target, indices] of incoming) {
     if (new Set(indices.map((i) => lines[i].a)).size < 3) continue;
-    targets.add(target);
-    for (const index of indices) sources.add(lines[index].a);
     const dest = layout.pos[target];
     const groups = new Map<
       string,
@@ -236,7 +235,7 @@ export function bundleRoutes(layout: Layout, lines: Link[], selected?: string) {
         arrow: [point(rail, end.y), point(end.x, end.y)],
         count: members.length,
       };
-      outline(layout, members, outlines);
+      if (target === selected) outline(layout, members, outlines);
     }
   }
   return { branches, sources, targets, outlines };
