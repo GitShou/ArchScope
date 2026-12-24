@@ -110,7 +110,32 @@
 }
 .usage {
   background: #dbf5ef;
+  color: #17304b;
   padding: 10px 24px;
+}
+.usage strong {
+  color: inherit;
+}
+.usage:is([role="alert"], [data-status="cancelled"], [data-status="failed"]) {
+  background: #fff2dc;
+  color: #823d08;
+}
+.night .usage {
+  background: #123d3e;
+  color: #cef9ec;
+}
+.night .review {
+  background: #20374b;
+  color: #deebfa;
+}
+.night p[role="alert"],
+.night
+  .usage:is([role="alert"], [data-status="cancelled"], [data-status="failed"]) {
+  background: #492e1b;
+  color: #ffe0ad;
+}
+.night .settings span[role="alert"] {
+  color: #ffe0ad;
 }
 article {
   overflow-wrap: anywhere;

@@ -596,6 +596,9 @@ function App() {
     ),
   );
   const skippedCodex = g?.diagnostics.find((d) => d.code === "CODEX_SKIPPED");
+  const skippedApi = g?.diagnostics.some((d) =>
+    ["BEDROCK_SKIPPED", "OPENAI_SKIPPED"].includes(d.code),
+  );
   const [mode, changeMode] = useState(initial?.mode ?? 0);
   const [choice, setDepth] = useState<number | undefined>(initial?.depth);
   const depth =
@@ -805,7 +808,7 @@ function App() {
         </header>
       )}
       {job && (
-        <div className="usage" role="status">
+        <div className="usage" role="status" data-status={job.status}>
           {job.status === "running"
             ? job.stage
             : job.status === "completed"
@@ -988,7 +991,10 @@ function App() {
               </details>
             )}
             {g.ai_usage && (
-              <div className="usage" role={skippedCodex ? "alert" : "status"}>
+              <div
+                className="usage"
+                role={skippedCodex || skippedApi ? "alert" : "status"}
+              >
                 {skippedCodex && (
                   <strong>
                     静的解析は完了しました。Codexの結果は反映されていません。
@@ -1041,9 +1047,8 @@ function App() {
                   : g.ai_usage.estimated_usd
                     ? "推定 USD " + g.ai_usage.estimated_usd
                     : ""}{" "}
-                {g.diagnostics.some((x) =>
-                  ["BEDROCK_SKIPPED", "OPENAI_SKIPPED"].includes(x.code),
-                ) && "補助解析を停止しました。診断を確認してください。"}
+                {skippedApi &&
+                  "補助解析を停止しました。診断を確認してください。"}
               </div>
             )}
             <div className="tools">
