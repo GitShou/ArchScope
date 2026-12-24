@@ -37,6 +37,7 @@
 .resource-detail :is(h2, h3),
 .resource-picker > button,
 .resource-table button,
+.resource-tags button,
 .choice-items label,
 .choice-mode,
 .resource-tags {
@@ -64,10 +65,19 @@
 .resource-tools {
   justify-content: flex-end;
 }
+.resource-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin-left: auto;
+}
 .resource-search {
   position: relative;
-  margin-left: auto;
-  max-width: 100%;
+  min-width: 0;
+}
+.resource-picker > button {
+  white-space: nowrap;
 }
 .resource-search .list-icon {
   position: absolute;
@@ -232,8 +242,11 @@
   color: var(--accent);
 }
 @media (max-width: 900px) {
+  .resource-controls {
+    width: 100%;
+    flex-wrap: wrap;
+  }
   .resource-search {
-    margin-left: 0;
     flex: 1;
     min-width: 145px;
   }
@@ -256,5 +269,40 @@
   .resource-table td .resource-symbol {
     width: 25px;
     height: 25px;
+  }
+}
+
+.diagram-tools.resource-tools {
+  justify-content: flex-start;
+}
+.diagram-tools .resource-search input[type="search"] {
+  width: 260px;
+}
+.diagram-conditions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 7px 24px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.diagram-conditions .resource-tags {
+  padding: 0;
+  flex: 1 1 320px;
+  min-width: 0;
+  max-height: 86px;
+}
+.diagram-conditions > label {
+  font-size: 13px;
+  white-space: nowrap;
+}
+@media (max-width: 900px) {
+  .diagram-conditions {
+    padding: 7px 10px;
+    gap: 6px;
+  }
+  .diagram-tools .resource-search input[type="search"] {
+    width: 100%;
   }
 }

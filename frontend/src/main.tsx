@@ -17,11 +17,12 @@ import { Settings, request as api, type Options } from "./settings";
 import "./settings.css";
 import {
   ResourceTools,
+  ResourceTags,
   ResourceTable,
   ListIcon,
   ResourceIcon,
 } from "./ResourceList";
-import { filterResources, noFilter } from "./resourceFilter";
+import { filterResources, noFilter, selectionMatcher } from "./resourceFilter";
 import { visible, names, overview } from "./views";
 import { position, useEdits } from "./edit";
 import { Parameters, type Inputs, type Schema } from "./cloudformation";
@@ -765,7 +766,7 @@ function App() {
             show(true);
           choose(0);
           filterRepo("");
-          narrowBy("");
+          setDiagramFilter(noFilter);
           pick(
             data.code_operations[0]?.from ||
               Object.values(data.nodes).find((n) => n.state !== "false")?.id ||
@@ -900,11 +901,18 @@ function App() {
       : undefined,
   );
   const [nearby, includeNearby] = useState(initial?.nearby ?? false);
-  const [narrow, narrowBy] = useState(initial?.narrow ?? "");
+  const [diagramFilter, setDiagramFilter] = useState({
+    query: initial?.narrow ?? "",
+    types: initial?.resourceTypes ?? [],
+    ids: initial?.resourceIds ?? [],
+  });
+  const matchesSelection = selectionMatcher(diagramFilter);
+  const filtering =
+    tab === 0 && (!!diagramFilter.query.trim() || !!matchesSelection);
   const hidden = new Set(editor.data.hidden);
   const physical = depth === 3 && mode <= 1;
   const placement =
-    physical && !narrow && source
+    physical && !filtering && source
       ? {
           ...source,
           nodes: Object.fromEntries(
@@ -928,16 +936,32 @@ function App() {
     initialView && source && tab === 0
       ? editor.apply({ ...source, nodes: initialView.nodes }, initialView.lines)
       : initialView;
+  // Offer the same resources before and after the first selection, including
+  // settings that Lv.3 normally folds into the physical components.
+  const diagramCandidates =
+    tab === 0 && source && edited
+      ? Object.values(
+          placement
+            ? editor.apply(
+                {
+                  ...source,
+                  nodes: visible(source, [], mode, selection).nodes,
+                },
+                [],
+              ).nodes
+            : edited.nodes,
+        )
+      : [];
   // The physical projection already chose its components before applying manual edits.
   const reduced =
     edited && tab === 0
-      ? placement
+      ? placement || filtering
         ? { ...edited, members: {} as Record<string, string[]> }
         : detail(edited, depth)
       : undefined;
   const filtered =
     edited && tab === 0
-      ? overview(narrow ? edited : reduced!, narrow, nearby)
+      ? overview(reduced!, diagramFilter.query, nearby, matchesSelection)
       : edited && {
           ...edited,
           summary: false,
@@ -953,12 +977,14 @@ function App() {
       ? ((rows.find((row) => row.id === selection) ?? rows[0])?.id ?? "")
       : selection;
   const n =
-    subset?.nodes[sel] ?? (depth === 1 && !narrow ? nodes[0] : undefined);
+    subset?.nodes[sel] ?? (depth === 1 && !filtering ? nodes[0] : undefined);
   const members =
     n &&
     (filtered && "members" in filtered && filtered.members
       ? filtered.members[n.id]
       : reduced?.members[n.id]);
+  // The impact view needs its selected resource as the traversal root.
+  const collapsibleDetails = !!placement || (filtering && mode !== 10);
   const relatedSettings = n && placement ? settingsFor(placement, n.id) : [];
   const hasBoundaries =
     placement &&
@@ -1026,7 +1052,9 @@ function App() {
                 stacks,
                 stack,
                 repository,
-                narrow,
+                narrow: diagramFilter.query,
+                resourceTypes: diagramFilter.types,
+                resourceIds: diagramFilter.ids,
                 nearby,
                 inferred,
                 targetIndex,
@@ -1347,7 +1375,15 @@ function App() {
                   "補助解析を停止しました。診断を確認してください。"}
               </div>
             )}
-            <div className={tab === 1 ? "tools resource-tools" : "tools"}>
+            <div
+              className={
+                tab === 0
+                  ? "tools resource-tools diagram-tools"
+                  : tab === 1
+                    ? "tools resource-tools"
+                    : "tools"
+              }
+            >
               <h2>
                 {tab === 1 && <ListIcon name="list" />}
                 {
@@ -1379,6 +1415,7 @@ function App() {
                   onChange={(e) => {
                     const v = e.target.value;
                     filterRepo(v);
+                    setDiagramFilter(noFilter);
                     setListFilter((current) => ({
                       ...noFilter,
                       query: current.query,
@@ -1418,7 +1455,7 @@ function App() {
                   onChange={(e) => {
                     const k = Number(e.target.value);
                     changeMode(k);
-                    narrowBy("");
+                    setDiagramFilter(noFilter);
                     show(
                       [6, 7, 8, 9, 10].includes(k) ||
                         ([0, 1, 2].includes(k) &&
@@ -1442,7 +1479,7 @@ function App() {
                     value={depth}
                     onChange={(e) => {
                       setDepth(+e.target.value);
-                      narrowBy("");
+                      setDiagramFilter(noFilter);
                       pick("");
                     }}
                   >
@@ -1463,7 +1500,7 @@ function App() {
                         ).length
                       : Object.keys(edited?.nodes || {}).length}{" "}
                     件
-                    {narrow
+                    {filtering
                       ? " ・ 全階層を検索中"
                       : placement
                         ? " ・ 配置と主要経路"
@@ -1500,7 +1537,7 @@ function App() {
                       <label>
                         <input
                           type="checkbox"
-                          disabled={depth <= 2 && !narrow}
+                          disabled={depth <= 2 && !filtering}
                           checked={stacks}
                           onChange={(e) => groupStacks(e.target.checked)}
                         />
@@ -1511,7 +1548,7 @@ function App() {
                         value={stack}
                         onChange={(e) => {
                           pickStack(e.target.value);
-                          narrowBy("");
+                          setDiagramFilter(noFilter);
                           pick(
                             Object.values(g.nodes).find(
                               (n) =>
@@ -1554,36 +1591,23 @@ function App() {
                   推定を表示
                 </label>
               )}
-              {tab === 0 && (physical || repoNodes.length > 15 || narrow) && (
-                <>
-                  <input
-                    type="search"
-                    aria-label="図を絞り込み"
-                    placeholder="論理名・種類・定義元を検索"
-                    value={narrow}
-                    onChange={(e) => narrowBy(e.target.value)}
-                  />
-                  {narrow && (
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={nearby}
-                        onChange={(e) => includeNearby(e.target.checked)}
-                      />
-                      直接の接続先も表示
-                    </label>
-                  )}
-                  {filtered?.summary && (
-                    <small>
-                      {filtered.total} 件を集約中（250件以下で詳細表示）
-                    </small>
-                  )}
-                </>
+              {tab === 0 && filtered?.summary && (
+                <small>
+                  {filtered.total} 件を集約中（250件以下で詳細表示）
+                </small>
               )}
               {tab === 0 &&
                 !filtered?.summary &&
                 depth !== 1 &&
                 editor.tools(subset || g, lines, sel)}
+              {tab === 0 && (
+                <ResourceTools
+                  diagram
+                  nodes={diagramCandidates}
+                  filter={diagramFilter}
+                  change={setDiagramFilter}
+                />
+              )}
               {tab === 1 && (
                 <ResourceTools
                   nodes={nodes}
@@ -1604,10 +1628,27 @@ function App() {
                 </label>
               )}
             </div>
+            {filtering && (
+              <div className="resource-tools diagram-conditions">
+                <ResourceTags
+                  nodes={diagramCandidates}
+                  filter={diagramFilter}
+                  change={setDiagramFilter}
+                />
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={nearby}
+                    onChange={(e) => includeNearby(e.target.checked)}
+                  />{" "}
+                  直接の接続先も表示
+                </label>
+              </div>
+            )}
             {tab < 2 ? (
               <main
                 style={
-                  placement && !n
+                  collapsibleDetails && !n
                     ? { gridTemplateColumns: "minmax(0,1fr)" }
                     : undefined
                 }
@@ -1615,17 +1656,19 @@ function App() {
                 {tab === 0 ? (
                   nodes.length === 0 && !hasBoundaries ? (
                     <p role="status">
-                      {placement
-                        ? "主要なリソースがありません。設定は Lv.4 全リソースで確認できます。"
-                        : mode === 9
-                          ? "AWS 照合で設定変更または指定IDなしとなったリソースがありません。"
-                          : "該当するリソースがありません。構成図の種類やリポジトリを変更してください。"}
+                      {filtering
+                        ? "条件に一致するリソースがありません。絞り込みや検索条件を変更してください。"
+                        : placement
+                          ? "主要なリソースがありません。設定は Lv.4 全リソースで確認できます。"
+                          : mode === 9
+                            ? "AWS 照合で設定変更または指定IDなしとなったリソースがありません。"
+                            : "該当するリソースがありません。構成図の種類やリポジトリを変更してください。"}
                     </p>
                   ) : (
                     <Diagram
                       key={depth}
                       placement={filtered?.summary ? undefined : placement}
-                      depth={narrow ? 4 : depth}
+                      depth={filtering ? 4 : depth}
                       graph={subset || g}
                       editor={editor}
                       selected={n?.id || sel}
@@ -1645,10 +1688,10 @@ function App() {
                 )}
                 <aside
                   className={tab === 1 ? "resource-detail" : undefined}
-                  hidden={!!placement && !n}
+                  hidden={collapsibleDetails && !n}
                   key={n?.id}
                 >
-                  {placement && n && (
+                  {collapsibleDetails && n && (
                     <button
                       style={{ float: "right" }}
                       onClick={() => pick("")}
@@ -1681,7 +1724,7 @@ function App() {
                             setDepth(4);
                             pick(key);
                             if (Object.keys(edited?.nodes || {}).length > 250)
-                              narrowBy(edited!.nodes[key].logical_id);
+                              setDiagramFilter({ ...noFilter, ids: [key] });
                           }}
                         >
                           {edited?.nodes[key].logical_id} ・{" "}
@@ -1792,7 +1835,7 @@ function App() {
                           <button
                             onClick={() => {
                               includeNearby(true);
-                              narrowBy(n.logical_id);
+                              setDiagramFilter({ ...noFilter, ids: [n.id] });
                             }}
                           >
                             このリソースと接続先に絞る
@@ -1867,7 +1910,10 @@ function App() {
                                 setDepth(4);
                                 pick(item.id);
                                 if (Object.keys(placement!.nodes).length > 250)
-                                  narrowBy(item.logical_id);
+                                  setDiagramFilter({
+                                    ...noFilter,
+                                    ids: [item.id],
+                                  });
                               }}
                             >
                               {item.annotation?.label || item.logical_id} ・{" "}
@@ -1914,7 +1960,7 @@ function App() {
                         <button
                           onClick={() => {
                             pick(n.id);
-                            narrowBy("");
+                            setDiagramFilter(noFilter);
                             setDepth(4);
                             view(0);
                           }}
@@ -1948,7 +1994,7 @@ function App() {
                         key={i}
                         onClick={() => {
                           filterRepo("");
-                          narrowBy("");
+                          setDiagramFilter(noFilter);
                           setDepth(4);
                           pick(op.from);
                           view(0);
@@ -1993,7 +2039,7 @@ function App() {
                           className="rel"
                           onClick={() => {
                             filterRepo("");
-                            narrowBy("");
+                            setDiagramFilter(noFilter);
                             setDepth(4);
                             pick(x.node);
                             view(0);

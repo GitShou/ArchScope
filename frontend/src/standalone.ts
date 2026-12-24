@@ -11,6 +11,8 @@ export type View = {
   stack: string;
   repository: string;
   narrow: string;
+  resourceTypes?: string[];
+  resourceIds?: string[];
   nearby: boolean;
   inferred: boolean;
   targetIndex: number;

@@ -168,7 +168,7 @@ function Choices({ nodes, filter, change }: Props) {
   );
 }
 
-export function ResourceTools(props: Props) {
+export function ResourceTools(props: Props & { diagram?: boolean }) {
   const { filter, change } = props;
   const [open, setOpen] = useState(false);
   const picker = useRef<HTMLDivElement>(null);
@@ -187,13 +187,15 @@ export function ResourceTools(props: Props) {
     };
   }, [open]);
   return (
-    <>
+    <div className="resource-controls">
       <div className="resource-search">
         <ListIcon name="search" />
         <input
           type="search"
-          aria-label="名前・種類で検索"
-          placeholder="名前・種類で検索"
+          aria-label={props.diagram ? "図を絞り込み" : "名前・種類で検索"}
+          placeholder={
+            props.diagram ? "論理名・種類・定義元を検索" : "名前・種類で検索"
+          }
           value={filter.query}
           onChange={(e) => change({ ...filter, query: e.target.value })}
         />
@@ -221,7 +223,39 @@ export function ResourceTools(props: Props) {
         </button>
         {open && <Choices {...props} />}
       </div>
-    </>
+    </div>
+  );
+}
+
+export function ResourceTags({ nodes, filter, change }: Props) {
+  if (!filter.types.length && !filter.ids.length && !filter.query) return null;
+  const byId = filter.ids.length
+    ? new Map(nodes.map((n) => [n.id, n]))
+    : undefined;
+  const choices = [
+    ...filter.types.map((value) => ({ key: "types" as const, value })),
+    ...filter.ids.map((value) => ({ key: "ids" as const, value })),
+  ];
+  return (
+    <div className="resource-tags">
+      <button onClick={() => change(noFilter)}>すべて解除</button>
+      {choices.map(({ key, value }) => {
+        const node = key === "ids" ? byId?.get(value) : undefined;
+        const label = node?.annotation?.label || node?.logical_id || value;
+        return (
+          <button
+            key={key + value}
+            aria-label={label + " を解除"}
+            title={node?.id || label}
+            onClick={() => change(toggleChoice(filter, key, value))}
+          >
+            <ResourceIcon type={node?.type || value} />
+            {label}
+            <ListIcon name="close" />
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -233,36 +267,9 @@ export function ResourceTable({
   pick,
   rows,
 }: Props & { selected: string; pick: (id: string) => void; rows: Resource[] }) {
-  const byId = filter.ids.length
-    ? new Map(nodes.map((n) => [n.id, n]))
-    : undefined;
-  const choices = [
-    ...filter.types.map((value) => ({ key: "types" as const, value })),
-    ...filter.ids.map((value) => ({ key: "ids" as const, value })),
-  ];
   return (
     <section className="resource-table">
-      {(choices.length > 0 || filter.query) && (
-        <div className="resource-tags">
-          <button onClick={() => change(noFilter)}>すべて解除</button>
-          {choices.map(({ key, value }) => {
-            const node = key === "ids" ? byId?.get(value) : undefined;
-            const label = node?.annotation?.label || node?.logical_id || value;
-            return (
-              <button
-                key={key + value}
-                aria-label={label + " を解除"}
-                title={node?.id || label}
-                onClick={() => change(toggleChoice(filter, key, value))}
-              >
-                <ResourceIcon type={node?.type || value} />
-                {label}
-                <ListIcon name="close" />
-              </button>
-            );
-          })}
-        </div>
-      )}
+      <ResourceTags nodes={nodes} filter={filter} change={change} />
       {rows.length ? (
         <table>
           <thead>

@@ -85,20 +85,23 @@ export function overview(
   input: { nodes: Graph["nodes"]; lines: Link[] },
   query: string,
   nearby = false,
+  matchesSelection?: (node: Graph["nodes"][string]) => boolean,
 ) {
   const q = query.trim().toLowerCase();
+  const active = !!q || !!matchesSelection;
   const entries = Object.values(input.nodes).filter(
     (n) =>
-      !q ||
-      [
-        n.logical_id,
-        n.type,
-        n.annotation?.label,
-        n.repository,
-        n.source?.template,
-      ].some((v) => v?.toLowerCase().includes(q)),
+      (!matchesSelection || matchesSelection(n)) &&
+      (!q ||
+        [
+          n.logical_id,
+          n.type,
+          n.annotation?.label,
+          n.repository,
+          n.source?.template,
+        ].some((v) => v?.toLowerCase().includes(q))),
   );
-  if (nearby && q) {
+  if (nearby && active) {
     const matches = new Set(entries.map((n) => n.id));
     const neighbors = new Set<string>();
     for (const { a, b } of input.lines) {
@@ -110,7 +113,7 @@ export function overview(
   }
   const total = entries.length;
   if (total <= 250) {
-    if (!q) return { ...input, total, summary: false };
+    if (!active) return { ...input, total, summary: false };
     const nodes = Object.fromEntries(entries.map((n) => [n.id, n]));
     return {
       nodes,

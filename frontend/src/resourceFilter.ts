@@ -14,16 +14,21 @@ export function matchesResource(node: Resource, term: string) {
   );
 }
 
-export function filterResources(nodes: Resource[], filter: ResourceFilter) {
-  const term = filter.query.trim().toLowerCase();
+// The diagram and the list share exact selection rules but search different fields.
+export function selectionMatcher(filter: ResourceFilter) {
+  if (!filter.types.length && !filter.ids.length) return;
   const types = new Set(filter.types);
   const ids = new Set(filter.ids);
-  if (!term && !types.size && !ids.size) return nodes;
+  return (node: Resource) =>
+    (!types.size || types.has(node.type)) && (!ids.size || ids.has(node.id));
+}
+
+export function filterResources(nodes: Resource[], filter: ResourceFilter) {
+  const term = filter.query.trim().toLowerCase();
+  const matches = selectionMatcher(filter);
+  if (!term && !matches) return nodes;
   return nodes.filter(
-    (node) =>
-      (!types.size || types.has(node.type)) &&
-      (!ids.size || ids.has(node.id)) &&
-      matchesResource(node, term),
+    (node) => (!matches || matches(node)) && matchesResource(node, term),
   );
 }
 
