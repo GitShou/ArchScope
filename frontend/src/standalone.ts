@@ -60,6 +60,11 @@ export function localGraph(g: Graph): Graph {
           ].includes(k),
         ),
       );
+      if (
+        n.type === "AWS::ElasticLoadBalancingV2::LoadBalancer" &&
+        ["application", "network", "gateway"].includes(n.expected?.Type || "")
+      )
+        expected.Type = n.expected!.Type;
       return [
         n.id,
         {

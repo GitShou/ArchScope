@@ -1,3 +1,4 @@
+import { awsPhysical, componentLabel, settingsFor } from "./physical";
 import { shortLabel, project, type Level } from "./share";
 import {
   downloadHtml,
@@ -137,6 +138,7 @@ export type Graph = {
   edges: {
     operation?: string;
     rule_id?: string;
+    via?: string[];
     reference?: string;
     source_id: string;
     target_id: string;
@@ -187,8 +189,9 @@ function links(g: Graph, dep: boolean): Link[] {
                 ))),
         )
         .map((e) => ({
-          evidence:
-            e.reference && g.references?.[e.reference]?.source
+          evidence: e.via
+            ? e.via.join(" → ") + " 経由"
+            : e.reference && g.references?.[e.reference]?.source
               ? g.references[e.reference].source?.template +
                 ":" +
                 (g.references[e.reference].source?.line || "?")
@@ -197,23 +200,25 @@ function links(g: Graph, dep: boolean): Link[] {
           b: e.target_id,
           label:
             (e.status === "conditional" ? "条件付き " : "") +
-            (transport(g, e) ||
-              (
-                {
-                  CONTAINS: "包含",
-                  ASSOCIATION: "関連",
-                  DEPENDENCY: "依存",
-                  BOOTSTRAP: "起動時 " + (e.operation || ""),
-                  CONFIG_REFERENCE: "設定参照 " + (e.operation || ""),
-                  SERVICE_DNS: "サービスDNS",
-                  SELECTOR: "ラベル一致",
-                  DECLARES: "コマンド定義",
-                  NEEDS: "先行ジョブ",
-                  ROLE: "ロール",
-                  CHART: "チャート依存",
-                } as Record<string, string>
-              )[e.kind] ||
-              e.kind),
+            (e.via
+              ? "転送"
+              : transport(g, e) ||
+                (
+                  {
+                    CONTAINS: "包含",
+                    ASSOCIATION: "関連",
+                    DEPENDENCY: "依存",
+                    BOOTSTRAP: "起動時 " + (e.operation || ""),
+                    CONFIG_REFERENCE: "設定参照 " + (e.operation || ""),
+                    SERVICE_DNS: "サービスDNS",
+                    SELECTOR: "ラベル一致",
+                    DECLARES: "コマンド定義",
+                    NEEDS: "先行ジョブ",
+                    ROLE: "ロール",
+                    CHART: "チャート依存",
+                  } as Record<string, string>
+                )[e.kind] ||
+                e.kind),
           conditional: e.status === "conditional",
         })),
       !!g.cfn,
@@ -241,6 +246,7 @@ function links(g: Graph, dep: boolean): Link[] {
 }
 import { applicationGrid, detail, levels, layered, tiers } from "./levels";
 function Diagram({
+  placement,
   depth,
   graph,
   select,
@@ -249,6 +255,7 @@ function Diagram({
   lines,
 }: {
   graph: Graph;
+  placement?: Graph;
   depth: number;
   select: (v: string) => void;
   selected: string;
@@ -262,7 +269,7 @@ function Diagram({
   const [failed, fail] = useState(false);
   const indices = new Map(Object.keys(graph.nodes).map((id, i) => [id, i]));
   const signature = JSON.stringify([
-    groups(graph),
+    groups(graph, placement),
     lines,
     depth <= 2 ? tiers(graph.nodes) : null,
     Object.fromEntries(
@@ -271,16 +278,17 @@ function Diagram({
         n.manualGroup ? "" : n.type,
       ]),
     ),
+    !!placement,
   ]);
   useEffect(() => {
     let alive = true;
     set(undefined);
     fail(false);
-    const [ids, connections, columns, types] = JSON.parse(signature);
+    const [ids, connections, columns, types, physical] = JSON.parse(signature);
     Promise.resolve(
       applicationGrid(types, connections) ||
         (columns && layered(columns, connections)) ||
-        arrange(ids, connections),
+        arrange(ids, connections, physical),
     )
       .then((g) => {
         if (alive) set(g);
@@ -320,11 +328,21 @@ function Diagram({
             <path d="M0 0L6 3L0 6Z" fill="#66869b" />
           </marker>
         </defs>
-        <Frames frames={layout.frames} />
+        <Frames frames={layout.frames} physical={!!placement} />
         {layout.paths.map((path, i) => {
           const line = lines[i];
           if (!line) return null;
-          const { x, y } = place(path, line.label);
+          const caption = placement
+            ? line.label
+                .replace(/TRAFFIC/g, "通信")
+                .replace(/DATA_ACCESS/g, "データアクセス")
+                .replace(/EVENT/g, "イベント")
+            : line.label;
+          const compact =
+            placement && /^(転送|通信|データアクセス|イベント)$/.test(caption);
+          const stroke =
+            placement && line.label.includes("転送") ? "#1268bd" : color(line);
+          const { x, y } = compact ? path[0] : place(path, caption);
           return (
             <g key={i} data-edge={i}>
               <polyline
@@ -332,12 +350,13 @@ function Diagram({
                 strokeDasharray={
                   line.conditional ? "2 4" : line.inferred ? "6 5" : undefined
                 }
-                stroke={color(line)}
+                stroke={stroke}
                 strokeWidth="2"
                 points={path.map((p) => p.x + "," + p.y).join(" ")}
                 markerEnd="url(#arr)"
               />
               <text
+                display={compact ? "none" : undefined}
                 x={x}
                 y={y}
                 stroke="white"
@@ -345,13 +364,14 @@ function Diagram({
                 paintOrder="stroke"
                 textAnchor="middle"
                 fontSize="13"
-                fill={color(line)}
+                fill={stroke}
               >
-                {line.label}
+                {caption}
               </text>
             </g>
           );
         })}
+        {placement && <Frames frames={layout.frames} physical captions />}
         {Object.entries(layout.pos).map(([id, p]) => {
           const n = graph.nodes[id];
           if (!n) return null;
@@ -408,31 +428,105 @@ function Diagram({
               }}
             >
               <title>{n.annotation?.label || n.logical_id}</title>
-              <rect
-                width="200"
-                height="86"
-                rx="5"
-                stroke={id === selected ? "#05897c" : "#c6d3df"}
-                strokeWidth={id === selected ? 3 : 1}
-                fill={changed ? "#fff0d4" : "white"}
-              />
-              {icon(n.type) ? (
-                <image
-                  x="10"
-                  y="8"
-                  width="32"
-                  height="32"
-                  href={icon(n.type)}
-                />
+              {placement ? (
+                <>
+                  <rect
+                    width="200"
+                    height="86"
+                    rx="7"
+                    stroke={
+                      id === selected
+                        ? "#05897c"
+                        : service === "AutoScaling"
+                          ? "#d37324"
+                          : "transparent"
+                    }
+                    strokeDasharray={
+                      service === "AutoScaling" ? "5 4" : undefined
+                    }
+                    strokeWidth={id === selected ? 3 : 1.5}
+                    fill={changed ? "#fff0d4" : "transparent"}
+                  />
+                  {icon(n.type) ? (
+                    <image
+                      x="78"
+                      y="1"
+                      width="44"
+                      height="44"
+                      href={icon(n.type)}
+                    />
+                  ) : (
+                    <rect
+                      x="80"
+                      y="3"
+                      width="40"
+                      height="40"
+                      rx="8"
+                      fill={tone}
+                    />
+                  )}
+                  <text
+                    x="100"
+                    y="81"
+                    textAnchor="middle"
+                    fontSize="13"
+                    fill="#38526b"
+                  >
+                    {componentLabel(n)}
+                  </text>
+                  <text
+                    x="100"
+                    y="63"
+                    textAnchor="middle"
+                    fontWeight="600"
+                    fontSize="15"
+                    fill="#192c45"
+                  >
+                    {shortLabel(n.annotation?.label || n.logical_id)}
+                  </text>
+                </>
               ) : (
-                <rect x="15" y="16" width="11" height="11" rx="3" fill={tone} />
+                <>
+                  <rect
+                    width="200"
+                    height="86"
+                    rx="5"
+                    stroke={id === selected ? "#05897c" : "#c6d3df"}
+                    strokeWidth={id === selected ? 3 : 1}
+                    fill={changed ? "#fff0d4" : "white"}
+                  />
+                  {icon(n.type) ? (
+                    <image
+                      x="10"
+                      y="8"
+                      width="32"
+                      height="32"
+                      href={icon(n.type)}
+                    />
+                  ) : (
+                    <rect
+                      x="15"
+                      y="16"
+                      width="11"
+                      height="11"
+                      rx="3"
+                      fill={tone}
+                    />
+                  )}
+                  <text x="49" y="28" fill={tone} fontSize="13">
+                    {n.type.split("::").pop()?.slice(0, 19)}
+                  </text>
+                  <text
+                    x="15"
+                    y="66"
+                    fill="#192c45"
+                    fontWeight="600"
+                    fontSize="15"
+                  >
+                    {shortLabel(n.annotation?.label || n.logical_id)}
+                  </text>
+                </>
               )}
-              <text x="49" y="28" fill={tone} fontSize="13">
-                {n.type.split("::").pop()?.slice(0, 19)}
-              </text>
-              <text x="15" y="66" fill="#192c45" fontWeight="600" fontSize="15">
-                {shortLabel(n.annotation?.label || n.logical_id)}
-              </text>
             </g>
           );
         })}
@@ -635,22 +729,39 @@ function App() {
         : null
       : undefined,
   );
+  const [nearby, includeNearby] = useState(initial?.nearby ?? false);
+  const [narrow, narrowBy] = useState(initial?.narrow ?? "");
+  const hidden = new Set(editor.data.hidden);
+  const placement =
+    mode === 1 && depth === 3 && !narrow && source
+      ? {
+          ...source,
+          nodes: Object.fromEntries(
+            Object.entries(source.nodes).filter(([id]) => !hidden.has(id)),
+          ),
+        }
+      : undefined;
+  const viewSource = placement ? awsPhysical(placement) : source;
   const initialView =
-    source &&
+    viewSource &&
     visible(
-      source,
+      viewSource,
       snapshot?.sharedLinks ??
-        links(source, dep).filter((x) => inferred || !x.inferred),
+        links(viewSource, dep).filter((x) => inferred || !x.inferred),
       tab === 0 ? mode : 0,
       sel,
     );
-  const [nearby, includeNearby] = useState(initial?.nearby ?? false);
-  const [narrow, narrowBy] = useState(initial?.narrow ?? "");
   const edited =
     initialView && source && tab === 0
       ? editor.apply({ ...source, nodes: initialView.nodes }, initialView.lines)
       : initialView;
-  const reduced = edited && tab === 0 ? detail(edited, depth) : undefined;
+  // AWS physical projection already chose its components before applying manual edits.
+  const reduced =
+    edited && tab === 0
+      ? placement
+        ? { ...edited, members: {} as Record<string, string[]> }
+        : detail(edited, depth)
+      : undefined;
   const filtered =
     edited && tab === 0
       ? overview(narrow ? edited : reduced!, narrow, nearby)
@@ -670,6 +781,12 @@ function App() {
     (filtered && "members" in filtered && filtered.members
       ? filtered.members[n.id]
       : reduced?.members[n.id]);
+  const relatedSettings = n && placement ? settingsFor(placement, n.id) : [];
+  const hasBoundaries =
+    placement &&
+    Object.values(placement.nodes).some(
+      (x) => x.state === "true" && /^AWS::EC2::(VPC|Subnet)$/.test(x.type),
+    );
   const state = g?.comparison?.find((d) => d.node === sel);
   const status: Record<string, string> = {
     present: "存在確認",
@@ -1146,16 +1263,23 @@ function App() {
                   </select>
                   <small>
                     {nodes.length} 表示 ／{" "}
-                    {Object.keys(edited?.nodes || {}).length} 件
+                    {placement
+                      ? Object.values(placement.nodes).filter((x) =>
+                          x.type.startsWith("AWS::"),
+                        ).length
+                      : Object.keys(edited?.nodes || {}).length}{" "}
+                    件
                     {narrow
                       ? " ・ 全階層を検索中"
-                      : depth === 1
-                        ? " ・ ? 条件未確定"
-                        : ""}
+                      : placement
+                        ? " ・ 配置と主要経路"
+                        : depth === 1
+                          ? " ・ ? 条件未確定"
+                          : ""}
                   </small>
                 </>
               )}
-              {tab === 0 && !shared && (
+              {tab === 0 && !shared && !placement && (
                 <label>
                   <input
                     type="checkbox"
@@ -1236,32 +1360,35 @@ function App() {
                   推定を表示
                 </label>
               )}
-              {tab === 0 && (repoNodes.length > 15 || narrow) && (
-                <>
-                  <input
-                    type="search"
-                    aria-label="図を絞り込み"
-                    placeholder="論理名・種類・定義元を検索"
-                    value={narrow}
-                    onChange={(e) => narrowBy(e.target.value)}
-                  />
-                  {narrow && (
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={nearby}
-                        onChange={(e) => includeNearby(e.target.checked)}
-                      />
-                      直接の接続先も表示
-                    </label>
-                  )}
-                  {filtered?.summary && (
-                    <small>
-                      {filtered.total} 件を集約中（250件以下で詳細表示）
-                    </small>
-                  )}
-                </>
-              )}
+              {tab === 0 &&
+                ((mode === 1 && depth === 3) ||
+                  repoNodes.length > 15 ||
+                  narrow) && (
+                  <>
+                    <input
+                      type="search"
+                      aria-label="図を絞り込み"
+                      placeholder="論理名・種類・定義元を検索"
+                      value={narrow}
+                      onChange={(e) => narrowBy(e.target.value)}
+                    />
+                    {narrow && (
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={nearby}
+                          onChange={(e) => includeNearby(e.target.checked)}
+                        />
+                        直接の接続先も表示
+                      </label>
+                    )}
+                    {filtered?.summary && (
+                      <small>
+                        {filtered.total} 件を集約中（250件以下で詳細表示）
+                      </small>
+                    )}
+                  </>
+                )}
               {tab === 0 &&
                 !filtered?.summary &&
                 depth !== 1 &&
@@ -1288,17 +1415,26 @@ function App() {
               )}
             </div>
             {tab < 2 ? (
-              <main>
+              <main
+                style={
+                  placement && !n
+                    ? { gridTemplateColumns: "minmax(0,1fr)" }
+                    : undefined
+                }
+              >
                 {tab === 0 ? (
-                  nodes.length === 0 ? (
+                  nodes.length === 0 && !hasBoundaries ? (
                     <p role="status">
-                      {mode === 9
-                        ? "AWS 照合で設定変更または指定IDなしとなったリソースがありません。"
-                        : "該当するリソースがありません。構成図の種類やリポジトリを変更してください。"}
+                      {placement
+                        ? "主要なリソースがありません。設定は Lv.4 全リソースで確認できます。"
+                        : mode === 9
+                          ? "AWS 照合で設定変更または指定IDなしとなったリソースがありません。"
+                          : "該当するリソースがありません。構成図の種類やリポジトリを変更してください。"}
                     </p>
                   ) : (
                     <Diagram
                       key={depth}
+                      placement={filtered?.summary ? undefined : placement}
                       depth={narrow ? 4 : depth}
                       graph={subset || g}
                       editor={editor}
@@ -1351,7 +1487,16 @@ function App() {
                     </table>
                   </section>
                 )}
-                <aside key={n?.id}>
+                <aside hidden={!!placement && !n} key={n?.id}>
+                  {placement && n && (
+                    <button
+                      style={{ float: "right" }}
+                      onClick={() => pick("")}
+                      aria-label="詳細を閉じる"
+                    >
+                      ×
+                    </button>
+                  )}
                   {n && (
                     <>
                       <small>
@@ -1545,6 +1690,30 @@ function App() {
                             </label>
                           </div>
                         ) : null,
+                      )}
+                      {relatedSettings.length > 0 && (
+                        <details open>
+                          <summary>
+                            配置・関連設定（{relatedSettings.length}）
+                          </summary>
+                          {relatedSettings.map((item) => (
+                            <button
+                              className="rel"
+                              key={item.id}
+                              onClick={() => {
+                                setDepth(4);
+                                pick(item.id);
+                                if (Object.keys(placement!.nodes).length > 250)
+                                  narrowBy(item.logical_id);
+                              }}
+                            >
+                              {item.annotation?.label || item.logical_id} ・{" "}
+                              {item.type.split("::").pop()}
+                              <br />
+                              <small>Lv.4 で表示 →</small>
+                            </button>
+                          ))}
+                        </details>
                       )}
                       <h3>接続と根拠</h3>
                       {lines

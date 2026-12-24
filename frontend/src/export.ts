@@ -32,12 +32,14 @@ export async function downloadFigure(
     group.setAttribute("aria-label", node.name);
     group.querySelector("title")!.textContent = node.name;
     const labels = group.querySelectorAll("text");
-    labels[0].textContent = node.type.split("::").pop()!.slice(0, 19);
+    if (!local)
+      labels[0].textContent = node.type.split("::").pop()!.slice(0, 19);
     labels[1].textContent = shortLabel(node.name);
   });
   edges.forEach((group) => {
-    group.querySelector("text")!.textContent =
-      data.edges[Number(group.dataset.edge)].label;
+    if (!local)
+      group.querySelector("text")!.textContent =
+        data.edges[Number(group.dataset.edge)].label;
   });
   if (!local)
     svg.querySelectorAll<SVGGElement>("g[data-boundary]").forEach((group) => {

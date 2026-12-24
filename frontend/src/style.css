@@ -334,6 +334,7 @@ body.night {
 .night .canvas svg text {
   fill: #dcebf8;
 }
+.night .canvas svg g[data-boundary] text[stroke],
 .night .canvas svg g[data-edge] text {
   stroke: #162536;
 }
