@@ -2,7 +2,21 @@ import { useEffect, useState, useRef } from "react";
 import type { Inputs, Schema } from "./cloudformation";
 import { request, stackConnections } from "./settings";
 
-type Preview = Required<Inputs[string]> & { skipped: number };
+type Item = {
+  stack_name: string;
+  parent: string;
+  logical: string;
+  root: string;
+  parameters: Record<string, string>;
+  skipped: number;
+  reasons: Record<string, number>;
+};
+type Preview = {
+  items: Item[];
+  warnings: string[];
+  calls: number;
+  children: Schema;
+};
 type Page = { stacks: string[]; token?: string };
 type Connections = Awaited<ReturnType<typeof stackConnections>>;
 
@@ -17,10 +31,14 @@ export function StackImport({
   runId: number;
   pending: (value: boolean) => void;
   current: Inputs;
-  apply: (id: string, value: Inputs[string]) => void;
+  apply: (next: Inputs, children: Schema) => void;
 }) {
   const roots = Object.keys(schema);
-  const [root, setRoot] = useState(roots[0]);
+  const [query, filter] = useState("");
+  const [selected, pick] = useState<string[]>([]);
+  const [nested, includeChildren] = useState(true);
+  const [bindings, bind] = useState<Record<string, string>>({});
+  const [omit, exclude] = useState<string[]>([]);
   const [options, setOptions] = useState<Connections>([]);
   const [target, setTarget] = useState({
     account: "",
@@ -50,7 +68,12 @@ export function StackImport({
         setOptions(items);
         const { account, region, profile, stacks } = items[0];
         setTarget({ account, region, profile });
-        setStack(stacks[root] || current[root]?.stack_name || "");
+        const mapped = Object.fromEntries(
+          roots.flatMap((id) => (stacks[id] ? [[stacks[id], id]] : [])),
+        );
+        bind(mapped);
+        if (roots.length === 1)
+          setStack(stacks[roots[0]] || current[roots[0]]?.stack_name || "");
       })
       .catch((e) => {
         if (live) warn(String(e));
@@ -71,7 +94,21 @@ export function StackImport({
   const valid =
     /^[0-9]{12}$/.test(target.account) &&
     /^[a-z]{2}(-[a-z]+)+-[0-9]+$/.test(target.region);
-  const ready = valid && /^[a-zA-Z][a-zA-Z0-9-]{0,127}$/.test(stack.trim());
+  const names = [
+    ...new Set([...selected, ...stack.split(/[\s,、]+/).filter(Boolean)]),
+  ];
+  const ready =
+    valid &&
+    names.length > 0 &&
+    names.length <= 200 &&
+    names.every((n) => /^[a-zA-Z][a-zA-Z0-9-]{0,127}$/.test(n));
+  const matches = (page?.stacks || []).filter((n) =>
+    n.toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const templates = { ...schema, ...preview?.children };
+  function label(id: string) {
+    return templates[id].file + " （" + id + "）";
+  }
   function clear() {
     warn("");
     show(undefined);
@@ -80,6 +117,9 @@ export function StackImport({
   function changeConnection(t: typeof target) {
     clear();
     setPage(undefined);
+    pick([]);
+    bind({});
+    filter("");
     setTarget(t);
     setStack("");
   }
@@ -88,13 +128,30 @@ export function StackImport({
     wait(action);
     try {
       if (action === "inputs") {
-        show(
-          await request<Preview>("runs/" + runId + "/cfn/inputs", "POST", {
+        const data = await request<Preview>(
+          "runs/" + runId + "/cfn/batch",
+          "POST",
+          {
             ...target,
-            root,
-            stack: stack.trim(),
-          }),
+            stacks: names,
+            nested,
+            bindings: Object.fromEntries(
+              names
+                .filter((n) => Object.hasOwn(bindings, n) && bindings[n])
+                .map((n) => [n, bindings[n]]),
+            ),
+          },
         );
+        exclude(
+          data.items
+            .filter(
+              (item) =>
+                !item.root ||
+                (item.skipped > 0 && !Object.keys(item.parameters).length),
+            )
+            .map((item) => item.stack_name),
+        );
+        show(data);
       } else {
         const next = await request<Page>("cfn/stacks", "POST", {
           ...target,
@@ -112,10 +169,24 @@ export function StackImport({
       wait(false);
     }
   }
-  if (!root) return null;
-  const previous = current[root]?.parameters || {};
-  const entries = Object.entries(preview?.parameters || {});
-  const merged = { ...previous, ...preview?.parameters };
+  if (!roots.length) return null;
+  const chosen =
+    preview?.items.filter(
+      (item) => item.root && !omit.includes(item.stack_name),
+    ) || [];
+  const duplicates =
+    new Set(chosen.map((item) => item.root)).size !== chosen.length;
+  const next: Inputs = {};
+  for (const item of chosen)
+    next[item.root] = {
+      stack_name: item.stack_name,
+      account_id: target.account,
+      region: target.region,
+      parameters: { ...current[item.root]?.parameters, ...item.parameters },
+    };
+  const overflow =
+    Object.keys({ ...current, ...next }).length > 200 ||
+    Object.values(next).some((v) => Object.keys(v.parameters).length > 200);
   return (
     <details className="stack-import">
       <summary>実スタックから取得</summary>
@@ -124,26 +195,6 @@ export function StackImport({
         に接続します。
       </p>
       <fieldset disabled={!!busy}>
-        <label>
-          反映先テンプレート
-          <select
-            value={root}
-            onChange={(e) => {
-              clear();
-              const id = e.target.value;
-              setRoot(id);
-              setStack(
-                options[selection]?.stacks[id] || current[id]?.stack_name || "",
-              );
-            }}
-          >
-            {roots.map((id) => (
-              <option key={id} value={id}>
-                {schema[id].file}（{id}）
-              </option>
-            ))}
-          </select>
-        </label>
         {options.length > 1 && (
           <label>
             登録済みの接続先
@@ -153,7 +204,13 @@ export function StackImport({
                 const { account, region, profile, stacks } =
                   options[Number(e.target.value)];
                 changeConnection({ account, region, profile });
-                setStack(stacks[root] || "");
+                bind(
+                  Object.fromEntries(
+                    roots.flatMap((id) =>
+                      stacks[id] ? [[stacks[id], id]] : [],
+                    ),
+                  ),
+                );
               }}
             >
               <option disabled value={-1}>
@@ -215,28 +272,69 @@ export function StackImport({
             </small>
           )}
         </div>
-        {!!page?.stacks.length && (
-          <label>
-            スタック一覧
-            <select
-              value={page.stacks.includes(stack) ? stack : ""}
-              onChange={(e) => {
-                clear();
-                setStack(e.target.value);
-              }}
-            >
-              <option value="">一覧から選択</option>
-              {page.stacks.map((name) => (
-                <option key={name}>{name}</option>
+        {page && (
+          <>
+            <label>
+              スタック名で絞り込み
+              <input
+                type="search"
+                value={query}
+                placeholder="名前の一部を入力"
+                onChange={(e) => filter(e.target.value)}
+              />
+            </label>
+            <div className="stack-actions">
+              <small>
+                一致 {matches.length} 件　選択 {selected.length} 件
+              </small>
+              <button
+                disabled={!matches.length}
+                onClick={() => {
+                  clear();
+                  pick([...new Set([...selected, ...matches])]);
+                }}
+              >
+                絞り込み結果を選択
+              </button>
+              <button
+                disabled={!selected.length}
+                onClick={() => {
+                  clear();
+                  pick([]);
+                }}
+              >
+                選択を解除
+              </button>
+            </div>
+            <div className="stack-list" role="group" aria-label="スタック一覧">
+              {matches.map((name) => (
+                <label key={name}>
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(name)}
+                    onChange={(e) => {
+                      clear();
+                      pick(
+                        e.target.checked
+                          ? [...selected, name]
+                          : selected.filter((n) => n !== name),
+                      );
+                    }}
+                  />
+                  {name}
+                </label>
               ))}
-            </select>
-          </label>
+              {!matches.length && (
+                <p>取得済みの一覧に一致するスタックがありません。</p>
+              )}
+            </div>
+          </>
         )}
         <label>
-          スタック名
+          スタック名を直接入力
           <input
             value={stack}
-            placeholder="一覧から選択、または直接入力"
+            placeholder="複数指定はカンマまたは空白で区切る"
             autoComplete="off"
             onChange={(e) => {
               clear();
@@ -244,66 +342,196 @@ export function StackImport({
             }}
           />
         </label>
+        <label className="stack-check">
+          <input
+            type="checkbox"
+            checked={nested}
+            onChange={(e) => {
+              clear();
+              includeChildren(e.target.checked);
+            }}
+          />
+          子スタックを再帰的に取得
+        </label>
+        {names.length > 0 && names.length <= 200 && (
+          <details open={names.length <= 3}>
+            <summary>反映先テンプレート（{names.length} 件）</summary>
+            <p>
+              自動照合で候補が決まらない場合は、反映先を選んで再取得してください。
+            </p>
+            {names.map((n) => (
+              <label key={n}>
+                {n}
+                <select
+                  aria-label={n + " の反映先"}
+                  value={Object.hasOwn(bindings, n) ? bindings[n] : ""}
+                  onChange={(e) => {
+                    clear();
+                    bind({ ...bindings, [n]: e.target.value });
+                  }}
+                >
+                  <option value="">自動照合</option>
+                  {roots.map((id) => (
+                    <option key={id} value={id}>
+                      {label(id)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+          </details>
+        )}
         <div className="stack-actions">
           <button disabled={!ready} onClick={() => fetchStack("inputs")}>
             設定を取得
           </button>
-          {!valid && (
+          {!valid ? (
             <small>12桁のアカウントIDとリージョンを指定してください。</small>
+          ) : names.length > 200 ? (
+            <small role="alert">200スタック以内で選択してください。</small>
+          ) : (
+            !ready && (
+              <small>一覧から選択するか、スタック名を入力してください。</small>
+            )
           )}
         </div>
         {preview && (
           <div className="stack-preview" ref={result}>
-            <h3>
-              {preview.stack_name} → {schema[root].file}
-            </h3>
+            <h3>取得結果　{preview.items.length} スタック</h3>
             <p>
-              {preview.account_id} / {preview.region}　パラメータ{" "}
-              {entries.length} 件、除外 {preview.skipped} 件
+              {target.account} / {target.region}　API 呼び出し {preview.calls}{" "}
+              回
             </p>
-            {entries.length > 0 && (
-              <dl>
-                {entries.map(([name, value]) => (
-                  <div key={name}>
-                    <dt>
-                      {name}
-                      {Object.hasOwn(previous, name) &&
-                        previous[name] !== value && <strong> 上書き</strong>}
-                    </dt>
-                    <dd>{value === "" ? "（空文字）" : value}</dd>
-                  </div>
-                ))}
-              </dl>
+            {preview.warnings.map((msg, i) => (
+              <p role="alert" key={i}>
+                {msg}
+              </p>
+            ))}
+            {preview.items.map((item) => {
+              const entries = Object.entries(item.parameters);
+              return (
+                <div className="stack-item" key={item.stack_name}>
+                  <label className="stack-check">
+                    <input
+                      type="checkbox"
+                      disabled={!item.root}
+                      checked={!!item.root && !omit.includes(item.stack_name)}
+                      onChange={(e) =>
+                        exclude(
+                          e.target.checked
+                            ? omit.filter((n) => n !== item.stack_name)
+                            : [...omit, item.stack_name],
+                        )
+                      }
+                    />
+                    <b>{item.stack_name}</b>
+                  </label>
+                  {item.parent && (
+                    <small>
+                      親　{item.parent}　／　論理ID　{item.logical}
+                    </small>
+                  )}
+                  <p>
+                    {item.root
+                      ? "→ " + label(item.root)
+                      : "反映先を特定できません。対象テンプレートを確認してください。"}
+                    <br />
+                    取込可能 {entries.length} 件　除外 {item.skipped} 件
+                  </p>
+                  {(!item.root || (!entries.length && item.skipped > 0)) && (
+                    <label>
+                      反映先を指定して再取得
+                      <select
+                        value=""
+                        aria-label={item.stack_name + " の反映先を変更"}
+                        onChange={(e) => {
+                          if (!e.target.value) return;
+                          if (!names.includes(item.stack_name))
+                            pick([...selected, item.stack_name]);
+                          bind({
+                            ...bindings,
+                            [item.stack_name]: e.target.value,
+                          });
+                          clear();
+                          notify(
+                            "反映先を変更しました。「設定を取得」で再照合してください。",
+                          );
+                        }}
+                      >
+                        <option value="">テンプレートを選択</option>
+                        {roots.map((id) => (
+                          <option key={id} value={id}>
+                            {label(id)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {item.skipped > 0 && (
+                    <p className="stack-reasons">
+                      {Object.entries(item.reasons)
+                        .map(([key, n]) => key + " " + n + "件")
+                        .join(" ／ ")}
+                    </p>
+                  )}
+                  {item.root && !entries.length && item.skipped > 0 && (
+                    <p role="alert">
+                      全項目が除外されました。選択するとスタック名・アカウント・リージョンだけを反映します。
+                    </p>
+                  )}
+                  {!!entries.length && (
+                    <details open={preview.items.length === 1}>
+                      <summary>取り込む値を確認</summary>
+                      <dl>
+                        {entries.map(([name, value]) => (
+                          <div key={name}>
+                            <dt>
+                              {name}
+                              {Object.hasOwn(
+                                current[item.root]?.parameters || {},
+                                name,
+                              ) &&
+                                current[item.root].parameters[name] !==
+                                  value && <strong> 上書き</strong>}
+                            </dt>
+                            <dd>{value === "" ? "（空文字）" : value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </details>
+                  )}
+                </div>
+              );
+            })}
+            <p>
+              チェックしたスタックの名前・アカウント・リージョンと取込可能な値を反映します。ほかの入力は保持します。
+            </p>
+            {duplicates && (
+              <p role="alert">
+                反映先が重複しています。同じテンプレートには1件だけ選択してください。
+              </p>
             )}
-            <p>
-              スタック名、アカウントID、リージョンと上記の値を反映します。NoEcho・機密項目・型の不一致などは除外し、一覧にない項目の入力は保持します。
-            </p>
+            {overflow && (
+              <p role="alert">
+                スタック数と各スタックのパラメータ数は200件までです。
+              </p>
+            )}
             <div className="stack-actions">
               <button onClick={() => show(undefined)}>取り消す</button>
-              {Object.keys(merged).length > 200 ? (
-                <p role="alert">
-                  パラメータが200件を超えるため、入力を減らしてください。
-                </p>
-              ) : (
-                <button
-                  className="primary"
-                  onClick={() => {
-                    apply(root, {
-                      account_id: preview.account_id,
-                      region: preview.region,
-                      stack_name: preview.stack_name,
-                      parameters: merged,
-                    });
-                    notify(
-                      schema[root].file +
-                        " に反映しました。入力内容を確認し「ローカル再解析」を押してください。",
-                    );
-                    show(undefined);
-                  }}
-                >
-                  解析条件に反映
-                </button>
-              )}
+              <button
+                disabled={!chosen.length || duplicates || overflow}
+                className="primary"
+                onClick={() => {
+                  apply(next, preview.children);
+                  notify(
+                    chosen.length +
+                      " 件を反映しました。入力内容を確認し「ローカル再解析」を押してください。",
+                  );
+                  show(undefined);
+                }}
+              >
+                解析条件に反映（{chosen.length} 件）
+              </button>
             </div>
           </div>
         )}

@@ -4,6 +4,7 @@ export type Schema = Record<
   string,
   {
     file: string;
+    children?: Schema;
     region?: string;
     fields: Record<
       string,
@@ -37,6 +38,12 @@ export function Parameters({
   const [list, set] = useState<Inputs>(initial);
   const [pending, setPending] = useState(false);
   const [reset, resetForm] = useState(0);
+  const [additional, add] = useState<Schema>({});
+  const templates = {
+    ...schema,
+    ...Object.assign({}, ...Object.values(schema).map((s) => s.children ?? {})),
+    ...additional,
+  } as Schema;
   const [search, filter] = useState("");
   useEffect(() => {
     dialog.current?.showModal();
@@ -64,11 +71,12 @@ export function Parameters({
         <StackImport
           key={reset}
           pending={setPending}
-          schema={schema}
+          schema={templates}
           runId={runId}
           current={list}
-          apply={(id, next) => {
-            set((prev) => ({ ...prev, [id]: next }));
+          apply={(next, children) => {
+            add((prev) => ({ ...prev, ...children }));
+            set((prev) => ({ ...prev, ...next }));
             filter("");
           }}
         />
@@ -80,11 +88,15 @@ export function Parameters({
             onChange={(e) => filter(e.target.value)}
           />
         </label>
-        {Object.entries(schema).map(([id, root]) => {
+        {Object.entries(templates).map(([id, root]) => {
           const item = list[id] || { parameters: {} };
+          if (id.includes("/") && !list[id] && !search) return null;
           return (
             <section key={id} className="target">
-              <h3>{root.file}</h3>
+              <h3>
+                {id.includes("/") && "子スタック ・ "}
+                {root.file}
+              </h3>
               <small>{id}</small>
               <label>
                 解析リージョン
@@ -212,6 +224,7 @@ export function Parameters({
         <button
           onClick={() => {
             set({});
+            add({});
             setPending(false);
             resetForm(reset + 1);
           }}

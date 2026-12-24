@@ -356,3 +356,38 @@ header button:first-of-type {
   margin: 0;
   white-space: pre-wrap;
 }
+.settings .stack-list {
+  max-height: 200px;
+  overflow: auto;
+  border: 1px solid #93b8c6;
+  border-radius: 8px;
+  padding: 4px 10px;
+  margin-top: 10px;
+}
+.settings .stack-import .stack-list label,
+.settings .stack-check {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 6px 0;
+  margin: 0;
+  cursor: pointer;
+}
+.settings .stack-import input[type="checkbox"] {
+  flex-shrink: 0;
+  accent-color: #08786e;
+}
+.settings .stack-import details {
+  margin: 12px 0;
+}
+.settings .stack-item {
+  padding: 10px 0;
+  border-top: 1px solid #93b8c675;
+}
+.settings .stack-item p {
+  margin: 4px 0;
+}
+.settings .stack-reasons {
+  border-left: 3px solid #d29436;
+  padding-left: 8px;
+}

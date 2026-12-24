@@ -31,7 +31,14 @@ from .investigate import Progress
 from .limits import Ledger
 from .projects import Catalog, Project, preferences
 from .providers import available, environment
-from .stack_inputs import StackPage, StackRequest, stack_inputs, stack_page
+from .stack_inputs import (
+    StackBatch,
+    StackPage,
+    StackRequest,
+    batch_inputs,
+    stack_inputs,
+    stack_page,
+)
 
 
 class Review(BaseModel):
@@ -476,6 +483,19 @@ def create_app(
     @app.post("/api/cfn/stacks")
     def list_stacks(target: StackPage):
         return stack_page(target, saved().get("limit", 1000))
+
+    @app.post("/api/runs/{run_id}/cfn/batch")
+    def import_stacks(run_id: int, target: StackBatch):
+        roots = read(run_id).get("cfn", {})
+
+        def refresh(overrides):
+            try:
+                return static_inputs(Options(cfn_inputs=overrides)).get("cfn", {})
+            except (ValueError, OSError, RecursionError, yaml.YAMLError, *ANALYSIS_ERRORS):
+                # Keep the parent preview, but never guess a missing child binding.
+                return {}
+
+        return batch_inputs(target, roots, saved().get("limit", 1000), refresh)
 
     @app.post("/api/runs/{run_id}/cfn/inputs")
     def import_stack(run_id: int, target: StackRequest):

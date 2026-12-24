@@ -4,8 +4,10 @@ import re
 from dataclasses import replace
 from urllib.parse import urlsplit
 
+from template_diagram_generator.expressions import literal
 from template_diagram_generator.loader import TemplateLoader
-from template_diagram_generator.resolver import ResolveOptions, resolve
+from template_diagram_generator.models import ReferenceKind
+from template_diagram_generator.resolver import ResolveOptions, _Resolver
 
 
 def fields(n):
@@ -138,6 +140,36 @@ def descriptors(doc):
     return result
 
 
+class StackResolver(_Resolver):
+    """The pinned resolver only accepts overrides on roots. Keep sibling instances distinct."""
+
+    def __init__(self, options, loader, overrides):
+        super().__init__(options, loader)
+        self.overrides = overrides
+
+    def _passed_parameter(self, scope, name):
+        if scope.parent_id:
+            values = self.overrides.get(scope.id, {}).get("parameters", {})
+            if name in values:
+                return literal(values[name], scope.state)
+        return super()._passed_parameter(scope, name)
+
+    def _target(self, scope, name, kind, attribute, site, source):
+        if (
+            scope.parent_id
+            and attribute is None
+            and kind not in (ReferenceKind.CONDITION, ReferenceKind.DEPENDS_ON)
+        ):
+            key = {
+                "AWS::StackName": "stack_name",
+                "AWS::Region": "region",
+                "AWS::AccountId": "account_id",
+            }.get(name)
+            if key and (value := self.overrides.get(scope.id, {}).get(key)):
+                return name, literal(value)
+        return super()._target(scope, name, kind, attribute, site, source)
+
+
 def evaluate(base, roots, inputs):
     loader = Loader()
     configured = []
@@ -178,10 +210,19 @@ def evaluate(base, roots, inputs):
             "file": root.template.relative_to(base).as_posix(),
             "region": region,
             "fields": params,
+            "children": {},
         }
     paths = {}
     for _ in range(25):
-        graph = resolve(configured, ResolveOptions(base, nested_stack_paths=paths), loader=loader)
+        resolver = StackResolver(ResolveOptions(base, nested_stack_paths=paths), loader, inputs)
+        graph = resolver.run(configured)
+        # Validate against the actual file, including when a parent condition or URL changed.
+        for key, scope in resolver.scopes.items():
+            if scope.parent_id and key in inputs:
+                params = descriptors(loader.docs[scope.path])
+                for name, value in inputs[key].get("parameters", {}).items():
+                    if name not in params or not valid_parameter(params[name], value):
+                        raise ValueError("nested parameter")
         before = len(paths)
         for r in graph.resources.values():
             if r.type != "AWS::CloudFormation::Stack" or r.condition_state == "false":
@@ -197,6 +238,14 @@ def evaluate(base, roots, inputs):
                 paths[key] = mapped
         if before == len(paths):
             break
+    for key, scope in resolver.scopes.items():
+        if scope.parent_id:
+            root_schema = schema[key.partition("/")[0]]
+            root_schema["children"][key] = {
+                "file": scope.path.relative_to(base).as_posix(),
+                "fields": descriptors(loader.docs[scope.path]),
+                "region": root_schema["region"],
+            }
     return graph, schema, {k: v.as_posix() for k, v in paths.items()}, loader
 
 

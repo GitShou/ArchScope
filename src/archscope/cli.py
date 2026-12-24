@@ -93,7 +93,9 @@ def _analyze_single(base, settings, *, preview=False):
         roots.append(("R" + "".join(f"{len(s)}_{s}" for s in scope) + "__" + key, kind, path))
         if kind == "cfn":
             uid = roots[-1][0]
-            custom = settings.get("cfn_inputs", {}).get(uid, {})
+            overrides = settings.get("cfn_inputs", {})
+            custom = overrides.get(uid, {})
+            inputs.update((k, v) for k, v in overrides.items() if k.startswith(uid + "/"))
             if not isinstance(item.get("parameters", {}), dict) or not isinstance(
                 item.get("region", ""), str
             ):

@@ -177,3 +177,156 @@ def test_wrong_account_and_provider_errors_do_not_expose_values(workspace):
     response = client.post(url, json=params)
     assert response.status_code == 403 and "private" not in response.text
     cfn.get_template_summary.assert_not_called()
+
+
+def test_batch_nested_instance_overrides_and_duplicate_selection(workspace, tmp_path):
+    client, _factory, _sts, cfn, root, _previous = workspace
+    (tmp_path / "app.yaml").write_text("""Parameters:
+  Enable: {Type: String, Default: disabled}
+Conditions:
+  Enabled: !Equals [!Ref Enable, enabled]
+Resources:
+  First:
+    Type: AWS::CloudFormation::Stack
+    Condition: Enabled
+    Properties: {TemplateURL: child.yaml, Parameters: {Stage: default}}
+  Second:
+    Type: AWS::CloudFormation::Stack
+    Condition: Enabled
+    Properties: {TemplateURL: child.yaml, Parameters: {Stage: default}}
+""")
+    (tmp_path / "child.yaml").write_text("""Parameters:
+  Stage: {Type: String}
+Conditions:
+  Live: !And [!Equals [!Ref Stage, live], !Equals [!Ref 'AWS::StackName', first]]
+Resources:
+  Store: {Type: 'AWS::S3::Bucket', Condition: Live}
+  Inner:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: https://example.s3.us-east-1.amazonaws.com/sub/grand.yaml
+""")
+    (tmp_path / "grand.yaml").write_text("""Parameters:
+  Switch: {Type: String, Default: disabled}
+Conditions:
+  Enabled: !Equals [!Ref Switch, enabled]
+Resources:
+  Host: {Type: 'AWS::EC2::Instance', Condition: Enabled}
+""")
+    run = client.post("/api/runs").json()["id"]
+    url = f"/api/runs/{run}/cfn/batch"
+    assert not client.get(f"/api/runs/{run}").json()["cfn"][root]["children"]
+    data = {
+        "parent": ("Enable", "enabled"),
+        "first": ("Stage", "live"),
+        "second": ("Stage", "dev"),
+        "grand": ("Switch", "enabled"),
+    }
+
+    def describe(StackName):
+        name = StackName.removeprefix("id-")
+        key, value = data[name]
+        return {
+            "Stacks": [
+                {
+                    "StackName": name,
+                    "StackId": "id-" + name,
+                    "StackStatus": "CREATE_COMPLETE",
+                    "Parameters": [{"ParameterKey": key, "ParameterValue": value}],
+                }
+            ]
+        }
+
+    def summary(StackName):
+        return {"Parameters": [{"ParameterKey": data[StackName[3:]][0], "ParameterType": "String"}]}
+
+    def child(name, logical):
+        return {
+            "ResourceType": "AWS::CloudFormation::Stack",
+            "PhysicalResourceId": "id-" + name,
+            "LogicalResourceId": logical,
+            "ResourceStatus": "CREATE_COMPLETE",
+        }
+
+    def children(StackName, NextToken=None):
+        if StackName == "id-parent":
+            if NextToken:
+                return {"StackResourceSummaries": [child("second", "Second")]}
+            return {"StackResourceSummaries": [child("first", "First")], "NextToken": "more"}
+        if StackName == "id-first":
+            return {"StackResourceSummaries": [child("grand", "Inner")]}
+        return {"StackResourceSummaries": []}
+
+    cfn.describe_stacks.side_effect = describe
+    cfn.get_template_summary.side_effect = summary
+    cfn.list_stack_resources.side_effect = children
+    response = client.post(url, json={**TARGET, "stacks": ["first", "parent", "parent"]})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["calls"] == 14 and cfn.describe_stacks.call_count == 4
+    items = {item["root"]: item for item in result["items"]}
+    assert set(items) == {root, root + "/First", root + "/Second", root + "/First/Inner"}
+    assert items[root + "/First"]["parameters"] == {"Stage": "live"}
+    assert items[root + "/Second"]["parameters"] == {"Stage": "dev"}
+    inputs = {
+        k: {
+            "stack_name": v["stack_name"],
+            "parameters": v["parameters"],
+            "account_id": TARGET["account"],
+            "region": TARGET["region"],
+        }
+        for k, v in items.items()
+    }
+    after = client.post("/api/runs", json={"cfn_inputs": inputs}).json()["id"]
+    graph = client.get(f"/api/runs/{after}").json()
+    assert graph["nodes"][root + "/First#Store"]["state"] == "true"
+    assert graph["nodes"][root + "/Second#Store"]["state"] == "false"
+    assert graph["nodes"][root + "/First/Inner#Host"]["state"] == "true"
+    assert "live" not in str(graph["cfn"])
+    assert root + "/Second" in graph["cfn"][root]["children"]
+    assert cfn.describe_stacks.call_count == 4
+
+
+def test_batch_exclusion_reasons_and_per_operation_limit(workspace):
+    client, _factory, _sts, cfn, root, original = workspace
+    url = original.replace("/inputs", "/batch")
+    payload = {**TARGET, "stacks": ["site"], "nested": False}
+    rows = [
+        {"ParameterKey": "Mode", "ParameterValue": "prod", "ResolvedValue": ""},
+        {"ParameterKey": "RemoteHidden", "ParameterValue": "private"},
+        {"ParameterKey": "Unknown", "ParameterValue": "private"},
+        {"ParameterKey": "WrongChoice", "ParameterValue": "private"},
+        {"ParameterKey": "Mismatch", "ParameterValue": "private"},
+    ]
+    cfn.describe_stacks.return_value = {
+        "Stacks": [
+            {
+                "StackName": "site",
+                "StackId": "site-id",
+                "StackStatus": "CREATE_COMPLETE",
+                "Parameters": rows,
+            }
+        ]
+    }
+    cfn.get_template_summary.return_value = {
+        "Parameters": [
+            {
+                "ParameterKey": r["ParameterKey"],
+                "NoEcho": r["ParameterKey"] == "RemoteHidden",
+                "ParameterType": "Number" if r["ParameterKey"] == "Mismatch" else "String",
+            }
+            for r in rows
+        ]
+    }
+    res = client.post(url, json=payload)
+    assert "private" not in res.text
+    item = res.json()["items"][0]
+    assert item["parameters"] == {"Mode": "prod"}
+    assert item["skipped"] == 4 and len(item["reasons"]) == 4
+    assert item["root"] == root
+    cfn.list_stack_resources.assert_not_called()
+    client.put("/api/preferences", json={"limit": 3})
+    assert client.post(url, json={**payload, "nested": True}).status_code == 422
+    cfn.list_stack_resources.assert_not_called()
+    assert client.post(url, json={**payload, "bindings": {"site": "missing"}}).status_code == 422
+    assert client.post(url, json={**payload, "stacks": []}).status_code == 422
