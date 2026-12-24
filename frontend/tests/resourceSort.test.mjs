@@ -5,7 +5,11 @@ import {
   nextResourceSort,
   sortResources,
 } from "../src/resourceSort.ts";
-import { filterResources, noFilter } from "../src/resourceFilter.ts";
+import {
+  filterResources,
+  matchesResource,
+  noFilter,
+} from "../src/resourceFilter.ts";
 
 const vm = "AWS::EC2::Instance",
   sg = "AWS::EC2::SecurityGroup";
@@ -70,4 +74,26 @@ test("sorting respects combined list filters and handles empty results", () => {
     "vm1",
   ]);
   assert.deepEqual(ids(defaultResourceSort, []), []);
+});
+
+test("searching resource names preserves list order across the first 100 choices", () => {
+  const candidates = Array.from({ length: 102 }, (_, i) => ({
+    id: String(102 - i),
+    type: vm,
+    logical_id: "Instance" + i,
+    annotation: { label: "Web" + (102 - i) },
+  }));
+  const all = [...candidates, { id: "other", type: vm, logical_id: "App" }];
+  const matching = all.filter((n) => matchesResource(n, "web"));
+  for (const sort of [defaultResourceSort, nextResourceSort(byName, "name")]) {
+    const choices = ids(sort, matching);
+    assert.deepEqual(
+      choices,
+      ids(sort, all).filter((id) => id !== "other"),
+    );
+    assert.deepEqual(
+      choices.slice(99),
+      sort.direction === "ascending" ? ["100", "101", "102"] : ["3", "2", "1"],
+    );
+  }
 });

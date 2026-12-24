@@ -1608,6 +1608,7 @@ function App() {
               {tab === 0 && (
                 <ResourceTools
                   diagram
+                  sort={listSort}
                   nodes={diagramCandidates}
                   filter={diagramFilter}
                   change={setDiagramFilter}
@@ -1615,6 +1616,7 @@ function App() {
               )}
               {tab === 1 && (
                 <ResourceTools
+                  sort={listSort}
                   nodes={nodes}
                   filter={listFilter}
                   change={setListFilter}

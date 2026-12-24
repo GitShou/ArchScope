@@ -11,6 +11,7 @@ import {
 } from "./resourceFilter";
 import {
   nextResourceSort,
+  sortResources,
   resourceName,
   type ResourceSort,
 } from "./resourceSort";
@@ -91,7 +92,9 @@ function ResourceName({ node }: { node: Resource }) {
   );
 }
 
-function Choices({ nodes, filter, change }: Props) {
+type ChoiceProps = Props & { sort: ResourceSort };
+
+function Choices({ nodes, filter, change, sort }: ChoiceProps) {
   const [key, setKey] = useState<"types" | "ids">("types");
   const [text, search] = useState("");
   const [limit, show] = useState(100);
@@ -107,14 +110,15 @@ function Choices({ nodes, filter, change }: Props) {
             description: String(count),
             node: undefined,
           }))
-      : nodes
-          .filter((n) => matchesResource(n, term))
-          .map((node) => ({
-            value: node.id,
-            type: node.type,
-            description: node.type,
-            node,
-          }));
+      : sortResources(
+          nodes.filter((n) => matchesResource(n, term)),
+          sort,
+        ).map((node) => ({
+          value: node.id,
+          type: node.type,
+          description: node.type,
+          node,
+        }));
   return (
     <div className="resource-choices" role="group" aria-label="絞り込み条件">
       <div className="choice-mode">
@@ -176,7 +180,7 @@ function Choices({ nodes, filter, change }: Props) {
   );
 }
 
-export function ResourceTools(props: Props & { diagram?: boolean }) {
+export function ResourceTools(props: ChoiceProps & { diagram?: boolean }) {
   const { filter, change } = props;
   const [open, setOpen] = useState(false);
   const picker = useRef<HTMLDivElement>(null);
