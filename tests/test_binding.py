@@ -31,3 +31,56 @@ def test_write(tmp_path, kind, path):
     ]:
         file.write_text(original.replace("table.put_item(Item=event)", replacement))
         assert not analyze_project(repo, cfg)["code_operations"]
+
+
+def test_confirmed_and_suggested_calls_share_one_reference_scan(tmp_path):
+    from types import SimpleNamespace
+
+    from archscope.adapters import environment_references, operations
+    from archscope.assist import candidates
+
+    class References(dict):
+        scans = 0
+
+        def values(self):
+            self.scans += 1
+            return super().values()
+
+    (tmp_path / "app.py").write_text("""import boto3, os
+def handler(event, context):
+    client = boto3.client("s3")
+    client.put_object(Bucket=os.environ["DEST"])
+    custom.get_object(Bucket="unknown")
+""")
+    refs = References()
+    bucket = SimpleNamespace(id="store", type="AWS::S3::Bucket", condition_state="true")
+    resources = {"store": bucket}
+    for i in range(12):
+        key = str(i)
+        resources[key] = SimpleNamespace(
+            id=key,
+            type="AWS::Lambda::Function",
+            condition_state="true",
+            evaluated_properties=SimpleNamespace(
+                property=lambda _: SimpleNamespace(value="app.handler")
+            ),
+        )
+        refs[key] = SimpleNamespace(
+            source_entity=key,
+            id=key,
+            kind="REF",
+            path=("Environment", "Variables", "DEST"),
+            status="resolved" if i != 0 else "unresolved",
+            resolved_target_ids=["store"],
+            attribute="Arn" if i == 1 else None,
+        )
+    graph = SimpleNamespace(resources=resources, references=refs)
+    index = environment_references(graph)
+    confirmed = list(operations(tmp_path, graph, index))
+    proposed = list(candidates(tmp_path, graph, confirmed, index))
+    assert refs.scans == 1
+    assert {row["from"] for row in confirmed} == {str(i) for i in range(2, 12)}
+    assert {row["from"] for row in proposed if row["operation"] == "GetObject"} == {
+        str(i) for i in range(1, 12)
+    }
+    assert [row["from"] for row in proposed if row["operation"] == "PutObject"] == ["1"]

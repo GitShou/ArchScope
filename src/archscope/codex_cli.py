@@ -168,6 +168,8 @@ def infer(runtime, prompt, schema):
             stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ) as proc:
+            runtime.calls += 1
+            runtime.usage.unknown = True
             try:
                 while True:
                     if runtime.check_cancel:

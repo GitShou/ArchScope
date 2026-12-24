@@ -1,0 +1,168 @@
+"""Shared offline analysis for the CLI, web jobs and benchmark harness."""
+
+import re
+from pathlib import Path
+
+import yaml
+
+from .adapters import ANALYSIS_ERRORS, parse
+from .discover import discover, root_id
+
+
+def analyze_project(
+    base: Path, config: Path | None, *, preview: bool = False, cfn_inputs=None
+) -> dict:
+    settings = yaml.safe_load(config.read_text(encoding="utf-8-sig")) if config else {}
+    if cfn_inputs and isinstance(settings, dict):
+        settings["cfn_inputs"] = cfn_inputs
+    if isinstance(settings, dict) and "repositories" in settings:
+        from .workspace import workspace
+
+        return workspace(base, settings, analyze_single, preview)
+    if config and isinstance(settings, dict) and "roots" not in settings:
+        raise ValueError("roots")
+    from .endpoints import correlate
+
+    result = analyze_single(base, settings, preview=preview)
+    correlate(result)
+    return result
+
+
+def analyze_single(base, settings, *, preview=False):
+    from .jobs import analyse_cached
+
+    return analyse_cached(
+        base, settings, preview, lambda: _analyze_single(base, settings, preview=preview)
+    )
+
+
+def _analyze_single(base, settings, *, preview=False):
+    if not isinstance(settings, dict) or set(settings) - {
+        "project",
+        "environment",
+        "roots",
+        "repository",
+        "cfn_inputs",
+    }:
+        raise ValueError("configuration")
+
+    def identifier(value):
+        if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,60}", value):
+            raise ValueError("identifier")
+        return value
+
+    scope = [
+        identifier(settings.get(k, default))
+        for k, default in (("project", "local"), ("repository", "main"), ("environment", "dev"))
+    ]
+    roots = []
+    inputs = {}
+    seen = set()
+    paths = set()
+    # The fingerprint already covers all discovery candidates. Resolve automatic
+    # roots only on a cache miss; an explicit empty roots list stays explicit.
+    if "roots" in settings and not isinstance(settings["roots"], list):
+        raise ValueError("roots")
+    items = (
+        settings["roots"]
+        if "roots" in settings
+        else discover(base, scope=scope, cfn_inputs=settings.get("cfn_inputs"))["roots"]
+    )
+    from .pipeline import extract
+
+    ci, edges, warnings = extract(base, scope)
+    if not items and not ci:
+        from .workspace import NoAnalysisTargets
+
+        raise NoAnalysisTargets("no analysis targets")
+    for item in items:
+        if not isinstance(item, dict) or set(item) - {"region", "parameters", "stack_name"} != {
+            "id",
+            "kind",
+            "path",
+        }:
+            raise ValueError("root fields")
+        key = identifier(item["id"])
+        kind = item["kind"]
+        if not isinstance(item["path"], str) or Path(item["path"]).drive:
+            raise ValueError("path")
+        path = (base / item["path"]).resolve()
+        if not path.is_relative_to(base) or key in seen or path in paths:
+            raise ValueError("duplicate or external input")
+        if not ((kind == "cfn" and path.is_file()) or (kind == "terraform" and path.is_dir())):
+            raise ValueError("root type")
+        seen.add(key)
+        paths.add(path)
+        roots.append((root_id(scope, key), kind, path))
+        if kind == "cfn":
+            uid = roots[-1][0]
+            overrides = settings.get("cfn_inputs", {})
+            custom = overrides.get(uid, {})
+            inputs.update((k, v) for k, v in overrides.items() if k.startswith(uid + "/"))
+            if not isinstance(item.get("parameters", {}), dict) or not isinstance(
+                item.get("region", ""), str
+            ):
+                raise ValueError("root configuration")
+            inputs[uid] = {
+                "stack_name": custom.get("stack_name") or item.get("stack_name"),
+                "account_id": custom.get("account_id"),
+                "region": custom.get("region", item.get("region")),
+                "parameters": {**item.get("parameters", {}), **custom.get("parameters", {})},
+            }
+    roots.sort()
+    try:
+        result = (
+            parse(base, roots, preview=preview, cfn_inputs=inputs)
+            if roots
+            else {
+                "nodes": {},
+                "edges": [],
+                "references": {},
+                "containers": {},
+                "evidence": {},
+                "memberships": [],
+                "stack_references": [],
+                "code_operations": [],
+                "diagnostics": [],
+                "metadata": {
+                    "templates": [],
+                    "roots": [],
+                    "stack_status": {},
+                    "input_formats": {},
+                    "partial": False,
+                },
+                **({"candidates": []} if preview else {}),
+            }
+        )
+    except ANALYSIS_ERRORS:
+        # Keep cross-stack resolution intact by retrying all healthy roots together.
+        valid = []
+        problems = []
+        for root in roots:
+            try:
+                parse(base, [root], cfn_inputs=inputs)
+            except ANALYSIS_ERRORS as error:
+                problems.append(
+                    {
+                        "severity": "warning",
+                        "code": "ROOT_SKIPPED",
+                        "scope": root[0],
+                        "reason": type(error).__name__,
+                    }
+                )
+            else:
+                valid.append(root)
+        if not valid or not problems:
+            raise
+        result = parse(base, valid, preview=preview, cfn_inputs=inputs)
+        result["diagnostics"].extend(problems)
+        result["metadata"]["partial"] = True
+    result["nodes"].update(ci)
+    result["edges"].extend(edges)
+    result["diagnostics"].extend(warnings)
+    if warnings:
+        result["metadata"]["partial"] = True
+    result["metadata"]["scope"] = dict(
+        zip(("project", "repository", "environment"), scope, strict=True)
+    )
+    return result

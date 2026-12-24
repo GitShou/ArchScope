@@ -1,4 +1,4 @@
-import type { Edit } from "./edit";
+import type { Edit } from "./editModel";
 function valid(value: unknown): asserts value {
   if (!value) throw Error("形式が正しくありません");
 }
@@ -6,14 +6,14 @@ function object(v: unknown) {
   valid(v && typeof v === "object" && !Array.isArray(v));
   return v as Record<string, unknown>;
 }
-function text(v: unknown, max = 1024) {
-  valid(
-    typeof v === "string" &&
-      v.length &&
-      v.length <= max &&
-      !["__proto__", "prototype", "constructor"].includes(v),
-  );
+function text(v: unknown, max: number) {
+  valid(typeof v === "string" && v.length && v.length <= max);
   return v as string;
+}
+function identifier(v: unknown) {
+  const id = text(v, 1024);
+  valid(!["__proto__", "prototype", "constructor"].includes(id));
+  return id;
 }
 function list(v: unknown) {
   valid(Array.isArray(v) && v.length <= 20000);
@@ -29,7 +29,7 @@ function pins(v: unknown) {
           typeof y === "number" &&
           Number.isFinite(y),
       );
-      return [text(id), { x: x as number, y: y as number }];
+      return [identifier(id), { x: x as number, y: y as number }];
     }),
   );
 }
@@ -37,7 +37,28 @@ export function restore(raw: string): Edit {
   valid(raw.length <= 2000000);
   const envelope = object(JSON.parse(raw));
   valid(envelope.format === "archscope-edits" && envelope.version === 1);
-  const d = object(envelope.edit);
+  return parseEdit(object(envelope.edit));
+}
+
+export function restoreStored(raw: string): Edit {
+  return parseEdit(object(JSON.parse(raw)));
+}
+
+// Only issue a writer after the existing value has been read and validated.
+export function openEditStore(
+  scope: string,
+  storage: Pick<Storage, "getItem" | "setItem"> = localStorage,
+) {
+  const raw = storage.getItem(scope);
+  return {
+    scope,
+    data: raw === null ? undefined : restoreStored(raw),
+    save: (value: Edit) =>
+      storage.setItem(scope, JSON.stringify(parseEdit(value))),
+  };
+}
+
+function parseEdit(d: Record<string, unknown>): Edit {
   return {
     pins: pins(d.pins),
     levels: Object.fromEntries(
@@ -52,20 +73,21 @@ export function restore(raw: string): Edit {
         return [id, text(name, 60)];
       }),
     ),
-    hidden: list(d.hidden).map((v) => text(v)),
+    hidden: list(d.hidden).map(identifier),
     muted: list(d.muted).map((v) => text(v, 8192)),
     added: list(d.added).map((v) => {
       const { a, b, label } = object(v);
       valid(a !== b && label === "手動");
-      return { a: text(a), b: text(b), label: "手動" };
+      return { a: identifier(a), b: identifier(b), label: "手動" };
     }),
     groups: list(d.groups ?? []).map((v) => {
       const { id, name, members, closed } = object(v);
-      valid(/^group-[a-f0-9-]+$/.test(text(id)) && typeof closed === "boolean");
+      const groupId = identifier(id);
+      valid(/^group-[a-f0-9-]+$/.test(groupId) && typeof closed === "boolean");
       return {
-        id: text(id),
+        id: groupId,
         name: text(name, 40),
-        members: list(members).map((m) => text(m)),
+        members: list(members).map(identifier),
         closed: closed as boolean,
       };
     }),

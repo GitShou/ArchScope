@@ -3,6 +3,7 @@
 import sqlite3
 from contextlib import closing
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from time import monotonic
@@ -33,21 +34,57 @@ class Ledger:
             return month, str(total)
 
 
+@dataclass
+class Usage:
+    """Count measured tokens independently of whether the proposed results are usable."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    estimated_usd: Decimal = Decimal(0)
+    measured: bool = False
+    unknown: bool = False
+    reserved_usd: Decimal | None = None
+
+    def add(self, raw: object, runtime) -> Decimal:
+        if not isinstance(raw, dict):
+            raise TypeError("usage")
+        a = raw.get("inputTokens", raw.get("input_tokens"))
+        b = raw.get("outputTokens", raw.get("output_tokens"))
+        if type(a) != int or type(b) != int or min(a, b) < 0:
+            raise ValueError("usage")
+        amount = (a * runtime.input_rate + b * runtime.output_rate) / 1000000
+        self.input_tokens += a
+        self.output_tokens += b
+        self.estimated_usd += amount
+        self.measured = True
+        self.unknown = False
+        return amount
+
+    def report(self, usage: dict, *, metered: bool) -> None:
+        if self.measured:
+            usage.update(input_tokens=self.input_tokens, output_tokens=self.output_tokens)
+            if metered:
+                usage["estimated_usd"] = str(self.estimated_usd)
+        if self.unknown:
+            usage["usage_unknown"] = True
+        if self.reserved_usd is not None:
+            usage["reserved_usd"] = str(self.reserved_usd)
+
+
 def metered(runtime, maximum, call):
     budget = getattr(runtime, "monthly", None)
-    if not budget:
-        return call()
-    ledger, limit = budget
-    month, _ = ledger.update(maximum, limit)
+    if budget:
+        ledger, limit = budget
+        month, _ = ledger.update(maximum, limit)
+        runtime.usage.reserved_usd = maximum
     # If usage is lost after dispatch, retain the reservation for this UTC month.
+    runtime.calls += 1
+    runtime.usage.unknown = True
     response = call()
-    usage = response["usage"]
-    a = usage.get("inputTokens", usage.get("input_tokens"))
-    b = usage.get("outputTokens", usage.get("output_tokens"))
-    if type(a) != int or type(b) != int or min(a, b) < 0:
-        raise ValueError("usage")
-    actual = (a * runtime.input_rate + b * runtime.output_rate) / 1000000
-    ledger.update(actual - maximum, month=month)
+    actual = runtime.usage.add(response["usage"], runtime)
+    if budget:
+        ledger.update(actual - maximum, month=month)
+        runtime.usage.reserved_usd = None
     return response
 
 

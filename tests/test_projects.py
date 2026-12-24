@@ -9,8 +9,8 @@ from archscope.git_source import sync
 from archscope.web import create_app
 
 
-def ui(tmp_path):
-    app = create_app(tmp_path, None, tmp_path / "history.sqlite", 8765, tmp_path)
+def ui(tmp_path, config=None):
+    app = create_app(tmp_path, config, tmp_path / "history.sqlite", 8765, tmp_path)
     c = TestClient(app, base_url="http://127.0.0.1:8765")
     c.headers.update(
         {"X-Archscope": re.search('name="session" content="(.*?)"', c.get("/").text)[1]}
@@ -25,6 +25,122 @@ def finish(client, key, base="/api/"):
             return job
         time.sleep(0.02)
     raise AssertionError
+
+
+@pytest.mark.parametrize("filename", ["app.template", "app", "app.yml"])
+def test_explicit_root_invalidation(tmp_path, filename):
+    config = tmp_path / "settings.yaml"
+    config.write_text(f"roots:\n- {{id: app, kind: cfn, path: {filename}}}\n")
+    template = tmp_path / filename
+    c = ui(tmp_path, config)
+
+    def run(expected, hits):
+        job = finish(c, c.post("/api/jobs").json()["job"])
+        assert job["status"] == "completed"
+        graph = c.get(f"/api/runs/{job['run']}").json()
+        assert [n["logical_id"] for n in graph["nodes"].values()] == [expected]
+        assert job["reused"] == hits
+
+    template.write_text("Resources:\n  Before:\n    Type: AWS::S3::Bucket")
+    run("Before", 0)
+    run("Before", 1)
+    template.write_text("Resources:\n  AfterX:\n    Type: AWS::S3::Bucket")
+    run("AfterX", 0)
+    assert c.get("/api/diff/2/3").json()
+    template.unlink()
+    assert finish(c, c.post("/api/jobs").json()["job"])["status"] == "failed"
+    assert len(c.get("/api/runs").json()["runs"]) == 3
+
+
+@pytest.mark.parametrize(
+    ("filename", "reusable"),
+    [("child.yaml", 1), ("child.template", 0), ("child", 0), ("diagram-output/child.yml", 0)],
+)
+def test_nested_template_must_be_covered_by_fingerprint(tmp_path, filename, reusable):
+    (tmp_path / "parent.yaml").write_text(
+        "Resources:\n  Child:\n    Type: AWS::CloudFormation::Stack\n"
+        f"    Properties:\n      TemplateURL: {filename}\n"
+    )
+    template = tmp_path / filename
+    template.parent.mkdir(exist_ok=True)
+    client = ui(tmp_path)
+
+    def run(expected, hits):
+        job = finish(client, client.post("/api/jobs").json()["job"])
+        assert job["status"] == "completed" and job["reused"] == hits
+        nodes = client.get(f"/api/runs/{job['run']}").json()["nodes"].values()
+        assert {node["logical_id"] for node in nodes} == {"Child", expected}
+
+    template.write_text("Resources:\n  Before:\n    Type: AWS::S3::Bucket")
+    run("Before", 0)
+    run("Before", reusable)
+    template.write_text("Resources:\n  AfterX:\n    Type: AWS::S3::Bucket")
+    run("AfterX", 0)
+    assert client.get("/api/diff/2/3").json()
+
+
+def test_terraform_under_ignored_directory_cannot_reuse_cache(tmp_path):
+    from archscope.jobs import fingerprint
+
+    hidden = tmp_path / "diagram-output"
+    hidden.mkdir()
+    (hidden / "main.tf").write_text('resource "aws_instance" "x" {}')
+    roots = [{"id": "explicit", "kind": "terraform", "path": hidden.name}]
+    assert fingerprint(tmp_path, {"roots": roots}, False) is None
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_missing_or_broken_local_module_is_partial_until_repaired(tmp_path, broken):
+    (tmp_path / "main.tf").write_text(
+        'resource "aws_s3_bucket" "root" {}\nmodule "m" { source="./.terraform/child" }'
+    )
+    child = tmp_path / ".terraform/child/main.tf"
+    child.parent.mkdir(parents=True)
+    if broken:
+        child.write_text('resource "aws_instance" "example" {')
+    client = ui(tmp_path)
+
+    def run():
+        job = finish(client, client.post("/api/jobs").json()["job"])
+        assert job["status"] == "completed" and job["reused"] == 0
+        return client.get(f"/api/runs/{job['run']}").json()
+
+    for _ in range(2):
+        incomplete = run()
+        assert incomplete["metadata"].get("partial")
+        assert any(d["code"] == "TERRAFORM_MODULE_UNAVAILABLE" for d in incomplete["diagnostics"])
+    child.write_text('resource "aws_instance" "example" {}')
+    complete = run()
+    assert not complete["metadata"].get("partial")
+    assert len(complete["nodes"]) == 2
+
+
+@pytest.mark.parametrize("prefix", ["diagram-output", "ordinary"])
+def test_s3_template_fallback_tracks_new_higher_priority_path(tmp_path, prefix):
+    config = tmp_path / "settings.yaml"
+    config.write_text("roots: [{id: parent, kind: cfn, path: parent.yaml}]")
+    (tmp_path / "parent.yaml").write_text(
+        "Resources:\n  Child:\n    Type: AWS::CloudFormation::Stack\n"
+        f"    Properties:\n      TemplateURL: https://demo.s3.amazonaws.com/{prefix}/child.yaml\n"
+    )
+    (tmp_path / "child.yaml").write_text("Resources: {Fallback: {Type: 'AWS::S3::Bucket'}}")
+    client = ui(tmp_path, config)
+
+    def run(expected):
+        job = finish(client, client.post("/api/jobs").json()["job"])
+        assert job["status"] == "completed"
+        nodes = client.get(f"/api/runs/{job['run']}").json()["nodes"].values()
+        assert {node["logical_id"] for node in nodes} == {"Child", expected}
+        return job["reused"]
+
+    assert run("Fallback") == 0
+    if prefix == "ordinary":
+        assert run("Fallback") == 1
+    (tmp_path / prefix).mkdir()
+    (tmp_path / prefix / "child.yaml").write_text(
+        "Resources: {Preferred: {Type: 'AWS::S3::Bucket'}}"
+    )
+    assert run("Preferred") == 0
 
 
 def test_projects_and_jobs(tmp_path):
@@ -83,20 +199,22 @@ def test_projects_and_jobs(tmp_path):
     )
 
 
-def test_cancel_resume(tmp_path, monkeypatch):
-    from archscope import cli
+@pytest.mark.parametrize("completed", [False, True])
+def test_cancel_resume(tmp_path, monkeypatch, completed):
+    from archscope import analysis
 
     (tmp_path / "main.tf").write_text('resource "aws_instance" "web" {}')
     c = ui(tmp_path)
     entered, release = Event(), Event()
-    original = cli.parse
+    original = analysis.parse
 
     def pause(*args, **kwargs):
+        result = original(*args, **kwargs) if completed else None
         entered.set()
         assert release.wait(5)
-        return original(*args, **kwargs)
+        return result if completed else original(*args, **kwargs)
 
-    monkeypatch.setattr(cli, "parse", pause)
+    monkeypatch.setattr(analysis, "parse", pause)
     key = c.post("/api/jobs").json()["job"]
     assert entered.wait(5)
     assert c.post("/api/jobs").status_code == 409
@@ -105,7 +223,8 @@ def test_cancel_resume(tmp_path, monkeypatch):
     assert finish(c, key)["status"] == "cancelled"
     assert not c.get("/api/runs").json()["runs"]
     retry = c.post("/api/jobs/" + key + "/resume").json()["job"]
-    assert finish(c, retry)["reused"] == 1
+    # Only a fully parsed repository is eligible for reuse after cancellation.
+    assert finish(c, retry)["reused"] == int(completed)
     assert len(c.get("/api/runs").json()["runs"]) == 1
 
 
@@ -121,6 +240,24 @@ def test_cancel_resume(tmp_path, monkeypatch):
 def test_git_reject(tmp_path, url, branch, commit):
     with pytest.raises(ValueError):
         sync(tmp_path, url, branch, commit)
+
+
+def test_cached_graph_isolated_and_size_limited(tmp_path, monkeypatch):
+    from archscope import jobs
+
+    (tmp_path / "a.yaml").write_text("Resources:\n  Bucket:\n    Type: AWS::S3::Bucket")
+    c = ui(tmp_path)
+
+    def run():
+        return finish(c, c.post("/api/jobs").json()["job"])
+
+    assert run()["reused"] == 0
+    assert run()["reused"] == 1
+    assert c.get("/api/runs/1").json() == c.get("/api/runs/2").json()
+    monkeypatch.setattr(jobs, "MAX_CACHE_BYTES", 16)
+    (tmp_path / "a.yaml").write_text("Resources:\n  Other:\n    Type: AWS::S3::Bucket")
+    assert run()["reused"] == 0
+    assert run()["reused"] == 0
 
 
 def test_file_facts(tmp_path):

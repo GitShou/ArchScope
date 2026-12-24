@@ -1,5 +1,6 @@
 import json
 import re
+from decimal import Decimal
 from unittest.mock import Mock
 
 import pytest
@@ -25,6 +26,7 @@ API = {
 @pytest.fixture(autouse=True)
 def isolate(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("OPENAI_API_KEY", SECRET)
     monkeypatch.delenv("ARCHSCOPE_ENVIRONMENT", raising=False)
     monkeypatch.setattr("boto3.Session", Mock(side_effect=AssertionError("AWS")))
     monkeypatch.setattr("http.client.HTTPSConnection", Mock(side_effect=AssertionError("OpenAI")))
@@ -76,6 +78,71 @@ def test_env_lock(tmp_path, monkeypatch):
         main(["generate", "--repo", str(tmp_path), "--environment", "personal", "--ai", "assist"])
         == 2
     )
+
+
+def test_preview_rejects_changed_destination_or_limits(tmp_path, monkeypatch):
+    monkeypatch.delenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", raising=False)
+    ui = client(tmp_path)
+    opts = {
+        "ai": True,
+        "provider": "bedrock",
+        "bedrock_model": "demo",
+        "bedrock_profile": "first",
+        "bedrock_region": "ap-northeast-1",
+        "input_rate": "1",
+        "output_rate": "2",
+        "budget_usd": "1",
+        "account": "111111111111",
+        "region": "us-east-1",
+    }
+    preview = ui.post("/api/preview", json=opts).json()
+    run = {**opts, "preview_digest": preview["preview_digest"]}
+    outbound = Mock()
+    monkeypatch.setattr("archscope.web.execute", outbound)
+    for change in (
+        {"bedrock_region": "us-east-1"},
+        {"bedrock_profile": "second"},
+        {"bedrock_count_tokens": True},
+        {"mode": "inventory"},
+        {"investigation": True},
+        {"budget_usd": "2"},
+        {"monthly_usd": "5"},
+        {"input_rate": "2"},
+    ):
+        assert ui.post("/api/runs", json={**run, **change}).status_code == 422, change
+    outbound.assert_not_called()
+    assert ui.post("/api/runs", json=run).is_success
+    outbound.assert_called_once()
+
+
+def test_inventory_preview_allows_later_bindings_and_focus(tmp_path, monkeypatch):
+    ui = client(tmp_path)
+    opts = {
+        "mode": "inventory",
+        "account": "111111111111",
+        "region": "us-east-1",
+        "ai": True,
+        "provider": "mock",
+        "investigation": True,
+    }
+    preview = ui.post("/api/preview", json=opts).json()
+    node = next(iter(preview["nodes"]))
+    run = {
+        **opts,
+        "preview_digest": preview["preview_digest"],
+        "mode": "verify",
+        "mapping": {node: "id"},
+        "stacks": {preview["stacks"][0]: "deployed"},
+        "plan": {"aws_s3_bucket.example": "bucket"},
+        "focus": node,
+    }
+    outbound = Mock()
+    monkeypatch.setattr("archscope.web.execute", outbound)
+    for change in ({"rounds": 3}, {"limit": 100}, {"cache_minutes": 5}):
+        assert ui.post("/api/runs", json={**run, **change}).status_code == 422, change
+    outbound.assert_not_called()
+    assert ui.post("/api/runs", json=run).is_success
+    outbound.assert_called_once()
 
 
 def test_offline(tmp_path):
@@ -168,6 +235,18 @@ def test_codex_failure(tmp_path, monkeypatch):
     data = ui.get("/api/runs/1").json()
     assert SECRET not in str(data) and data["nodes"]
     assert data["diagnostics"][-1]["code"] == "CODEX_SKIPPED"
+    assert data["ai_usage"]["api_attempts"] == 0
+
+
+@pytest.mark.parametrize("investigation", [False, True])
+def test_no_openai_attempt_or_reservation_without_credentials(tmp_path, monkeypatch, investigation):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    ui = client(tmp_path, "personal")
+    assert ui.post("/api/runs", json={**API, "investigation": investigation}).is_success
+    data = ui.get("/api/runs/1").json()
+    assert data["ai_usage"]["api_attempts"] == 0
+    assert "reserved_usd" not in data["ai_usage"]
+    assert Decimal(ui.get("/api/defaults").json()["month_total"]) == 0
 
 
 @pytest.mark.parametrize("budget,expected", [("0.00001", 1), ("1", 2)])
@@ -175,7 +254,8 @@ def test_openai(monkeypatch, budget, expected):
     data = {"candidates": [CANDIDATE], "diagnostics": []}
     opts = Options(**{**API, "budget_usd": budget})
 
-    def send(path, body, timeout):
+    def send(path, body, timeout, *, key):
+        assert key == SECRET
         assert "private-node" not in str(body)
         assert body["text"]["format"]["strict"] is True
         if path == "responses/input_tokens":
@@ -200,6 +280,84 @@ def test_openai(monkeypatch, budget, expected):
         assert data["ai_usage"]["estimated_usd"] == "0.000121"
     else:
         assert data["diagnostics"][-1]["code"] == "OPENAI_SKIPPED"
+
+
+@pytest.mark.parametrize("investigation", [False, True])
+@pytest.mark.parametrize("outcome", ["ok", "incomplete", "invalid", "missing", "timeout", "denied"])
+def test_usage_is_independent_of_proposal_validation(tmp_path, monkeypatch, investigation, outcome):
+    ui = client(tmp_path, "personal")
+    opts = {
+        **API,
+        "output_rate": "2",
+        "investigation": investigation,
+        "monthly_usd": "0.001" if outcome == "denied" else "1",
+    }
+    answer = {"proposals": []}
+    if investigation:
+        answer["action"] = "stop"
+    if outcome == "invalid":
+        answer["proposals"] = [{"untrusted": SECRET}]
+    response = {
+        "status": "incomplete" if outcome == "incomplete" else "completed",
+        "usage": {"input_tokens": 12, "output_tokens": 1024 if outcome == "incomplete" else 8},
+        "output": [
+            {"type": "message", "content": [{"type": "output_text", "text": json.dumps(answer)}]}
+        ],
+    }
+    if outcome == "missing":
+        response["usage"] = None
+    api = Mock(
+        side_effect=[
+            {"input_tokens": 12},
+            TimeoutError(SECRET) if outcome == "timeout" else response,
+        ]
+    )
+    monkeypatch.setattr(providers, "api_request", api)
+    assert ui.post("/api/runs", json=opts).is_success
+    data = ui.get("/api/runs/1").json()
+    usage = data["ai_usage"]
+    total = Decimal(ui.get("/api/defaults").json()["month_total"])
+    assert SECRET not in str(data) and data["inferred"] == []
+    assert usage["api_attempts"] == api.call_count == (1 if outcome == "denied" else 2)
+    if outcome == "denied":
+        assert total == 0 and "reserved_usd" not in usage
+    elif outcome in {"missing", "timeout"}:
+        assert total == Decimal(usage["reserved_usd"]) == Decimal("0.00206")
+        assert usage["usage_unknown"]
+        assert "input_tokens" not in usage and "estimated_usd" not in usage
+    else:
+        assert usage["input_tokens"] == 12
+        assert usage["output_tokens"] == (1024 if outcome == "incomplete" else 8)
+        assert (
+            total
+            == Decimal(usage["estimated_usd"])
+            == Decimal("0.00206" if outcome == "incomplete" else "0.000028")
+        )
+        assert "reserved_usd" not in usage and "usage_unknown" not in usage
+
+
+def test_later_timeout_keeps_previous_usage_separate_from_reservation(tmp_path, monkeypatch):
+    ui = client(tmp_path, "personal")
+    first = {
+        "status": "completed",
+        "usage": {"input_tokens": 12, "output_tokens": 8},
+        "output": [
+            {
+                "type": "message",
+                "content": [{"type": "output_text", "text": '{"action":"e0","proposals":[]}'}],
+            }
+        ],
+    }
+    count = {"input_tokens": 12}
+    api = Mock(side_effect=[count, first, count, TimeoutError()])
+    monkeypatch.setattr(providers, "api_request", api)
+    assert ui.post("/api/runs", json={**API, "investigation": True}).is_success
+    usage = ui.get("/api/runs/1").json()["ai_usage"]
+    assert usage["api_attempts"] == api.call_count == 4
+    assert usage["input_tokens"] == 12 and usage["output_tokens"] == 8
+    assert usage["usage_unknown"] and Decimal(usage["estimated_usd"]) == Decimal("0.000036")
+    assert Decimal(usage["reserved_usd"]) == Decimal("0.003084")
+    assert Decimal(ui.get("/api/defaults").json()["month_total"]) == Decimal("0.00312")
 
 
 def test_no_redirect(monkeypatch):

@@ -50,29 +50,22 @@ def hints(base, handler):
             yield OPS[node.func.attr], path.name, node.lineno, digest, node.col_offset
 
 
-def candidates(base, graph, operations):
+def candidates(base, graph, operations, index=None):
+    if index is None:
+        from .adapters import environment_references
+
+        index = environment_references(graph)
     found = {(o["from"], o["operation"], o["source"]["operation_line"]) for o in operations}
-    for r in graph.resources.values():
-        if r.type != "AWS::Lambda::Function" or r.condition_state != "true":
+    for source_id, bindings in index.items():
+        if not bindings:
             continue
+        r = graph.resources[source_id]
         props = r.evaluated_properties
         handler = props.property("Handler") or props.property("handler")
         if not handler:
             continue
         refs = {}
-        for ref in graph.references.values():
-            if (
-                ref.source_entity != r.id
-                or ref.status != "resolved"
-                or len(ref.resolved_target_ids) != 1
-            ):
-                continue
-            if ref.path[-3:-1] != ("Environment", "Variables") and ref.path[-4:-1] != (
-                "environment",
-                0,
-                "variables",
-            ):
-                continue
+        for ref in bindings:
             dest = graph.resources.get(ref.resolved_target_ids[0])
             if dest and dest.condition_state == "true":
                 refs.setdefault(dest.type, []).append((dest.id, ref.id))

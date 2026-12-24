@@ -3,13 +3,19 @@ from types import SimpleNamespace as Obj
 
 import pytest
 
-from archscope.limits import Ledger, inventory, metered
+from archscope.limits import Ledger, Usage, inventory, metered
 
 
 def test_month(tmp_path):
     db = tmp_path / "a.sqlite"
     ledger = Ledger(db, "a")
-    rt = Obj(monthly=(ledger, Decimal(1)), input_rate=Decimal(1), output_rate=Decimal(2))
+    rt = Obj(
+        monthly=(ledger, Decimal(1)),
+        input_rate=Decimal(1),
+        output_rate=Decimal(2),
+        calls=0,
+        usage=Usage(),
+    )
     metered(rt, Decimal("0.9"), lambda: {"usage": {"inputTokens": 100000, "outputTokens": 100000}})
     assert Decimal(ledger.update(0)[1]) == Decimal("0.3")
     with pytest.raises(ValueError, match="budget"):

@@ -7,7 +7,7 @@ import re
 from decimal import Decimal
 
 from .bedrock import Runtime, prices
-from .limits import metered
+from .limits import Usage, metered
 
 NAMES = ("bedrock", "codex", "openai", "mock")
 
@@ -56,10 +56,15 @@ def response_schema(plan):
     }
 
 
-def api_request(path, body, timeout):
+def _openai_key() -> str:
     key = os.getenv("OPENAI_API_KEY")
     if not key:
         raise ValueError("credentials")
+    return key
+
+
+def api_request(path, body, timeout, *, key=None):
+    key = key or _openai_key()
     conn = http.client.HTTPSConnection("api.openai.com", timeout=timeout)
     try:
         conn.request(
@@ -94,20 +99,23 @@ def openai_call(runtime, prompt, schema, maximum):
             }
         },
     }
+    key = _openai_key()
     runtime.calls += 1
-    count = api_request("responses/input_tokens", base, runtime.timeout)["input_tokens"]
+    count = api_request("responses/input_tokens", base, runtime.timeout, key=key)["input_tokens"]
     if type(count) is not int or count < 0:
         raise ValueError("tokens")
     if (runtime.input_rate * count + runtime.output_rate * maximum) / 1000000 > runtime.limit:
         raise ValueError("budget")
     if runtime.check_cancel:
         runtime.check_cancel()
-    runtime.calls += 1
     reply = metered(
         runtime,
         (runtime.input_rate * count + runtime.output_rate * maximum) / 1000000,
         lambda: api_request(
-            "responses", {**base, "store": False, "max_output_tokens": maximum}, runtime.timeout
+            "responses",
+            {**base, "store": False, "max_output_tokens": maximum},
+            runtime.timeout,
+            key=key,
         ),
     )
     if reply["status"] != "completed":
@@ -149,6 +157,7 @@ class Adapter:
             prices(args) if self.metered else (Decimal(0), Decimal(0), Decimal(0))
         )
         self.calls = 0
+        self.usage = Usage()
         self.check_cancel = None
 
     def probe(self):
@@ -177,8 +186,9 @@ class Adapter:
         else:
             from .codex_cli import infer
 
-            self.calls += 1
             text, tokens = infer(self, prompt, schema)
+        if not self.metered:
+            self.usage.add(tokens, self)
         if not isinstance(text, str) or not all(
             type(tokens[k]) is int and tokens[k] >= 0 for k in ("input_tokens", "output_tokens")
         ):
@@ -203,13 +213,3 @@ def record(data, runtime):
     )
     if runtime.provider == "bedrock":
         usage["input_estimation"] = "CountTokens" if runtime.use_count_tokens else "local"
-    if not runtime.metered:
-        usage.pop("estimated_usd", None)
-    elif "input_tokens" in usage:
-        usage["estimated_usd"] = str(
-            (
-                usage["input_tokens"] * runtime.input_rate
-                + usage["output_tokens"] * runtime.output_rate
-            )
-            / 1000000
-        )

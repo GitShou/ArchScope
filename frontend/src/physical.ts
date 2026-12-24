@@ -1,4 +1,4 @@
-import type { Graph } from "./main";
+import type { Graph } from "./model";
 
 type Edge = Graph["edges"][number];
 type Item = Graph["nodes"][string];

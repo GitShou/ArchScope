@@ -338,6 +338,30 @@ def test_batch_exclusion_reasons_and_per_operation_limit(workspace):
     assert client.post(url, json={**payload, "stacks": []}).status_code == 422
 
 
+def test_child_listing_stops_on_repeated_token_and_continues_other_stacks(workspace):
+    client, _factory, _sts, cfn, _, original = workspace
+    client.put("/api/preferences", json={"limit": 10})
+    cfn.describe_stacks.side_effect = lambda StackName: {
+        "Stacks": [
+            {"StackName": StackName, "StackId": "id-" + StackName, "StackStatus": "CREATE_COMPLETE"}
+        ]
+    }
+    cfn.get_template_summary.return_value = {"Parameters": []}
+    cfn.list_stack_resources.side_effect = lambda StackName, **kw: {
+        "StackResourceSummaries": [],
+        **({"NextToken": "repeated"} if StackName == "id-first" else {}),
+    }
+    response = client.post(
+        original.replace("/inputs", "/batch"), json={**TARGET, "stacks": ["first", "second"]}
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["calls"] == 8 and cfn.list_stack_resources.call_count == 3
+    assert [item["stack_name"] for item in data["items"]] == ["first", "second"]
+    assert len(data["warnings"]) == 1 and "first" in data["warnings"][0]
+    assert "repeated" not in response.text
+
+
 def test_rematch_ambiguous_stacks_without_aws(workspace, tmp_path):
     client, factory, sts, cfn, _, original = workspace
     (tmp_path / "other.yaml").write_text("""Parameters:

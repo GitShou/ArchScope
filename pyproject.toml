@@ -31,7 +31,7 @@ dev = [
     "ruff",
     "mypy",
     "types-pyyaml",
-    "httpx>=0.29.0",
+    "httpx2>=2.0.0,<3",
 ]
 
 [tool.mypy]

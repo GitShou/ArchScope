@@ -196,13 +196,7 @@ def investigate(data, opts, runtime, repo, progress):
     observations = {}
     data["investigation"] = {"history": log, "reason": "limit", "intent": intent(opts.instruction)}
     data["inferred"] = []
-    usage = data["ai_usage"] = {
-        "api_attempts": 0,
-        "input_tokens": 0,
-        "output_tokens": 0,
-        "estimated_usd": "0",
-    }
-    spent = Decimal(0)
+    usage = data["ai_usage"] = {"api_attempts": 0}
 
     def finish(reason):
         data["investigation"]["reason"] = reason
@@ -237,7 +231,7 @@ def investigate(data, opts, runtime, repo, progress):
             if len(prompt) > 24000:
                 return finish("input_limit")
             if runtime.metered:
-                runtime.limit = Decimal(opts.budget_usd) - spent
+                runtime.limit = Decimal(opts.budget_usd) - runtime.usage.estimated_usd
             runtime.calls = 0
             try:
                 reply = runtime.converse(
@@ -248,13 +242,7 @@ def investigate(data, opts, runtime, repo, progress):
                 )
             finally:
                 usage["api_attempts"] += runtime.calls
-            for t in ("input", "output"):
-                usage[t + "_tokens"] += reply["usage"][t + "Tokens"]
-            spent = (
-                usage["input_tokens"] * runtime.input_rate
-                + usage["output_tokens"] * runtime.output_rate
-            ) / 1000000
-            usage["estimated_usd"] = str(spent)
+                runtime.usage.report(usage, metered=runtime.metered)
             progress.check()
             decision = json.loads(reply["output"]["message"]["content"][0]["text"])
             if not isinstance(decision, dict) or set(decision) != {"action", "proposals"}:

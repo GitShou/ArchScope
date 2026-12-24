@@ -13,11 +13,12 @@ def extract(base, scope, *, php_files=None) -> tuple[dict, list, list]:
     services: list = []
     workloads: list = []
     nodes: dict = {}
-    edges: list = []
+    edges: dict[tuple[str, str, str], dict] = {}
     diagnostics: list = []
 
-    def vertex(kind, name, line=None):
-        ident = "ci-" + hashlib.sha256(repr((scope, rel, kind, name)).encode()).hexdigest()[:24]
+    def vertex(kind, name, line=None, *, identity=None):
+        key = (scope, rel, kind, identity if identity is not None else name)
+        ident = "ci-" + hashlib.sha256(repr(key).encode()).hexdigest()[:24]
         nodes[ident] = {
             "id": ident,
             "logical_id": name,
@@ -27,12 +28,20 @@ def extract(base, scope, *, php_files=None) -> tuple[dict, list, list]:
         }
         return ident
 
-    def connect(a, b, kind):
+    def connect(a, b, kind, line=None):
         if a == b:
             return
-        edges.append(
-            {
-                "id": "edge-" + a + b,
+        key = (a, b, kind)
+        if key not in edges:
+            # Only Docker currently has multiple kinds between the same pair of nodes.
+            # Keep the existing IDs for other pipelines and endpoint relationships.
+            suffix = (
+                hashlib.sha256(repr(key).encode()).hexdigest()[:24]
+                if kind in {"FROM", "COPY"}
+                else a + b
+            )
+            edges[key] = {
+                "id": "edge-" + suffix,
                 "source_id": a,
                 "target_id": b,
                 "kind": kind,
@@ -44,7 +53,8 @@ def extract(base, scope, *, php_files=None) -> tuple[dict, list, list]:
                 "operation": None,
                 "evidence_ids": [],
             }
-        )
+        if line is not None:
+            edges[key].setdefault("source_lines", []).append(line)
 
     if php_files is not None:
         from pathlib import Path
@@ -54,7 +64,7 @@ def extract(base, scope, *, php_files=None) -> tuple[dict, list, list]:
                 endpoints.scan(Path(rel), raw.decode("utf-8-sig"), vertex, connect, nodes)
             except (ValueError, RecursionError):
                 diagnostics.append({"severity": "warning", "code": "PHP_INCOMPLETE", "scope": rel})
-        return nodes, edges, diagnostics
+        return nodes, list(edges.values()), diagnostics
 
     for folder, dirs, files in base.walk():
         dirs[:] = sorted(
@@ -102,6 +112,7 @@ def extract(base, scope, *, php_files=None) -> tuple[dict, list, list]:
                 text = path.read_text(encoding="utf-8-sig")
                 if name == "Dockerfile":
                     stages: dict = {}
+                    stage_index = 0
                     current = None
                     for line, source in enumerate(text.splitlines(), 1):
                         match = re.fullmatch(
@@ -112,10 +123,16 @@ def extract(base, scope, *, php_files=None) -> tuple[dict, list, list]:
                         if match:
                             parent = stages.get(match[1].lower())
                             label = match[2] or f"stage-{line}"
-                            current = vertex("Docker::Stage", label, line)
+                            current = vertex(
+                                "Docker::Stage",
+                                label,
+                                line,
+                                identity=match[2] or stage_index,
+                            )
+                            stage_index += 1
                             stages[label.lower()] = current
                             if parent:
-                                connect(parent, current, "FROM")
+                                connect(parent, current, "FROM", line)
                         elif current and (
                             match := re.match(
                                 r"\s*COPY\s+--from=([\w.-]+)\s+", source, re.IGNORECASE
@@ -123,7 +140,7 @@ def extract(base, scope, *, php_files=None) -> tuple[dict, list, list]:
                         ):
                             parent = stages.get(match[1].lower())
                             if parent:
-                                connect(parent, current, "COPY")
+                                connect(parent, current, "COPY", line)
                     continue
                 if not workflow and path.suffix.lower() in {
                     ".js",
@@ -138,7 +155,9 @@ def extract(base, scope, *, php_files=None) -> tuple[dict, list, list]:
                     try:
                         endpoints.scan(path, text, vertex, connect, nodes)
                     except (SyntaxError, ValueError, yaml.YAMLError, RecursionError):
-                        pass
+                        diagnostics.append(
+                            {"severity": "warning", "code": "ENDPOINT_INCOMPLETE", "scope": rel}
+                        )
                     if path.suffix.lower() not in {".yml", ".yaml"}:
                         continue
                 if not workflow:
@@ -163,6 +182,8 @@ def extract(base, scope, *, php_files=None) -> tuple[dict, list, list]:
                         raise ValueError
                     for dep in sorted({d for d in deps if isinstance(d, str) and d in ids}):
                         connect(ids[dep], ident, "NEEDS")
+            except InterruptedError:
+                raise
             except (ValueError, TypeError, RecursionError, yaml.YAMLError, OSError):
                 diagnostics.append(
                     {"severity": "warning", "code": "PIPELINE_INCOMPLETE", "scope": rel}
@@ -171,4 +192,4 @@ def extract(base, scope, *, php_files=None) -> tuple[dict, list, list]:
         for wid, namespace, labels in workloads:
             if ns == namespace and selector <= labels:
                 connect(sid, wid, "SELECTOR")
-    return nodes, edges, diagnostics
+    return nodes, list(edges.values()), diagnostics

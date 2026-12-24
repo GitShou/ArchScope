@@ -1,4 +1,4 @@
-import type { Graph, Link } from "./main";
+import type { Graph, Link } from "./model";
 import type { Layout } from "./layout";
 type Data = { nodes: Graph["nodes"]; lines: Link[] };
 type Item = Data["nodes"][string];
@@ -95,7 +95,6 @@ export function detail(input: Data, level: number) {
   }
   const nodes: Data["nodes"] = {};
   const map = new Map<string, string>();
-  const byKey = new Map<string, string>();
   for (const n of items) {
     if (level !== 1) {
       nodes[n.id] = n;
@@ -112,8 +111,7 @@ export function detail(input: Data, level: number) {
       n.state === "false",
       /^(External|Manual)::/.test(n.type) ? n.id : null,
     ]);
-    const id = byKey.get(key) ?? "summary:" + byKey.size;
-    byKey.set(key, id);
+    const id = "summary:" + key;
     map.set(n.id, id);
     if (!nodes[id]) {
       members[id] = [];
@@ -140,8 +138,13 @@ export function detail(input: Data, level: number) {
   for (const n of Object.values(nodes)) {
     const ids = members[n.id],
       first = input.nodes[ids[0]];
-    if (/^(External|Manual)::/.test(first.type))
+    if (/^(External|Manual)::/.test(first.type)) {
+      // The summary type no longer identifies a user-entered name at export.
+      n.manualOrigin = first.type.startsWith("External::")
+        ? "External"
+        : "Manual";
       n.logical_id = first.logical_id;
+    }
     if ((copies.get(n.logical_id) || 0) > 1) {
       const seq = (index.get(n.logical_id) || 0) + 1;
       index.set(n.logical_id, seq);

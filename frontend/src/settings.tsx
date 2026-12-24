@@ -15,6 +15,7 @@ const providers = {
 };
 type Provider = keyof typeof providers;
 export type Options = {
+  preview_digest?: string;
   provider: Provider;
   codex_model: string;
   openai_model: string;
@@ -50,6 +51,7 @@ export type Options = {
   budget_usd: string;
 };
 type Preview = {
+  preview_digest: string;
   stacks: string[];
   model?: string;
   intent: string[];
@@ -880,7 +882,7 @@ export function Settings({
                         focus: "",
                         review_relations: false,
                       }
-                    : o,
+                    : { ...o, preview_digest: preview?.preview_digest },
                 );
                 close();
               } catch (e) {

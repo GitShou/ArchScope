@@ -19,6 +19,9 @@ SQL = re.compile(r"(?:\w+(?:\.|->))?(?:execute|query|executemany|prepare)")
 
 def literals(ext, text):
     if ext == ".py":
+        # AST columns count UTF-8 bytes. Index lines once rather than splitting the
+        # whole source for every literal argument via ast.get_source_segment().
+        lines = text.encode().replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n")
         for n in ast.walk(ast.parse(text)):
             if (
                 isinstance(n, ast.Call)
@@ -26,7 +29,13 @@ def literals(ext, text):
                 and isinstance(n.args[0], ast.Constant)
                 and isinstance(n.args[0].value, str)
             ):
-                yield ast.get_source_segment(text, n.func) or "", n.args[0].value, n.lineno
+                fn = n.func
+                if fn.lineno == fn.end_lineno and (
+                    isinstance(fn, ast.Name)
+                    or (isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name))
+                ):
+                    name = lines[fn.lineno - 1][fn.col_offset : fn.end_col_offset].decode()
+                    yield name, n.args[0].value, n.lineno
         return
     import tree_sitter_javascript as js
     import tree_sitter_php as php

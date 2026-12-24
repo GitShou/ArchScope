@@ -1,10 +1,119 @@
 """Discover root candidates without loading arbitrary YAML tags or running builds."""
 
 import hashlib
+import os
 import re
+from collections.abc import Iterator
+from pathlib import Path
+
+import hcl2
+from lark.exceptions import LarkError
+from template_diagram_generator.loader import TemplateError
+from template_diagram_generator.models import RootInput
+from template_diagram_generator.resolver import ResolveError
+
+from .cfn import evaluate, local_template
 
 
-def discover(base):
+def _module_sources(text: str) -> Iterator[str]:
+    if "module" not in text or "source" not in text:
+        return
+    try:
+        modules = hcl2.loads(text).get("module", [])
+    except (LarkError, RecursionError, ValueError):
+        # The resolver reports syntax errors. Never drop other roots based on a partial parse.
+        return
+    if not isinstance(modules, list):
+        return
+    for block in modules:
+        if not isinstance(block, dict):
+            continue
+        for body in block.values():
+            source = body.get("source") if isinstance(body, dict) else None
+            if (
+                isinstance(source, str)
+                and source.startswith(("./", "../"))
+                and "${" not in source
+                and "%{" not in source
+            ):
+                yield source
+
+
+def root_id(scope, key: str) -> str:
+    return "R" + "".join(f"{len(s)}_{s}" for s in scope) + "__" + key
+
+
+def _descendants(base: Path, stacks: list[RootInput], inputs: dict) -> dict[Path, set[Path]]:
+    graph, schema, _, _ = evaluate(base, stacks, inputs)
+    descendants = {
+        base / item["file"]: {base / child["file"] for child in item["children"].values()}
+        for item in schema.values()
+    }
+    # The resolver evaluates inactive URLs but deliberately does not load those
+    # children. Do not resurrect a disabled stack as an independent live root.
+    inactive: dict[Path, set[Path]] = {}
+    for r in graph.resources.values():
+        if r.type != "AWS::CloudFormation::Stack" or r.condition_state != "false":
+            continue
+        url = r.evaluated_properties.property("TemplateURL")
+        if not url or url.kind != "literal" or not isinstance(url.value, str):
+            continue
+        parent = (base / r.source.template).parent
+        relative = local_template(base, parent, url.value)
+        if relative:
+            child = base / relative
+        elif url.value and not re.search(r"[:?#]", url.value) and not Path(url.value).anchor:
+            child = Path(os.path.normpath(parent / url.value))
+        else:
+            continue
+        root = base / schema[r.stack_id.partition("/")[0]]["file"]
+        if child != root and child not in descendants[root]:
+            inactive.setdefault(root, set()).add(child)
+    # An inactive child has no instantiated subtree. Follow its identified
+    # descendants too, stopping at cycles and at already instantiated children.
+    for root, children in inactive.items():
+        pending = children.copy()
+        while pending:
+            child = pending.pop()
+            if child == root or child in descendants[root]:
+                continue
+            descendants[root].add(child)
+            pending.update(descendants.get(child, ()))
+            pending.update(inactive.get(child, ()))
+    return descendants
+
+
+def _nested_templates(base: Path, stacks: list[RootInput], inputs: dict) -> set[Path]:
+    # Resolve imports between stacks together. Leave failed candidates in the
+    # normal analysis path so their diagnostics and partial status are retained.
+    try:
+        descendants = _descendants(base, stacks, inputs)
+    except (TemplateError, ResolveError, ValueError):
+        descendants = {}
+        valid = []
+        for stack in stacks:
+            try:
+                descendants.update(_descendants(base, [stack], inputs))
+            except (TemplateError, ResolveError, ValueError):
+                continue
+            valid.append(stack)
+        if 1 < len(valid) < len(stacks):
+            descendants = _descendants(base, valid, inputs)
+    # A nested parent may select different grandchildren when run on its own.
+    # Use its ancestor's full resolved tree, never the nested parent's defaults.
+    nested: set[Path] = set()
+    while descendants:
+        roots = descendants.keys() - set().union(*descendants.values())
+        if not roots:
+            break  # Preserve cycles so the resolver can report them.
+        for path in roots:
+            nested.update(descendants.pop(path))
+        for path in descendants.keys() & nested:
+            del descendants[path]
+    return nested
+
+
+def discover(base: Path, *, scope=("local", "main", "dev"), cfn_inputs=None) -> dict:
     candidates = set()
     exclude = {
         ".git",
@@ -17,7 +126,9 @@ def discover(base):
         "build",
         "__pycache__",
     }
-    nested = set()
+    modules = set()
+    parents = set()
+    exporters = set()
     for directory, dirs, files in base.walk():
         dirs[:] = [
             d
@@ -38,38 +149,37 @@ def discover(base):
                 text = path.read_text(encoding="utf-8-sig")
             except UnicodeError:
                 continue
-            if path.suffix == ".tf":
+            if path.suffix.lower() == ".tf":
                 if re.search(
                     r'(?m)^\s*(resource|module|data|variable|output|locals|provider|terraform)\s*["{]',
                     text,
                 ):
                     candidates.add(("terraform", directory))
-                for child in re.findall(r'(?m)\bsource\s*=\s*"(\.{1,2}/[^"]+)"', text):
-                    nested.add((directory / child).resolve())
-            elif (
-                re.search(r'(?m)^\s*[{,]?\s*["\x27]?Resources["\x27]?\s*:', text)
-                and "AWS::" in text
+                if path.name != "override.tf" and not path.name.endswith("_override.tf"):
+                    for child in _module_sources(text):
+                        candidates.add(("terraform", directory))
+                        target = Path(os.path.normpath(directory / child))
+                        if target != directory:
+                            modules.add(target)
+            elif "AWS::" in text and re.search(
+                r'(?m)(?:^|[{,])\s*["\x27]?Resources["\x27]?\s*:', text
             ):
                 candidates.add(("cfn", path))
-                from .cfn import local_template
-
-                for line in text.splitlines():
-                    if not re.match(r"^\s*TemplateURL\s*:", line):
-                        continue
-                    for url in re.findall(r"(?:https://|s3://)[\w./-]+", line):
-                        rel = local_template(base, directory, url)
-                        if rel and base / rel != path:
-                            nested.add(base / rel)
-                    for leaf in re.findall(r"\$\{\w+\}/([\w.-]+\.ya?ml)", line):
-                        if directory / leaf != path:
-                            nested.add((directory / leaf).resolve())
-                for child in re.findall(r'(?m)^\s*TemplateURL:\s*["\x27]?([\w./-]+\.ya?ml)', text):
-                    nested.add((directory / child).resolve())
+                if "AWS::CloudFormation::Stack" in text and "TemplateURL" in text:
+                    parents.add(path)
+                if "Export" in text:
+                    exporters.add(path)
     roots = []
+    stacks = []
     for kind, path in sorted(candidates):
-        if path in nested:
+        if kind == "terraform" and path in modules:
             continue
         rel = path.relative_to(base).as_posix()
         key = kind + hashlib.sha256(rel.encode()).hexdigest()[:12]
         roots.append({"id": key, "kind": kind, "path": rel})
+        if kind == "cfn" and (path in parents or path in exporters):
+            stacks.append(RootInput(root_id(scope, key), path))
+    if parents and sum(root["kind"] == "cfn" for root in roots) > 1:
+        nested = _nested_templates(base, stacks, cfn_inputs or {})
+        roots = [r for r in roots if r["kind"] != "cfn" or base / r["path"] not in nested]
     return {"roots": roots}

@@ -1,5 +1,6 @@
 """Web project catalog. Data is scoped to the startup workspace and deployment."""
 
+import errno
 import hashlib
 import json
 import os
@@ -183,7 +184,20 @@ class Catalog:
                             422,
                             "社内GitLabのHTTPSクローンURLと許可された接続先を確認してください。認証情報はURLに含めません",
                         ) from exc
-                    except (OSError, subprocess.SubprocessError) as exc:
+                    except OSError as exc:
+                        code = getattr(exc, "winerror", None)
+                        if code == 206 or exc.errno == errno.ENAMETOOLONG:
+                            detail = (
+                                "Gitの保存先のパスが長すぎます。履歴DBを短いパスに指定してください"
+                            )
+                        elif code == 267 or isinstance(exc, NotADirectoryError):
+                            detail = "Gitの作業フォルダーを開けません。保存先とパスの長さを確認してください"
+                        elif isinstance(exc, FileNotFoundError):
+                            detail = "Gitの実行ファイルと作業フォルダーを確認してください"
+                        else:
+                            detail = "Gitの実行権限と保存先の書き込み権限を確認してください"
+                        raise HTTPException(422, detail) from exc
+                    except subprocess.SubprocessError as exc:
                         if not r.gitlab:
                             raise
                         raise HTTPException(

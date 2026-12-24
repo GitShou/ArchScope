@@ -1,5 +1,5 @@
-import { physicalView, componentLabel, settingsFor } from "./physical";
-import { shortLabel, project, type Level } from "./share";
+import { componentLabel, settingsFor } from "./physical";
+import { dashPattern, shortLabel, project, type Level } from "./share";
 import {
   downloadHtml,
   localGraph,
@@ -9,7 +9,7 @@ import {
 import { captureCamera } from "./ZoomCanvas";
 import { downloadFigure } from "./export";
 import { ZoomCanvas } from "./ZoomCanvas";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { createRoot } from "react-dom/client";
 import { arrange, groups, Frames, icon, color, type Layout } from "./layout";
 import "./style.css";
@@ -23,13 +23,21 @@ import {
   ResourceIcon,
 } from "./ResourceList";
 import { defaultResourceSort, sortResources } from "./resourceSort";
-import { filterResources, noFilter, selectionMatcher } from "./resourceFilter";
-import { visible, names, overview } from "./views";
-import { position, useEdits } from "./edit";
-import { Parameters, type Inputs, type Schema } from "./cloudformation";
+import { filterResources, noFilter } from "./resourceFilter";
+import { names } from "./views";
+import { destination, prepareView } from "./viewModel";
+import { useEdits } from "./edit";
+import { position, pinAt } from "./position";
+import { Parameters, type Inputs } from "./cloudformation";
+import { applicationGrid, levels, layered, tiers } from "./levels";
+import { bundleRoutes } from "./bundles";
+import { positioner } from "./relations";
+import { usageText } from "./usage";
+import type { Annotation, Graph, Link } from "./model";
 import { Projects } from "./projects";
 type Job = {
   job: string;
+  run?: number;
   status: string;
   stage?: string;
   message?: string;
@@ -47,121 +55,6 @@ type History = {
   config: string | null;
   runs: Run[];
 };
-type Annotation = { label: string; note: string };
-type NodeData = {
-  instance_count?: number;
-  stack_id?: string;
-  bootstrap?: { operations: string[]; line?: number };
-  manualGroup?: string;
-  repository?: string;
-  annotation?: Annotation;
-  id: string;
-  logical_id: string;
-  type: string;
-  source: { template: string; line?: number };
-  state?: string;
-  expected?: Record<string, string>;
-};
-export type Link = {
-  a: string;
-  b: string;
-  label: string;
-  evidence?: string;
-  conditional?: boolean;
-  inferred?: boolean;
-  src?: string;
-};
-export type Graph = {
-  cfn?: Schema;
-  nested_templates?: Record<string, string>;
-  stackGroups?: boolean;
-  references?: Record<
-    string,
-    {
-      source?: { template: string; line?: number };
-      source_entity: string;
-      path: string;
-      status: string;
-      resolved_target_ids: string[];
-    }
-  >;
-  targets?: {
-    account: string;
-    region: string;
-    inventory?: Graph["inventory"];
-    comparison?: Graph["comparison"];
-    error?: string;
-  }[];
-  inventory?: {
-    account: string;
-    region: string;
-    cached?: boolean;
-    calls: number;
-    unmanaged_candidates?: { type: string; id: string }[];
-    items: { id: string; type: string; properties: Record<string, unknown> }[];
-  };
-  investigation?: {
-    reason: string;
-    intent: string[];
-    history: {
-      round: number;
-      node: string;
-      action: string;
-      result: Record<string, unknown>;
-    }[];
-  };
-  operation_summary?: Record<string, number>;
-  ai_usage?: {
-    provider?: string;
-    model?: string;
-    api_attempts: number;
-    cache_hit?: boolean;
-    estimated_usd?: string;
-    input_tokens?: number;
-    output_tokens?: number;
-    mode: string;
-  };
-  inferred?: {
-    review_edge?: string;
-    decision?: "approved" | "rejected" | "pending";
-    from: string;
-    to: string;
-    operation: string;
-    file: string;
-    line: number;
-  }[];
-  comparison?: {
-    via?: string;
-    candidates?: string[];
-    instances?: {
-      id?: string;
-      status: string;
-      changes: Record<string, { design: string; actual: string }>;
-    }[];
-    id?: string;
-    node: string;
-    status: string;
-    changes: Record<string, { design: string; actual: string }>;
-  }[];
-  nodes: Record<string, NodeData>;
-  edges: {
-    operation?: string;
-    rule_id?: string;
-    via?: string[];
-    reference?: string;
-    source_id: string;
-    target_id: string;
-    kind: string;
-    status: string;
-  }[];
-  code_operations: {
-    from: string;
-    to: string;
-    operation: string;
-    source: { file: string; operation_line: number };
-  }[];
-  diagnostics: { code: string; scope?: string }[];
-};
 type Change = {
   key: string[];
   status: string;
@@ -170,91 +63,6 @@ type Change = {
 };
 const short = (s: string) => s.split("#").pop()!;
 const stamp = (r: Run) => new Date(r.stamp).toLocaleString("ja-JP");
-function transport(g: Graph, e: Graph["edges"][number]) {
-  if (e.kind !== "TRAFFIC") return "";
-  for (const id of [e.target_id, e.source_id]) {
-    const p = g.nodes[id]?.expected;
-    if (
-      p?.Protocol &&
-      /^(HTTPS?|TCP|UDP|TLS|TCP_UDP|GENEVE)$/i.test(p.Protocol)
-    )
-      return p.Protocol + (p.Port ? " / " + p.Port : "");
-  }
-  return "";
-}
-import { bundleRoutes } from "./bundles";
-import { combine, positioner } from "./relations";
-function links(g: Graph, dep: boolean): Link[] {
-  return [
-    ...combine(
-      g.edges
-        .filter(
-          (e) =>
-            e.status !== "inactive" &&
-            (dep ||
-              (e.kind !== "DEPENDENCY" &&
-                !(
-                  e.kind === "CONTAINS" &&
-                  g.nodes[e.source_id]?.type === "AWS::EC2::VPC"
-                ))),
-        )
-        .map((e) => ({
-          evidence: e.via
-            ? e.via.join(" → ") + " 経由"
-            : e.reference && g.references?.[e.reference]?.source
-              ? g.references[e.reference].source?.template +
-                ":" +
-                (g.references[e.reference].source?.line || "?")
-              : undefined,
-          a: e.source_id,
-          b: e.target_id,
-          label:
-            (e.status === "conditional" ? "条件付き " : "") +
-            (e.via
-              ? "転送"
-              : transport(g, e) ||
-                (
-                  {
-                    CONTAINS: "包含",
-                    ASSOCIATION: "関連",
-                    DEPENDENCY: "依存",
-                    BOOTSTRAP: "起動時 " + (e.operation || ""),
-                    CONFIG_REFERENCE: "設定参照 " + (e.operation || ""),
-                    SERVICE_DNS: "サービスDNS",
-                    SELECTOR: "ラベル一致",
-                    DECLARES: "コマンド定義",
-                    NEEDS: "先行ジョブ",
-                    ROLE: "ロール",
-                    CHART: "チャート依存",
-                  } as Record<string, string>
-                )[e.kind] ||
-                e.kind),
-          conditional: e.status === "conditional",
-        })),
-      !!g.cfn,
-    ),
-    ...(g.inferred || [])
-      .filter((o) => o.decision !== "rejected" && !o.review_edge)
-      .map((o) => ({
-        a: o.from,
-        b: o.to,
-        label: o.operation + " ?",
-        src:
-          (o.decision === "approved" ? "承認済みの推定 " : "推定 ") +
-          o.file +
-          ":" +
-          o.line,
-        inferred: true,
-      })),
-    ...g.code_operations.map((o) => ({
-      a: o.from,
-      b: o.to,
-      label: o.operation,
-      src: o.source.file + ":" + o.source.operation_line,
-    })),
-  ].filter((e) => g.nodes[e.a] && g.nodes[e.b]);
-}
-import { applicationGrid, detail, levels, layered, tiers } from "./levels";
 function SystemIcon({ type }: { type: string }) {
   const database = type === "CI::Endpoint::DB";
   const workload = type.startsWith("CI::Kubernetes::");
@@ -365,11 +173,13 @@ function Diagram({
     origin: { x: number; y: number };
     preview?: { x: number; y: number };
   }>();
-  const layout = position(
-    base,
-    lines,
-    drag?.preview ? { ...editor.pins, [drag.id]: drag.preview } : editor.pins,
+  const fixed = useMemo(
+    () => position(base, lines, editor.pins),
+    [base, lines, editor.pins],
   );
+  const layout = drag?.preview
+    ? position(base, lines, { ...editor.pins, [drag.id]: drag.preview })
+    : fixed;
   function dragPoint(e: React.PointerEvent<SVGGElement>, id: string) {
     if (
       !drag ||
@@ -386,19 +196,39 @@ function Diagram({
   }
 
   const [failed, fail] = useState(false);
-  const indices = new Map(Object.keys(graph.nodes).map((id, i) => [id, i]));
-  const signature = JSON.stringify([
-    groups(graph, placement),
-    lines,
-    depth <= 2 ? tiers(graph.nodes) : null,
-    Object.fromEntries(
-      Object.values(graph.nodes).map((n) => [
-        n.id,
-        n.manualGroup ? "" : n.type,
+  const indices = useMemo(
+    () => new Map(Object.keys(graph.nodes).map((id, i) => [id, i])),
+    [graph.nodes],
+  );
+  const changedNodes = useMemo(
+    () =>
+      new Set(
+        graph.comparison
+          ?.filter(
+            (d) =>
+              d.status === "changed" ||
+              d.instances?.some((i) => i.status === "changed"),
+          )
+          .map((d) => d.node),
+      ),
+    [graph.comparison],
+  );
+  const signature = useMemo(
+    () =>
+      JSON.stringify([
+        groups(graph, placement),
+        lines,
+        depth <= 2 ? tiers(graph.nodes) : null,
+        Object.fromEntries(
+          Object.values(graph.nodes).map((n) => [
+            n.id,
+            n.manualGroup ? "" : n.type,
+          ]),
+        ),
+        !!placement,
       ]),
-    ),
-    !!placement,
-  ]);
+    [graph, lines, depth, placement],
+  );
   useEffect(() => {
     let alive = true;
     set(undefined);
@@ -493,9 +323,7 @@ function Diagram({
           const draw = (points: typeof path, arrow: boolean) => (
             <polyline
               fill="none"
-              strokeDasharray={
-                line.conditional ? "2 4" : line.inferred ? "6 5" : undefined
-              }
+              strokeDasharray={dashPattern(line)}
               stroke={stroke}
               strokeWidth="2"
               points={points.map((p) => p.x + "," + p.y).join(" ")}
@@ -546,12 +374,7 @@ function Diagram({
                 : source
                   ? sourceColor
                   : undefined;
-          const changed = graph.comparison?.some(
-            (d) =>
-              d.node === id &&
-              (d.status === "changed" ||
-                d.instances?.some((i) => i.status === "changed")),
-          );
+          const changed = changedNodes.has(id);
           const tone =
             (
               {
@@ -587,7 +410,9 @@ function Diagram({
               }}
               onPointerMove={(e) => {
                 if (drag?.id !== id) return;
-                const preview = dragPoint(e, id);
+                const dest = dragPoint(e, id);
+                const preview =
+                  dest && base && fixed && pinAt(base, fixed, id, dest);
                 if (preview || drag.preview) dragging({ ...drag, preview });
               }}
               onPointerCancel={() => dragging(undefined)}
@@ -597,7 +422,8 @@ function Diagram({
                 dragging(undefined);
                 if (dest) {
                   dragged.current = true;
-                  editor.pin(id, dest);
+                  const next = base && fixed && pinAt(base, fixed, id, dest);
+                  if (next) editor.pin(id, next);
                 }
               }}
               style={{
@@ -739,18 +565,19 @@ function App() {
     [rowSelection, selectRow] = useState(initial?.sel ?? ""),
     [listFilter, setListFilter] = useState(noFilter),
     [listSort, setListSort] = useState(defaultResourceSort);
-  function pick(id: string) {
+  const pick = useCallback((id: string) => {
     selectDiagram(id);
     selectRow(id);
-  }
+  }, []);
   const [diff, changes] = useState<Change[]>([]),
     [error, alert] = useState(""),
     [busy, setBusy] = useState(false);
   const [tab, view] = useState(0),
     [dep, show] = useState(initial?.dep ?? false);
-  async function refresh() {
+  async function refresh(keepSelection = false) {
     const next = await api<History>("runs");
     setH(next);
+    if (keepSelection && next.runs.some((r) => r.id === id)) return;
     setId(next.runs[0]?.id || 0);
     setBase(next.runs[1]?.id || 0);
   }
@@ -762,7 +589,9 @@ function App() {
         if (j.status === "running") void run(undefined, undefined, j.job);
         else if (j.job) setJob(j);
       })
-      .catch(() => {});
+      .catch(() =>
+        alert("解析ジョブの状態を取得できません。再読み込みしてください。"),
+      );
   }, []);
   useEffect(() => {
     if (!id || snapshot) return;
@@ -844,7 +673,10 @@ function App() {
         const state = await api<Job>("jobs/" + id);
         setJob(state);
         if (state.status === "failed") throw Error(state.message || "解析失敗");
-        if (state.status === "cancelled") return;
+        if (state.status === "cancelled") {
+          if (state.run) await refresh(true);
+          return;
+        }
         if (state.status === "completed") break;
         await new Promise((resolve) => setTimeout(resolve, 350));
       }
@@ -860,16 +692,27 @@ function App() {
   const [targetIndex, choose] = useState(initial?.targetIndex ?? 0);
   const [repository, filterRepo] = useState(initial?.repository ?? "");
   const current = raw?.targets?.[targetIndex];
-  const g =
-    current && raw
-      ? { ...raw, inventory: current.inventory, comparison: current.comparison }
-      : raw;
-  const repos = Array.from(
-    new Set(
-      Object.values(g?.nodes || {})
-        .map((n) => n.repository)
-        .filter(Boolean),
-    ),
+  const g = useMemo(
+    () =>
+      current && raw
+        ? {
+            ...raw,
+            inventory: current.inventory,
+            comparison: current.comparison,
+          }
+        : raw,
+    [current, raw],
+  );
+  const repos = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          Object.values(g?.nodes || {})
+            .map((n) => n.repository)
+            .filter(Boolean),
+        ),
+      ),
+    [g],
   );
   const skippedCodex = g?.diagnostics.find((d) => d.code === "CODEX_SKIPPED");
   const skippedApi = g?.diagnostics.some((d) =>
@@ -877,39 +720,28 @@ function App() {
   );
   const [mode, changeMode] = useState(initial?.mode ?? 0);
   const [choice, setDepth] = useState<number | undefined>(initial?.depth);
+  const resourceCount = useMemo(
+    () => Object.keys(g?.nodes || {}).length,
+    [g?.nodes],
+  );
   const depth =
     tab === 0 && !shared && mode <= 1
-      ? (choice ??
-        (Object.keys(g?.nodes || {}).length > 60 &&
-        Object.keys(g?.nodes || {}).length <= 250
-          ? 1
-          : 4))
+      ? (choice ?? (resourceCount > 60 && resourceCount <= 250 ? 1 : 4))
       : 4;
   const [inferred, showInferred] = useState(initial?.inferred ?? true);
-  const repoNodes = Object.values(g?.nodes || {}).filter(
-    (n) =>
-      (!repository || n.repository === repository) &&
-      (tab !== 0 ||
-        !g?.cfn ||
-        ((inactive || n.state !== "false") &&
-          (!stack || n.stack_id === stack))),
-  );
-  const source =
-    g && (repository || g.cfn)
-      ? {
-          ...g,
-          stackGroups: stacks,
-          nodes: Object.fromEntries(repoNodes.map((n) => [n.id, n])),
-        }
-      : g;
+  function scopeOf(kind: number, repo: string) {
+    return JSON.stringify(["archscope-layout-v1", h.view_key, kind, repo]);
+  }
+  function embeddedEdit(kind: number, repo: string) {
+    if (!snapshot) return undefined;
+    return initial?.mode === kind && initial.repository === repo
+      ? initial.edit
+      : null;
+  }
   const editor = useEdits(
-    JSON.stringify(["archscope-layout-v1", h.view_key, mode, repository]),
+    scopeOf(mode, repository),
     String(depth),
-    snapshot
-      ? initial && initial.mode === mode && initial.repository === repository
-        ? initial.edit
-        : null
-      : undefined,
+    embeddedEdit(mode, repository),
   );
   const [nearby, includeNearby] = useState(initial?.nearby ?? false);
   const [diagramFilter, setDiagramFilter] = useState({
@@ -917,85 +749,89 @@ function App() {
     types: initial?.resourceTypes ?? [],
     ids: initial?.resourceIds ?? [],
   });
-  const matchesSelection = selectionMatcher(diagramFilter);
-  const filtering =
-    tab === 0 && (!!diagramFilter.query.trim() || !!matchesSelection);
-  const hidden = new Set(editor.data.hidden);
-  const physical = depth === 3 && mode <= 1;
-  const placement =
-    physical && !filtering && source
-      ? {
-          ...source,
-          nodes: Object.fromEntries(
-            Object.entries(source.nodes).filter(([id]) => !hidden.has(id)),
-          ),
-        }
-      : undefined;
-  const viewSource = placement
-    ? physicalView(placement, mode === 0 ? "system" : "aws")
-    : source;
-  const initialView =
-    viewSource &&
-    visible(
-      viewSource,
-      snapshot?.sharedLinks ??
-        links(viewSource, dep).filter((x) => inferred || !x.inferred),
-      tab === 0 ? mode : 0,
-      selection,
+  const diagram = tab === 0;
+  const traversalRoot = diagram && mode === 10 ? selection : "";
+  const options = useMemo(
+    () => ({
+      diagram,
+      mode,
+      depth,
+      repository,
+      stacks,
+      stack,
+      inactive,
+      inferred,
+      dep,
+      nearby,
+      selection: traversalRoot,
+      filter: diagramFilter,
+      edit: editor.data,
+      sharedLinks: snapshot?.sharedLinks,
+    }),
+    [
+      diagram,
+      mode,
+      depth,
+      repository,
+      stacks,
+      stack,
+      inactive,
+      inferred,
+      dep,
+      nearby,
+      traversalRoot,
+      diagramFilter,
+      editor.data,
+    ],
+  );
+  const {
+    repoNodes,
+    filtering,
+    hidden,
+    placement,
+    edited,
+    diagramCandidates,
+    filtered,
+    subset,
+    nodes,
+    lines,
+    members: groupsById,
+  } = useMemo(() => prepareView(g, options), [g, options]);
+  const rows = useMemo(
+    () =>
+      tab === 1
+        ? sortResources(filterResources(nodes, listFilter), listSort)
+        : nodes,
+    [tab, nodes, listFilter, listSort],
+  );
+  function openResource(id: string) {
+    if (!g) return;
+    const next = destination(g, id, options, (kind, repo) =>
+      editor.read(scopeOf(kind, repo), embeddedEdit(kind, repo)),
     );
-  const edited =
-    initialView && source && tab === 0
-      ? editor.apply({ ...source, nodes: initialView.nodes }, initialView.lines)
-      : initialView;
-  // Offer the same resources before and after the first selection, including
-  // settings that Lv.3 normally folds into the physical components.
-  const diagramCandidates =
-    tab === 0 && source && edited
-      ? Object.values(
-          placement
-            ? editor.apply(
-                {
-                  ...source,
-                  nodes: visible(source, [], mode, selection).nodes,
-                },
-                [],
-              ).nodes
-            : edited.nodes,
-        )
-      : [];
-  // The physical projection already chose its components before applying manual edits.
-  const reduced =
-    edited && tab === 0
-      ? placement || filtering
-        ? { ...edited, members: {} as Record<string, string[]> }
-        : detail(edited, depth)
-      : undefined;
-  const filtered =
-    edited && tab === 0
-      ? overview(reduced!, diagramFilter.query, nearby, matchesSelection)
-      : edited && {
-          ...edited,
-          summary: false,
-          total: Object.keys(edited.nodes).length,
-        };
-  const subset =
-    source && filtered ? { ...source, nodes: filtered.nodes } : source;
-  const nodes = Object.values(subset?.nodes || {});
-  const lines = filtered?.lines || [];
-  const rows =
-    tab === 1
-      ? sortResources(filterResources(nodes, listFilter), listSort)
-      : nodes;
+    if ("error" in next) {
+      alert(next.error);
+      return;
+    }
+    alert("");
+    if (repository !== next.repository)
+      setListFilter((current) => ({ ...noFilter, query: current.query }));
+    filterRepo(next.repository);
+    pickStack(next.stack);
+    showInactive(next.inactive);
+    changeMode(next.mode);
+    includeNearby(next.nearby);
+    setDiagramFilter(next.filter);
+    setDepth(next.depth);
+    pick(id);
+    view(0);
+  }
   const sel =
     tab === 1
       ? ((rows.find((row) => row.id === rowSelection) ?? rows[0])?.id ?? "")
       : selection;
   const n = subset?.nodes[sel];
-  const members =
-    n &&
-    (filtered && "members" in filtered && filtered.members
-      ? filtered.members[n.id]
-      : reduced?.members[n.id]);
+  const members = n && groupsById?.[n.id];
   // The impact view needs its selected resource as the traversal root.
   const collapsibleDetails = tab === 0 && mode !== 10;
   const relatedSettings = n && placement ? settingsFor(placement, n.id) : [];
@@ -1016,7 +852,7 @@ function App() {
       new Blob(
         [
           JSON.stringify(
-            level === "local" ? raw : projection,
+            level === "local" ? raw : projection(),
             (key, value) => (key === "annotation" ? undefined : value),
             2,
           ),
@@ -1045,7 +881,21 @@ function App() {
     }
   }
   const [level, setLevel] = useState<Level>("local");
-  const projection = project(nodes, lines, level);
+  const [outputOpen, setOutputOpen] = useState(false);
+  const preview = useMemo(
+    () =>
+      outputOpen && level !== "local"
+        ? project(nodes, lines, level)
+        : undefined,
+    [outputOpen, nodes, lines, level],
+  );
+  const previewText = useMemo(
+    () => preview && JSON.stringify(preview, null, 2),
+    [preview],
+  );
+  function projection() {
+    return preview ?? project(nodes, lines, level);
+  }
   const [exporting, exportBusy] = useState(false);
   async function saveHtml() {
     if (!raw || exporting) return;
@@ -1076,7 +926,7 @@ function App() {
                 camera: tab === 0 ? captureCamera() : undefined,
               },
             }
-          : sharedSnapshot(projection, dark),
+          : sharedSnapshot(projection(), dark),
       );
     } catch (e) {
       alert(String(e));
@@ -1084,7 +934,7 @@ function App() {
       exportBusy(false);
     }
   }
-  const options = h.runs.map((r) => (
+  const historyOptions = h.runs.map((r) => (
     <option key={r.id} value={r.id}>
       #{r.id}　{stamp(r)} {r.partial ? "・部分" : ""}
     </option>
@@ -1203,7 +1053,7 @@ function App() {
             value={id}
             onChange={(e) => setId(+e.target.value)}
           >
-            {options}
+            {historyOptions}
           </select>
         )}
         {snapshot && (
@@ -1217,7 +1067,10 @@ function App() {
           </button>
         )}
         {g && !shared && (
-          <details className="download">
+          <details
+            className="download"
+            onToggle={(event) => setOutputOpen(event.currentTarget.open)}
+          >
             <summary>↓ 出力</summary>
             <section>
               <label>
@@ -1245,7 +1098,7 @@ function App() {
               {level !== "local" && (
                 <details>
                   <summary>共有内容を確認（{nodes.length}件）</summary>
-                  <pre>{JSON.stringify(projection, null, 2)}</pre>
+                  <pre>{previewText}</pre>
                 </details>
               )}
               {tab === 0 &&
@@ -1256,7 +1109,7 @@ function App() {
                       downloadFigure(
                         format,
                         id,
-                        projection,
+                        projection(),
                         level === "local",
                       ).catch((e) => alert(String(e)))
                     }
@@ -1370,20 +1223,10 @@ function App() {
                 )[g.ai_usage.provider || ""] ||
                   "Bedrock " + (g.ai_usage.mode === "private" ? "VPC" : "標準")}
                 　{g.ai_usage.model} ・{" "}
-                {g.ai_usage.input_tokens !== undefined && (
-                  <span>
-                    入力 {g.ai_usage.input_tokens} / 出力{" "}
-                    {g.ai_usage.output_tokens} tokens ・{" "}
-                  </span>
-                )}{" "}
                 {g.ai_usage.provider === "codex" ? "CLI" : "API"}{" "}
                 {g.ai_usage.api_attempts} 回 ・ 推定 {g.inferred?.length || 0}{" "}
                 件　
-                {g.ai_usage.cache_hit
-                  ? "キャッシュ利用"
-                  : g.ai_usage.estimated_usd
-                    ? "推定 USD " + g.ai_usage.estimated_usd
-                    : ""}{" "}
+                {usageText(g.ai_usage)}{" "}
                 {skippedApi &&
                   "補助解析を停止しました。診断を確認してください。"}
               </div>
@@ -1627,7 +1470,7 @@ function App() {
                     onChange={(e) => setBase(+e.target.value)}
                   >
                     <option value={0}>履歴を選択</option>
-                    {options}
+                    {historyOptions}
                   </select>
                 </label>
               )}
@@ -1970,14 +1813,7 @@ function App() {
                           );
                         })}
                       {tab === 1 && (
-                        <button
-                          onClick={() => {
-                            pick(n.id);
-                            setDiagramFilter(noFilter);
-                            setDepth(4);
-                            view(0);
-                          }}
-                        >
+                        <button onClick={() => openResource(n.id)}>
                           構成図で確認 →
                         </button>
                       )}
@@ -2005,13 +1841,7 @@ function App() {
                       <button
                         className="rel"
                         key={i}
-                        onClick={() => {
-                          filterRepo("");
-                          setDiagramFilter(noFilter);
-                          setDepth(4);
-                          pick(op.from);
-                          view(0);
-                        }}
+                        onClick={() => openResource(op.from)}
                       >
                         <b>
                           {op.decision === "approved"
@@ -2050,13 +1880,7 @@ function App() {
                         <button
                           key={x.node}
                           className="rel"
-                          onClick={() => {
-                            filterRepo("");
-                            setDiagramFilter(noFilter);
-                            setDepth(4);
-                            pick(x.node);
-                            view(0);
-                          }}
+                          onClick={() => openResource(x.node)}
                         >
                           <b>
                             {x.instances

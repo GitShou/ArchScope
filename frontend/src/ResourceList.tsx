@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { icon } from "./layout";
 import { icons } from "./icons";
 import {
@@ -271,6 +271,28 @@ export function ResourceTags({ nodes, filter, change }: Props) {
   );
 }
 
+const ResourceRow = memo(function ResourceRow({
+  n,
+  selected,
+  pick,
+}: {
+  n: Resource;
+  selected: boolean;
+  pick: (id: string) => void;
+}) {
+  return (
+    <tr className={selected ? "chosen" : ""} onClick={() => pick(n.id)}>
+      <td>
+        <button aria-current={selected}>
+          <ResourceIcon type={n.type} />
+          <ResourceName node={n} />
+        </button>
+      </td>
+      <td>{n.type}</td>
+    </tr>
+  );
+});
+
 export function ResourceTable({
   nodes,
   filter,
@@ -323,19 +345,12 @@ export function ResourceTable({
           </thead>
           <tbody>
             {rows.map((n) => (
-              <tr
+              <ResourceRow
                 key={n.id}
-                className={selected === n.id ? "chosen" : ""}
-                onClick={() => pick(n.id)}
-              >
-                <td>
-                  <button aria-current={selected === n.id}>
-                    <ResourceIcon type={n.type} />
-                    <ResourceName node={n} />
-                  </button>
-                </td>
-                <td>{n.type}</td>
-              </tr>
+                n={n}
+                selected={selected === n.id}
+                pick={pick}
+              />
             ))}
           </tbody>
         </table>

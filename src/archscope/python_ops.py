@@ -2,6 +2,7 @@
 
 import ast
 import re
+from collections import Counter
 
 from .php_ops import php_calls
 
@@ -50,6 +51,40 @@ def calls(base, handler):
         return
 
 
+def _scope_bindings(tree: ast.Module | ast.ClassDef | ast.FunctionDef) -> Counter[str]:
+    """Count possible bindings in this scope without entering nested bodies."""
+    counts: Counter[str] = Counter()
+    pending: list[ast.AST] = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            counts[node.name] += 1
+            pending.extend(node.decorator_list)
+            if isinstance(node, ast.ClassDef):
+                pending.extend(node.bases)
+                pending.extend(node.keywords)
+            else:
+                pending.append(node.args)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            counts.update(alias.asname or alias.name.partition(".")[0] for alias in node.names)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            counts[node.id] += 1
+        elif isinstance(node, ast.Lambda):
+            pending.append(node.args)
+        elif isinstance(node, ast.comprehension):
+            # The loop target is local to the comprehension. Named expressions
+            # in its filters or result, however, bind in the enclosing scope.
+            pending.append(node.iter)
+            pending.extend(node.ifs)
+        else:
+            if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+                counts[node.name] += 1
+            if isinstance(node, ast.MatchMapping) and node.rest:
+                counts[node.rest] += 1
+            pending.extend(ast.iter_child_nodes(node))
+    return counts
+
+
 def python_calls(path, symbol, seen=None, depth=0, entry=None):
     if seen is None:
         seen = set()
@@ -57,16 +92,16 @@ def python_calls(path, symbol, seen=None, depth=0, entry=None):
         return
     seen.add((path, symbol))
     tree = ast.parse(path.read_bytes())
+    bindings = _scope_bindings(tree)
+    if "*" in bindings:
+        return
     direct = {
         a.asname or a.name: (n.module, a.name)
         for n in tree.body
         if isinstance(n, ast.ImportFrom) and n.level == 0 and n.module
         for a in n.names
+        if bindings[a.asname or a.name] == 1
     }
-    blocked = {
-        n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
-    }
-    blocked.update(n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef)))
 
     def follow(module, member):
         if module in {"boto3", "os"} or not module.isidentifier():
@@ -84,13 +119,22 @@ def python_calls(path, symbol, seen=None, depth=0, entry=None):
             return
 
     imports = {
-        a.asname or a.name: a.name for n in tree.body if isinstance(n, ast.Import) for a in n.names
+        a.asname or a.name: a.name
+        for n in tree.body
+        if isinstance(n, ast.Import)
+        for a in n.names
+        if bindings[a.asname or a.name] == 1
     }
-    funcs = {f.name: f for f in tree.body if isinstance(f, ast.FunctionDef)}
+    funcs = {
+        f.name: f for f in tree.body if isinstance(f, ast.FunctionDef) and bindings[f.name] == 1
+    }
     classes = {
         n.name: n
         for n in tree.body
-        if isinstance(n, ast.ClassDef) and not n.decorator_list and not n.keywords
+        if isinstance(n, ast.ClassDef)
+        and bindings[n.name] == 1
+        and not n.decorator_list
+        and not n.keywords
     }
 
     def resolve_method(owner, method):
@@ -99,8 +143,9 @@ def python_calls(path, symbol, seen=None, depth=0, entry=None):
             visited_classes.add(owner)
             klass = classes[owner]
             matches = [m for m in klass.body if isinstance(m, ast.FunctionDef) and m.name == method]
-            if matches:
-                if len(matches) != 1 or matches[0].decorator_list:
+            count = _scope_bindings(klass)[method]
+            if count:
+                if count != 1 or not matches or matches[0].decorator_list:
                     return None
                 method_key = owner + "." + method
                 funcs[method_key] = matches[0]
@@ -120,13 +165,11 @@ def python_calls(path, symbol, seen=None, depth=0, entry=None):
             return
         visited.add((name, owner))
         f = funcs[name]
+        local = {n.arg for n in ast.iter_child_nodes(f.args) if isinstance(n, ast.arg)}
+        local.update(_scope_bindings(f))
         values = {}
         if owner and f.args.args:
             values[f.args.args[0].arg] = ("instance", owner)
-        if any(
-            isinstance(n, ast.arg) and (n.arg in imports or n.arg in direct) for n in ast.walk(f)
-        ):
-            return
 
         def resolve(x):
             if (
@@ -134,7 +177,7 @@ def python_calls(path, symbol, seen=None, depth=0, entry=None):
                 and isinstance(x.func, ast.Name)
                 and x.func.id in classes
                 and x.func.id not in values
-                and not any(a.arg == x.func.id for a in f.args.args)
+                and x.func.id not in local
             ):
                 return ("instance", x.func.id)
             if isinstance(x, ast.Name):
@@ -147,6 +190,7 @@ def python_calls(path, symbol, seen=None, depth=0, entry=None):
                 isinstance(x.value, ast.Attribute)
                 and x.value.attr == "environ"
                 and isinstance(x.value.value, ast.Name)
+                and x.value.value.id not in local
                 and imports.get(x.value.value.id) == "os"
             ):
                 return ("env", x.slice.value)
@@ -155,6 +199,7 @@ def python_calls(path, symbol, seen=None, depth=0, entry=None):
                 arg = x.args[0]
                 if (
                     isinstance(obj, ast.Name)
+                    and obj.id not in local
                     and imports.get(obj.id) == "boto3"
                     and isinstance(arg, ast.Constant)
                     and isinstance(arg.value, str)
@@ -170,9 +215,19 @@ def python_calls(path, symbol, seen=None, depth=0, entry=None):
             if not isinstance(stmt, (ast.Assign, ast.Expr, ast.Return)):
                 break
             x = stmt.value
+            # A named expression can replace a previously resolved client or
+            # environment variable without going through the assignment below.
+            if values and x:
+                for child in ast.walk(x):
+                    if isinstance(child, ast.NamedExpr) and isinstance(child.target, ast.Name):
+                        values.pop(child.target.id, None)
             if isinstance(x, ast.Call):
-                if isinstance(x.func, ast.Name) and x.func.id not in values:
-                    if x.func.id in direct and x.func.id not in blocked:
+                if (
+                    isinstance(x.func, ast.Name)
+                    and x.func.id not in values
+                    and x.func.id not in local
+                ):
+                    if x.func.id in direct:
                         yield from follow(*direct[x.func.id])
                     else:
                         yield from trace(x.func.id)
@@ -180,7 +235,8 @@ def python_calls(path, symbol, seen=None, depth=0, entry=None):
                     isinstance(x.func, ast.Attribute)
                     and isinstance(x.func.value, ast.Name)
                     and x.func.value.id in imports
-                    and x.func.value.id not in blocked
+                    and x.func.value.id not in local
+                    and x.func.value.id not in values
                 ):
                     yield from follow(imports[x.func.value.id], x.func.attr)
                 elif (

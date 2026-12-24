@@ -172,8 +172,11 @@ def var_shapes(folder, result):
                         values[label(attr.children[0])] = val if val and val[0] != "var" else None
                     elif attr.data != "new_line_or_comment":
                         raise ValueError
+        except InterruptedError:
+            raise
         except (LarkError, ValueError, OSError, RecursionError):
             result["diagnostics"].append({"code": "TF_VARS_SKIPPED", "severity": "warning"})
+            result["metadata"]["partial"] = True
             return {}
     return values
 
@@ -269,10 +272,13 @@ def supplement(base: Path, graph, result) -> None:
                             uses.append((sid, key[2], field, line, refs, rel))
                     else:
                         bindings[key].update(refs)
+            except InterruptedError:
+                raise
             except (LarkError, ValueError, OSError, RecursionError):
                 result["diagnostics"].append(
                     {"code": "TF_DEPENDENCY_SKIPPED", "scope": rel, "severity": "warning"}
                 )
+                result["metadata"]["partial"] = True
     nodes = result["nodes"]
     pairs = {(e["source_id"], e["target_id"]) for e in result["edges"]}
     for sid, name, field, line, refs, rel in uses:

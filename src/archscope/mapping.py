@@ -65,7 +65,10 @@ def plan_hints(plan):
             for field in ("arn", "id"):
                 value = values.get(field)
                 if isinstance(value, str) and value and not secret.get(field):
-                    hints[r["address"]] = value
+                    address = r.get("address")
+                    if not isinstance(address, str) or not address.strip():
+                        raise ValueError("invalid resource address")
+                    hints[address] = value
                     break
         for child in module.get("child_modules", []):
             visit(child)
@@ -74,7 +77,26 @@ def plan_hints(plan):
     return hints
 
 
+def normalize_inventory(snapshot: dict, conflicts: set[tuple[str, str]] | None = None) -> None:
+    """A snapshot covers one account/region. Never pick a winner across inconsistent pages."""
+    unique: dict[tuple[str, str], dict | None] = {}
+    for item in snapshot["items"]:
+        kind = item["type"]
+        key = kind, item["id"]
+        # A later DescribeServices batch can invalidate an earlier page.
+        if conflicts and key in conflicts:
+            continue
+        previous = unique.setdefault(key, item)
+        if previous is not item and previous != item:
+            unique[key] = None
+            if snapshot["coverage"].get(kind) == "complete":
+                snapshot["coverage"][kind] = "conflicting_items"
+    if len(unique) != len(snapshot["items"]):
+        snapshot["items"] = [item for item in unique.values() if item is not None]
+
+
 def correlate(nodes, snapshot, mapping, bindings=None, plan=None, owners=None):
+    normalize_inventory(snapshot)
     index = defaultdict(list)
     tags = defaultdict(list)
     for item in snapshot["items"]:
@@ -91,12 +113,14 @@ def correlate(nodes, snapshot, mapping, bindings=None, plan=None, owners=None):
         kind = n["type"]
         logical = n.get("logical_id", "")
         stack = (bindings or {}).get(n.get("stack_id"))
-        resource = snapshot.get("stacks", {}).get(stack, {}).get(logical)
+        deployed = snapshot.get("stacks", {}).get(stack, {})
+        resource = deployed.get(logical)
+        conflict = logical in deployed and resource is None
         block = block_address(n)
         hint = (plan or {}).get(block)
         identity = mapping.get(key)
         via = "plan" if owners and key in owners else "manual" if identity else None
-        if not identity and n.get("state", "true") == "true":
+        if not identity and not conflict and n.get("state", "true") == "true":
             if resource and resource[0] == kind:
                 identity, via = resource[1], "stack"
             elif hint and block and counts[block] == 1:

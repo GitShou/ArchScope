@@ -1,6 +1,39 @@
 import json
 
 from archscope.cli import analyze_project
+from archscope.endpoints import extract
+
+
+def test_python_extract_keeps_locations_without_rescanning_source(tmp_path, monkeypatch):
+    import ast
+
+    def rescan(*args):
+        raise AssertionError("the full file was scanned again")
+
+    monkeypatch.setattr(ast, "get_source_segment", rescan)
+    text = (
+        "log('nothing')\n" * 1000
+        + "log('日本語'); requests.get(\n    'https://orders.test/private')\n"
+        + "cursor.execute('SELECT * FROM orders')\n"
+        + "alias.get('https://ignored.test')\n"
+        + "obj.requests.get('https://ignored.test')\n"
+    )
+    rows = list(extract(tmp_path / "app.py", text))
+    assert [(r[1], r[3]) for r in rows] == [("HTTP", 1001), ("SQL", 1003)]
+
+
+def test_endpoint_syntax_error_marks_partial_only_on_relevant_input(tmp_path):
+    (tmp_path / "app.yml").write_text("Resources: {Store: {Type: 'AWS::S3::Bucket'}}")
+    path = tmp_path / "app.py"
+    path.write_text("requests.get('https://api.example.test/private'\n")
+    broken = analyze_project(tmp_path, None)
+    assert broken["metadata"].get("partial")
+    assert any(d["code"] == "ENDPOINT_INCOMPLETE" for d in broken["diagnostics"])
+    assert "private" not in json.dumps(broken)
+    for source in ["requests.get('https://api.example.test/private')", "def unrelated("]:
+        path.write_text(source)
+        complete = analyze_project(tmp_path, None)
+        assert not complete["metadata"].get("partial")
 
 
 def test_service(tmp_path):

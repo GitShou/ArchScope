@@ -1,5 +1,5 @@
 import type { Layout } from "./layout";
-import type { Link } from "./main";
+import type { Link } from "./model";
 
 type Point = Layout["pos"][string];
 type Box = Point & { w: number; h: number };

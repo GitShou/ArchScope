@@ -139,6 +139,7 @@ def test_local_reservation(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="budget"):
         rt.converse(**args)
     api.converse.assert_not_called()
+    assert rt.calls == 0
     rt = runtime(monkeypatch)
     rt.monthly = ledger, Decimal(1)
     api.converse.return_value = {"usage": {"inputTokens": 30, "outputTokens": 2}}

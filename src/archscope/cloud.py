@@ -1,5 +1,7 @@
 """Web-only settings. Never accept credentials or endpoint URLs from analyzed files."""
 
+import hashlib
+import json
 import os
 import re
 from typing import Literal
@@ -13,6 +15,7 @@ from .bedrock import enrich
 from .investigate import Progress, intent, investigate
 from .limits import inventory
 from .providers import record, select
+from .reconciliation import record_coverage, resource_names, stack_ids, validate_bindings
 
 
 class Target(BaseModel):
@@ -42,6 +45,7 @@ class CfnInput(BaseModel):
 
 
 class Options(Target):
+    preview_digest: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
     cfn_inputs: dict[str, CfnInput] = Field(default_factory=dict, max_length=200)
     cache_minutes: int = Field(default=0, ge=0, le=1440)
     monthly_usd: str = Field(default="", pattern=r"^(?:[0-9]{1,7}(?:\.[0-9]{1,6})?)?$")
@@ -119,17 +123,9 @@ class Options(Target):
 
 
 def preview(data, opts, runtime):
-    return {
-        "stacks": sorted(
-            {
-                n["stack_id"]
-                for n in data["nodes"].values()
-                if n.get("stack_id") and not n.get("input_type")
-            }
-        ),
-        "nodes": {
-            k: n["logical_id"] for k, n in data["nodes"].items() if not n["type"].startswith("CI::")
-        },
+    result = {
+        "stacks": sorted(stack_ids(data["nodes"])),
+        "nodes": resource_names(data["nodes"]),
         "endpoint": (runtime.url or "リージョン標準") if runtime else None,
         "provider": runtime.provider if runtime else None,
         "model": runtime.model if runtime else None,
@@ -137,6 +133,40 @@ def preview(data, opts, runtime):
         "requests": prepare(data.get("candidates", [])) if opts.ai else [],
         "diagnostics": len(data["diagnostics"]),
     }
+    # Verification starts with an inventory preview. Bind every destination,
+    # leaving only the later mapping, stacks, plan and focus choices out.
+    execution = {
+        "mode": "inventory" if opts.mode == "verify" else opts.mode,
+        "targets": [(t.account, t.region, t.profile) for t in (opts, *opts.additional)],
+        "aws_limits": [opts.limit, opts.cache_minutes],
+    }
+    if runtime:
+        execution["ai"] = {
+            "region": runtime.region,
+            "profile": runtime.profile,
+            "count_tokens": getattr(runtime, "use_count_tokens", False),
+            "timeout": getattr(runtime, "timeout", None),
+            "review": opts.review_relations,
+            "rounds": opts.rounds if opts.investigation else None,
+            "rates": [str(runtime.input_rate), str(runtime.output_rate)],
+            "budget": [str(runtime.limit), opts.monthly_usd],
+        }
+    resources = {
+        key: [n.get(k) for k in ("type", "physical_name", "state", "expected", "stack_id")]
+        for key, n in data["nodes"].items()
+        if key in result["nodes"]
+    }
+    scope = [
+        result,
+        execution,
+        resources,
+        data.get("candidates"),
+        data["metadata"].get("revisions"),
+    ]
+    result["preview_digest"] = hashlib.sha256(
+        json.dumps(scope, sort_keys=True).encode()
+    ).hexdigest()
+    return result
 
 
 def execute(data, opts, runtime, repo=None, progress=None):
@@ -146,8 +176,14 @@ def execute(data, opts, runtime, repo=None, progress=None):
         raise HTTPException(422, "調査対象を選び直してください")
     if opts.mode in ("inventory", "verify"):
         targets = [opts, *opts.additional]
-        if opts.mode == "verify" and any(set(t.mapping) - data["nodes"].keys() for t in targets):
-            raise HTTPException(422, "照合対象が変わりました。再度プレビューしてください")
+        if opts.mode == "verify":
+            try:
+                for target in targets:
+                    validate_bindings(data["nodes"], target.mapping, target.stacks)
+            except ValueError as exc:
+                raise HTTPException(
+                    422, "照合対象が変わりました。再度プレビューしてください"
+                ) from exc
         remaining = opts.limit
         results = []
         for index, target in enumerate(targets):
@@ -186,11 +222,7 @@ def execute(data, opts, runtime, repo=None, progress=None):
                 item["comparison"] = compare(
                     data["nodes"], snap, target.mapping, target.stacks, target.plan
                 )
-            for kind, state in snap["coverage"].items():
-                if state != "complete":
-                    data["diagnostics"].append(
-                        {"severity": "warning", "code": "INCOMPLETE", "scope": scope + " " + kind}
-                    )
+            record_coverage(data, snap, scope + " ")
             results.append(item)
         if opts.additional:
             data["targets"] = results

@@ -75,10 +75,13 @@ def local_template(base, parent, url):
     parts = parsed.path[1:].split("/")
     if any(x in ("", ".", "..") for x in parts):
         return None
+    from .jobs import observe_input_candidate
+
     for n in range(min(len(parts), 16), 0, -1):
         matches = set()
         for directory in (parent, base):
             path = directory.joinpath(*parts[-n:])
+            observe_input_candidate(base, path)
             if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(base):
                 matches.add(path.resolve().relative_to(base))
         if matches:

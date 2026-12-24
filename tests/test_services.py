@@ -54,7 +54,9 @@ def test_every_collector_matches_sdk():
         if service == "sts":
             api.get_caller_identity.return_value = {"Account": ACCOUNT}
         if service == "ecs":
-            api.describe_services.return_value = {"services": [{"launchType": "FARGATE"}]}
+            api.describe_services.return_value = {
+                "services": [{"serviceArn": "sample", "launchType": "FARGATE"}]
+            }
         if service == "cloudwatch":
 
             def alarms(**kw):

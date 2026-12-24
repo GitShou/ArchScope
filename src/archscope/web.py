@@ -20,17 +20,19 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from . import history
 from .adapters import ANALYSIS_ERRORS
-from .aws import ERRORS, read_snapshot
+from .analysis import analyze_project, analyze_single
+from .aws import ERRORS
 from .aws import compare as compare_inventory
 from .bedrock_check import explain, https_check
-from .cli import analyze_project
 from .cloud import Options, execute, preview
 from .frontend import ensure_ui
 from .investigate import Progress
 from .limits import Ledger
 from .projects import Catalog, Project, preferences
 from .providers import available, environment
+from .reconciliation import read_inputs, record_coverage
 from .stack_inputs import (
     PreviewKey,
     Rematch,
@@ -43,15 +45,11 @@ from .stack_inputs import (
     stack_inputs,
     stack_page,
 )
+from .workspace import NoAnalysisTargets
 
 
 class Review(BaseModel):
     decision: Literal["approved", "rejected", "pending"]
-
-
-def fingerprint(item):
-    evidence = {key: value for key, value in item.items() if key != "decision"}
-    return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
 
 
 class Annotation(BaseModel):
@@ -191,22 +189,17 @@ def create_app(
             return {"id": project.id}
 
     def analyze_inputs(opts):
-        data = static_inputs(opts)
+        data, sources = static_inputs(opts)
         if opts.ai and opts.review_relations:
             from .assist import with_review
 
-            return with_review(
-                data, catalog.resolve(catalog.rows()[project_id]) if project_id else repo
-            )
-        return data
+            data = with_review(data, sources)
+        return data, sources
 
     def static_inputs(opts):
         cfn = {key: item.model_dump(exclude_unset=True) for key, item in opts.cfn_inputs.items()}
         if not project_id:
-            return analyze_project(
-                repo, config, preview=opts.ai, **({"cfn_inputs": cfn} if cfn else {})
-            )
-        from .cli import analyze_single
+            return analyze_project(repo, config, preview=opts.ai, cfn_inputs=cfn), repo
         from .workspace import workspace
 
         items = catalog.rows()[project_id]
@@ -220,7 +213,9 @@ def create_app(
         graph["metadata"]["revisions"] = {
             i["id"]: i["revision"] for i in items if i.get("revision")
         }
-        return graph
+        # Keep the same paths for relation review and follow-up investigation,
+        # even if another tab updates this project while analysis is running.
+        return graph, paths
 
     with closing(sqlite3.connect(db)) as conn:
         conn.execute(
@@ -376,7 +371,11 @@ def create_app(
     def inspect_inputs(opts: Options):
         runtime = opts.check(env)
         try:
-            data = analyze_inputs(opts)
+            data, _ = analyze_inputs(opts)
+        except NoAnalysisTargets as exc:
+            raise HTTPException(
+                422, "解析対象がありません。リポジトリとルートを確認してください"
+            ) from exc
         except (ValueError, OSError, RecursionError, yaml.YAMLError, *ANALYSIS_ERRORS) as exc:
             raise HTTPException(422, "解析対象のファイルを確認してください") from exc
         return preview(data, opts, runtime)
@@ -400,27 +399,33 @@ def create_app(
 
         def work():
             try:
-                data = analyze_inputs(opts)
+                data, source_base = analyze_inputs(opts)
                 progress.check()
-                source_base = catalog.resolve(catalog.rows()[project_id]) if project_id else repo
+                if (
+                    opts.preview_digest
+                    and opts.preview_digest != preview(data, opts, runtime)["preview_digest"]
+                ):
+                    raise HTTPException(
+                        422, "確認後に解析対象が変わりました。再度プレビューしてください"
+                    )
+                local_snapshot = snapshot and mapping and opts.mode == "local"
+                if local_snapshot:
+                    ids, snap = read_inputs(data["nodes"], mapping, snapshot, {})
                 execute(data, opts, runtime, source_base, progress)
-                if not data.get("investigation"):
-                    progress.check()
-                if snapshot and mapping and opts.mode == "local":
-                    snap = read_snapshot(snapshot)
-                    ids = json.loads(mapping.read_text(encoding="utf-8-sig"))
-                    if not isinstance(ids, dict) or not all(
-                        isinstance(v, str) and v for v in ids.values()
-                    ):
-                        raise ValueError("mapping")
+                if local_snapshot:
                     data["comparison"] = compare_inventory(data["nodes"], snap, ids)
-                    for kind, state in snap["coverage"].items():
-                        if state != "complete":
-                            data["diagnostics"].append(
-                                {"severity": "warning", "code": "INCOMPLETE", "scope": kind}
-                            )
+                    record_coverage(data, snap)
+                cancelled = data.get("investigation", {}).get("reason") == "cancelled"
+                if cancelled:
+                    data["metadata"]["partial"] = True
+                else:
+                    progress.check()
             except InterruptedError:
                 raise
+            except NoAnalysisTargets as exc:
+                raise HTTPException(
+                    422, "解析対象がありません。リポジトリとルートを確認してください"
+                ) from exc
             except (
                 TypeError,
                 ValueError,
@@ -431,6 +436,9 @@ def create_app(
             ) as exc:
                 raise HTTPException(422, "設定と解析対象のファイルを確認してください") from exc
             progress.stage = "履歴保存"
+            encoded = history.encode(data)
+            if not cancelled:
+                progress.check()
             with closing(sqlite3.connect(db)) as conn, conn:
                 cur = conn.execute(
                     "INSERT INTO runs(scope,stamp,count,partial,data) VALUES (?,?,?,?,?)",
@@ -439,10 +447,12 @@ def create_app(
                         datetime.now(UTC).isoformat(),
                         len(data["nodes"]),
                         bool(data["metadata"].get("partial")),
-                        json.dumps(data),
+                        encoded,
                     ),
                 )
-                return {"id": cur.lastrowid}
+                if not cancelled:
+                    progress.check()
+                return {"id": cur.lastrowid, **({"cancelled": True} if cancelled else {})}
 
         return work, progress, lock.release
 
@@ -460,29 +470,12 @@ def create_app(
         finally:
             release()
 
+    def read_graph(run_id: int):
+        return history.load(db, scope, run_id)
+
     @app.get("/api/runs/{run_id}")
     def read(run_id: int):
-        with closing(sqlite3.connect(db)) as conn:
-            row = conn.execute(
-                "SELECT data FROM runs WHERE scope=? AND id=?", (scope, run_id)
-            ).fetchone()
-        if not row:
-            raise HTTPException(404, "指定された履歴がありません")
-        graph = json.loads(row[0])
-        with closing(sqlite3.connect(db)) as conn:
-            for node, kind, label, note in conn.execute(
-                "SELECT node,kind,label,note FROM annotations WHERE scope=?", (scope,)
-            ):
-                resource = graph["nodes"].get(node)
-                if resource and resource["type"] == kind:
-                    resource["annotation"] = {"label": label, "note": note}
-            for item in graph.get("inferred", []):
-                prior = conn.execute(
-                    "SELECT decision FROM reviews WHERE scope=? AND digest=?",
-                    (scope, fingerprint(item)),
-                ).fetchone()
-                item["decision"] = prior[0] if prior else "pending"
-        return graph
+        return history.load(db, scope, run_id, details=True)
 
     @app.post("/api/cfn/stacks")
     def list_stacks(target: StackPage):
@@ -492,7 +485,8 @@ def create_app(
 
     def refresh_stack_templates(overrides):
         try:
-            return static_inputs(Options(cfn_inputs=overrides)).get("cfn", {})
+            graph, _ = static_inputs(Options(cfn_inputs=overrides))
+            return graph.get("cfn", {})
         except (ValueError, OSError, RecursionError, yaml.YAMLError, *ANALYSIS_ERRORS):
             # Keep the parent preview, but never guess a missing child binding.
             return {}
@@ -501,7 +495,12 @@ def create_app(
     def import_stacks(run_id: int, target: StackBatch):
         roots = read(run_id).get("cfn", {})
         return batch_inputs(
-            target, roots, saved().get("limit", 1000), refresh_stack_templates, stack_previews, run_id
+            target,
+            roots,
+            saved().get("limit", 1000),
+            refresh_stack_templates,
+            stack_previews,
+            run_id,
         )
 
     @app.post("/api/runs/{run_id}/cfn/rematch")
@@ -525,10 +524,10 @@ def create_app(
 
     @app.put("/api/runs/{run_id}/review/{index}")
     def review(run_id: int, index: int, body: Review):
-        items = read(run_id).get("inferred", [])
+        items = read_graph(run_id).get("inferred", [])
         if not 0 <= index < len(items):
             raise HTTPException(404, "推定結果が見つかりません")
-        digest = fingerprint(items[index])
+        digest = history.fingerprint(items[index])
         with closing(sqlite3.connect(db)) as conn, conn:
             if body.decision == "pending":
                 conn.execute("DELETE FROM reviews WHERE scope=? AND digest=?", (scope, digest))
@@ -540,7 +539,7 @@ def create_app(
 
     @app.put("/api/runs/{run_id}/annotation")
     def annotate(run_id: int, edit: Annotation):
-        node = read(run_id)["nodes"].get(edit.node)
+        node = read_graph(run_id)["nodes"].get(edit.node)
         if not node:
             raise HTTPException(404, "対象が見つかりません")
         label, note = edit.label.strip(), edit.note.strip()
@@ -556,7 +555,7 @@ def create_app(
 
     @app.get("/api/diff/{old}/{new}")
     def diff(old: int, new: int):
-        return compare(read(old), read(new))
+        return compare(read_graph(old), read_graph(new))
 
     return app
 

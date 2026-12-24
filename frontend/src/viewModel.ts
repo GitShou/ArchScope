@@ -1,0 +1,223 @@
+import type { Graph, Link } from "./model";
+import { applyEdits, isMuted, type Edit } from "./editModel";
+import { combine, links } from "./relations";
+import { detail } from "./levels";
+import { physicalView } from "./physical";
+import { visible, overview } from "./views";
+import {
+  selectionMatcher,
+  noFilter,
+  type ResourceFilter,
+} from "./resourceFilter";
+
+type ViewOptions = {
+  diagram: boolean;
+  mode: number;
+  depth: number;
+  repository: string;
+  stacks: boolean;
+  stack: string;
+  inactive: boolean;
+  inferred: boolean;
+  dep: boolean;
+  nearby: boolean;
+  selection: string;
+  edit: Edit;
+  filter: ResourceFilter;
+  sharedLinks?: Link[];
+};
+
+// Keep the view's original set of cards when hiding a connection. A previously
+// hidden edge may now be part of a combined label after toggling dependencies.
+function remainingConnections(lines: Link[], keys: string[]) {
+  if (!keys.length) return lines;
+  const muted = new Set(keys);
+  return lines.flatMap((line) => {
+    if (!line.parts) return line;
+    if (isMuted(muted, line)) return [];
+    const parts = line.parts.filter((part) => !isMuted(muted, part));
+    return parts.length === line.parts.length ? line : combine(parts, true);
+  });
+}
+
+export function prepareView(g: Graph | undefined, options: ViewOptions) {
+  const {
+    diagram,
+    mode,
+    depth,
+    repository,
+    stacks,
+    stack,
+    inactive,
+    inferred,
+    dep,
+    nearby,
+    selection,
+    edit,
+    filter,
+    sharedLinks,
+  } = options;
+  const repoNodes = Object.values(g?.nodes || {}).filter(
+    (n) =>
+      (!repository || n.repository === repository) &&
+      (!diagram ||
+        !g?.cfn ||
+        ((inactive || n.state !== "false") &&
+          (!stack || n.stack_id === stack))),
+  );
+  const source =
+    g && (repository || g.cfn)
+      ? {
+          ...g,
+          stackGroups: stacks,
+          nodes: Object.fromEntries(repoNodes.map((n) => [n.id, n])),
+        }
+      : g;
+  const matchesSelection = selectionMatcher(filter);
+  const filtering = diagram && (!!filter.query.trim() || !!matchesSelection);
+  const hidden = new Set(edit.hidden);
+  const physical = diagram && depth === 3 && mode <= 1;
+  const placement =
+    physical && !filtering && source
+      ? {
+          ...source,
+          nodes: Object.fromEntries(
+            Object.entries(source.nodes).filter(([id]) => !hidden.has(id)),
+          ),
+        }
+      : undefined;
+  const viewSource = placement
+    ? physicalView(placement, mode === 0 ? "system" : "aws")
+    : source;
+  const initialView =
+    viewSource &&
+    visible(
+      viewSource,
+      sharedLinks ??
+        links(viewSource, dep).filter((x) => inferred || !x.inferred),
+      diagram ? mode : 0,
+      selection,
+    );
+  const edited =
+    initialView && source && diagram
+      ? applyEdits(
+          { ...source, nodes: initialView.nodes },
+          source.cfn
+            ? remainingConnections(initialView.lines, edit.muted)
+            : initialView.lines,
+          edit,
+        )
+      : initialView;
+  // Offer the same resources before and after the first selection, including
+  // settings that Lv.3 normally folds into the physical components.
+  const diagramCandidates =
+    diagram && source && edited
+      ? Object.values(
+          placement
+            ? applyEdits(
+                {
+                  ...source,
+                  nodes: visible(source, [], mode, selection).nodes,
+                },
+                [],
+                edit,
+              ).nodes
+            : edited.nodes,
+        )
+      : [];
+  // The physical projection already chose its components before applying manual edits.
+  const reduced =
+    edited && diagram
+      ? placement || filtering
+        ? { ...edited, members: {} as Record<string, string[]> }
+        : detail(edited, depth)
+      : undefined;
+  const filtered = reduced
+    ? overview(reduced, filter.query, nearby, matchesSelection)
+    : edited && {
+        ...edited,
+        summary: false,
+        total: Object.keys(edited.nodes).length,
+      };
+  const subset =
+    source && filtered ? { ...source, nodes: filtered.nodes } : source;
+  const nodes = Object.values(subset?.nodes || {});
+  const lines = filtered?.lines || [];
+
+  let members = reduced?.members;
+  if (filtered?.summary && "members" in filtered && filtered.members) {
+    // A large overview may itself have aggregated level-one cards.
+    const inner = reduced?.members;
+    members =
+      inner && Object.keys(inner).length
+        ? Object.fromEntries(
+            Object.entries(filtered.members).map(([key, ids]) => [
+              key,
+              ids.flatMap((id) => inner[id] ?? [id]),
+            ]),
+          )
+        : filtered.members;
+  }
+  return {
+    repoNodes,
+    filtering,
+    hidden,
+    placement,
+    edited,
+    diagramCandidates,
+    filtered,
+    subset,
+    nodes,
+    lines,
+    members,
+  };
+}
+
+// Resolve the destination before changing tabs. Reading another scope never mutates it.
+export function destination(
+  g: Graph,
+  id: string,
+  options: ViewOptions,
+  read: (mode: number, repository: string) => Edit | undefined,
+) {
+  const target = g.nodes[id];
+  if (!target) return { error: "この解析結果に対象のリソースがありません。" };
+  const repository =
+    target.repository === options.repository ? options.repository : "";
+  const stack = target.stack_id === options.stack ? options.stack : "";
+  const inactive = options.inactive || (!!g.cfn && target.state === "false");
+  for (const mode of options.mode === 0 ? [0] : [options.mode, 0]) {
+    const edit = read(mode, repository);
+    if (!edit) return { error: "移動先の保存済みの編集を読み込めません。" };
+    if (edit.hidden.includes(id))
+      return {
+        error:
+          "対象は構成図で非表示になっています。「図を編集」から非表示を解除してください。",
+      };
+    if (
+      edit.groups?.some((group) => group.closed && group.members.includes(id))
+    )
+      return {
+        error:
+          "対象を含むグループが折りたたまれています。「図を編集」から展開してください。",
+      };
+    const next = {
+      ...options,
+      diagram: true,
+      mode,
+      edit,
+      depth: 4,
+      repository,
+      stack,
+      inactive,
+      selection: id,
+      filter: noFilter,
+    };
+    const { edited, filtered } = prepareView(g, next);
+    if (!edited?.nodes[id]) continue;
+    return filtered?.summary
+      ? { ...next, filter: { ...noFilter, ids: [id] }, nearby: false }
+      : next;
+  }
+  return { error: "構成図に対象のリソースを表示できません。" };
+}

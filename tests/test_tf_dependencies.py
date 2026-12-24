@@ -69,8 +69,36 @@ resource "aws_instance" "dynamic" {count=var.n+1}
     (tmp_path / "test.auto.tfvars.json").write_text("bad")
     result = analyze_project(tmp_path, None)
     assert any(d["code"] == "TF_VARS_SKIPPED" for d in result["diagnostics"])
+    assert result["metadata"].get("partial")
     assert all(
         "instance_count" not in n
         for n in result["nodes"].values()
         if n["logical_id"] == "aws_instance.web"
     )
+
+
+def test_invalid_variables_are_not_reused(tmp_path):
+    from collections import OrderedDict
+    from types import SimpleNamespace
+
+    from archscope.jobs import current
+
+    (tmp_path / "main.tf").write_text(
+        'variable "n" {}\nresource "aws_instance" "web" { count=var.n }\n'
+    )
+    variables = tmp_path / "terraform.tfvars"
+    variables.write_text("n = [")
+    state = {"reused": 0, "analysed": 0}
+    token = current.set((state, OrderedDict(), SimpleNamespace(check=lambda: None)))
+    try:
+        for _ in range(2):
+            assert analyze_project(tmp_path, None)["metadata"].get("partial")
+        assert state["reused"] == 0
+        variables.write_text("n = 3")
+        for _ in range(2):
+            clean = analyze_project(tmp_path, None)
+            assert not clean["metadata"].get("partial")
+            assert next(iter(clean["nodes"].values()))["instance_count"] == 3
+        assert state["reused"] == 1
+    finally:
+        current.reset(token)

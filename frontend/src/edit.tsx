@@ -1,34 +1,24 @@
 import { useState, useEffect, useRef } from "react";
-import type { Layout } from "./layout";
-import type { Graph, Link } from "./main";
-type Pos = { x: number; y: number };
-import { restore, serialize } from "./editsFile";
-export type Edit = {
-  pins: Record<string, Pos>;
-  levels?: Record<string, Record<string, Pos>>;
-  hidden: string[];
-  muted: string[];
-  added: Link[];
-  external?: Record<string, string>;
-  groups?: { id: string; name: string; members: string[]; closed: boolean }[];
-};
-const clear: Edit = {
-  levels: {},
-  pins: {},
-  hidden: [],
-  muted: [],
-  added: [],
-  external: {},
-  groups: [],
-};
-const keyOf = (x: Link) => JSON.stringify([x.a, x.b, x.label]);
+import type { Graph, Link } from "./model";
+import { openEditStore, restore, serialize } from "./editsFile";
+import {
+  clear,
+  legacyKey,
+  linkKey,
+  muteKeys,
+  type Edit,
+  type Pos,
+} from "./editModel";
 export function useEdits(scope: string, depth = "4", embedded?: Edit | null) {
   const memory = useRef(new Map<string, Edit>());
   const [steps, store] = useState<Edit[]>([embedded || clear]);
   const [index, go] = useState(0);
-  const [error, warn] = useState(false);
+  const storage = useRef<ReturnType<typeof openEditStore> | null>(null);
+  const [error, warn] = useState("");
   const [fileError, report] = useState(false);
   useEffect(() => {
+    storage.current = null;
+    warn("");
     if (embedded !== undefined) {
       store([memory.current.get(scope) || embedded || clear]);
       go(0);
@@ -36,16 +26,19 @@ export function useEdits(scope: string, depth = "4", embedded?: Edit | null) {
     }
     let next = clear;
     try {
-      const data = localStorage.getItem(scope);
-      if (data) next = JSON.parse(data);
+      storage.current = openEditStore(scope);
+      next = storage.current.data ?? clear;
     } catch {
-      warn(true);
+      warn(
+        "保存済みの編集を読み込めません。元のデータを保護するため、変更は保存されません。",
+      );
     }
     store([next]);
     go(0);
   }, [scope, embedded]);
   const data = steps[index];
-  const activePins = depth === "4" ? data.pins : data.levels?.[depth] || {};
+  const activePins =
+    depth === "4" ? data.pins : data.levels?.[depth] || clear.pins;
   function savePins(pins: Record<string, Pos>) {
     update(
       depth === "4" ? { pins } : { levels: { ...data.levels, [depth]: pins } },
@@ -56,11 +49,12 @@ export function useEdits(scope: string, depth = "4", embedded?: Edit | null) {
       memory.current.set(scope, x);
       return;
     }
+    if (storage.current?.scope !== scope) return;
     try {
-      localStorage.setItem(scope, JSON.stringify(x));
-      warn(false);
+      storage.current.save(x);
+      warn("");
     } catch {
-      warn(true);
+      warn("ブラウザーに保存できません。");
     }
   }
   function update(change: Partial<Edit>) {
@@ -75,50 +69,15 @@ export function useEdits(scope: string, depth = "4", embedded?: Edit | null) {
     save(steps[index + delta]);
   }
   const groups = data.groups || [];
-  function apply(g: Graph, lines: Link[]) {
-    const hidden = new Set(data.hidden);
-    const muted = new Set(data.muted);
-    const nodes = Object.fromEntries(
-      Object.entries(g.nodes).filter(([id]) => !hidden.has(id)),
-    );
-    for (const [id, name] of Object.entries(data.external || {})) {
-      if (!hidden.has(id))
-        nodes[id] = {
-          id,
-          logical_id: name,
-          type: "External::Manual::System",
-          source: { template: "手動追加" },
-        };
+  function read(nextScope: string, initial?: Edit | null) {
+    if (nextScope === scope) return data;
+    if (initial !== undefined)
+      return memory.current.get(nextScope) || initial || clear;
+    try {
+      return openEditStore(nextScope).data ?? clear;
+    } catch {
+      return undefined;
     }
-    const mapped = new Map<string, string>();
-    for (const group of groups) {
-      const members = group.members.filter((id) => nodes[id]);
-      if (group.closed && members.length) {
-        for (const id of members) {
-          mapped.set(id, group.id);
-          delete nodes[id];
-        }
-        if (!hidden.has(group.id))
-          nodes[group.id] = {
-            id: group.id,
-            logical_id: group.name + " (" + members.length + ")",
-            type: "Manual::Group::Group",
-            source: { template: "手動グループ" },
-          };
-      } else
-        for (const id of members)
-          nodes[id] = { ...nodes[id], manualGroup: group.name };
-    }
-    const result = [...lines, ...data.added]
-      .map((x) => ({
-        ...x,
-        a: mapped.get(x.a) || x.a,
-        b: mapped.get(x.b) || x.b,
-      }))
-      .filter(
-        (x) => x.a !== x.b && nodes[x.a] && nodes[x.b] && !muted.has(keyOf(x)),
-      );
-    return { nodes, lines: result };
   }
   function tools(g: Graph, lines: Link[], id: string) {
     const n = g.nodes[id];
@@ -131,7 +90,7 @@ export function useEdits(scope: string, depth = "4", embedded?: Edit | null) {
               ? "ドラッグで位置を固定します。変更はこのブラウザーの図に保存されます。"
               : "変更は元のHTMLに保存されません。編集内容の移行から配置を保存できます。"}
           </p>
-          {error && <p role="alert">ブラウザーに保存できません。</p>}
+          {error && <p role="alert">{error}</p>}
           <button disabled={!index} onClick={() => move(-1)}>
             元に戻す
           </button>
@@ -321,10 +280,12 @@ export function useEdits(scope: string, depth = "4", embedded?: Edit | null) {
                   if (!x.b) return;
                   update({
                     added: [
-                      ...data.added.filter((y) => keyOf(y) !== keyOf(x)),
+                      ...data.added.filter((y) => linkKey(y) !== linkKey(x)),
                       x,
                     ],
-                    muted: data.muted.filter((k) => k !== keyOf(x)),
+                    muted: data.muted.filter(
+                      (k) => k !== linkKey(x) && k !== legacyKey(x),
+                    ),
                   });
                 }}
               >
@@ -342,9 +303,14 @@ export function useEdits(scope: string, depth = "4", embedded?: Edit | null) {
                 .map((x, i) => (
                   <button
                     key={i}
-                    onClick={() => update({ muted: [...data.muted, keyOf(x)] })}
+                    onClick={() =>
+                      update({ muted: [...data.muted, ...muteKeys(x)] })
+                    }
                   >
                     {x.label} ・ {g.nodes[x.a === id ? x.b : x.a]?.logical_id}{" "}
+                    {(x.src || x.evidence) && (
+                      <small>{x.src || x.evidence} </small>
+                    )}
                     を非表示
                   </button>
                 ))}
@@ -361,73 +327,10 @@ export function useEdits(scope: string, depth = "4", embedded?: Edit | null) {
     );
   }
   return {
-    apply,
+    read,
     data,
     tools,
     pins: activePins,
     pin: (id: string, p: Pos) => savePins({ ...activePins, [id]: p }),
   };
-}
-export function position(
-  base: Layout | undefined,
-  lines: Link[],
-  pins: Record<string, Pos>,
-) {
-  if (!base) return;
-  const pos = { ...base.pos };
-  for (const [id, p] of Object.entries(pins)) {
-    const orig = base.pos[id];
-    if (!orig) continue;
-    const frame = base.frames
-      .filter(
-        (f) =>
-          orig.x >= f.x &&
-          orig.y >= f.y &&
-          orig.x + 200 <= f.x + f.w &&
-          orig.y + 86 <= f.y + f.h,
-      )
-      .at(-1);
-    const x = Math.min(
-      Math.max(frame?.x || 0, p.x),
-      (frame ? frame.x + frame.w : base.w) - 200,
-    );
-    const y = Math.min(
-      Math.max(frame ? frame.y + 28 : 0, p.y),
-      (frame ? frame.y + frame.h : base.h) - 86,
-    );
-    if (
-      !Object.entries(pos).some(
-        ([k, v]) =>
-          k !== id && Math.abs(v.x - x) < 200 && Math.abs(v.y - y) < 86,
-      )
-    )
-      pos[id] = { x, y };
-  }
-  const paths = base.paths.map((path, i) => {
-    const link = lines[i];
-    if (!link) return path;
-    const a = pos[link.a],
-      b = pos[link.b];
-    if (!a || !b || (a === base.pos[link.a] && b === base.pos[link.b]))
-      return path;
-    if (Math.abs(a.x - b.x) >= 200) {
-      const x = a.x + (a.x < b.x ? 200 : 0),
-        z = b.x + (a.x < b.x ? 0 : 200);
-      return [
-        { x, y: a.y + 43 },
-        { x: (x + z) / 2, y: a.y + 43 },
-        { x: (x + z) / 2, y: b.y + 43 },
-        { x: z, y: b.y + 43 },
-      ];
-    }
-    const y = a.y + (a.y < b.y ? 86 : 0),
-      z = b.y + (a.y < b.y ? 0 : 86);
-    return [
-      { x: a.x + 100, y },
-      { x: a.x + 100, y: (y + z) / 2 },
-      { x: b.x + 100, y: (y + z) / 2 },
-      { x: b.x + 100, y: z },
-    ];
-  });
-  return { ...base, pos, paths };
 }

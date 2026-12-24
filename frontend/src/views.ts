@@ -1,4 +1,4 @@
-import type { Graph, Link } from "./main";
+import type { Graph, Link } from "./model";
 export const names = [
   "システム",
   "AWS",
@@ -27,6 +27,12 @@ export function visible(
   view: number,
   selected: string,
 ) {
+  if (view === 0) {
+    return {
+      nodes: g.nodes,
+      lines: lines.filter((x) => g.nodes[x.a] && g.nodes[x.b]),
+    };
+  }
   const keep = new Set<string>();
   if (view === 4) {
     lines = lines.filter(
@@ -73,7 +79,7 @@ export function visible(
     }
   } else {
     for (const n of Object.values(g.nodes))
-      if (!view || types[view]?.test(n.type)) keep.add(n.id);
+      if (types[view]?.test(n.type)) keep.add(n.id);
   }
   if ([3, 5, 6, 7, 8, 9].includes(view)) {
     const seeds = new Set(keep);
@@ -133,7 +139,7 @@ export function overview(
   const nodes: Graph["nodes"] = {};
   const ids = new Map<string, string>();
   const counts = new Map<string, number>();
-  const keys = new Map<string, string>();
+  const keys = new Set<string>();
   const members: Record<string, string[]> = {};
   for (const n of entries) {
     const split = n.type.split("::");
@@ -144,8 +150,8 @@ export function overview(
           ? split[1]
           : "その他";
     const category = keys.has(key) || keys.size < 48 ? key : "その他";
-    const id = keys.get(category) || "aggregate-" + keys.size;
-    keys.set(category, id);
+    const id = "aggregate:" + category;
+    keys.add(category);
     ids.set(n.id, id);
     (members[id] ??= []).push(n.id);
     counts.set(id, (counts.get(id) || 0) + 1);

@@ -1,4 +1,4 @@
-import type { Graph } from "./main";
+import type { Graph } from "./model";
 
 export type Resource = Graph["nodes"][string];
 export type ResourceFilter = { query: string; types: string[]; ids: string[] };

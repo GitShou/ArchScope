@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .adapters import ANALYSIS_ERRORS
-from .cli import analyze_project
+from .analysis import analyze_project
 
 MANIFEST = json.loads(Path(__file__).with_name("benchmarks.json").read_text(encoding="utf8"))
 VERSION = 3

@@ -1,4 +1,4 @@
-import type { Link } from "./main";
+import type { Graph, Link } from "./model";
 export function combine(lines: Link[], enabled: boolean) {
   if (!enabled) return lines;
   const groups = new Map<string, Link[]>();
@@ -18,6 +18,7 @@ export function combine(lines: Link[], enabled: boolean) {
     );
     return {
       ...rows[0],
+      ...(rows.length > 1 && { parts: rows }),
       label: (rows[0].conditional ? "条件付き " : "") + labels.join("・"),
       evidence:
         [...new Set(rows.map((r) => r.evidence).filter(Boolean))].join(" / ") ||
@@ -79,4 +80,91 @@ export function positioner(
     boxes.push({ x: best.x - w / 2, y: best.y - 16, w, h: 22 });
     return best;
   };
+}
+
+function transport(g: Graph, e: Graph["edges"][number]) {
+  if (e.kind !== "TRAFFIC") return "";
+  for (const id of [e.target_id, e.source_id]) {
+    const p = g.nodes[id]?.expected;
+    if (
+      p?.Protocol &&
+      /^(HTTPS?|TCP|UDP|TLS|TCP_UDP|GENEVE)$/i.test(p.Protocol)
+    )
+      return p.Protocol + (p.Port ? " / " + p.Port : "");
+  }
+  return "";
+}
+export function links(g: Graph, dep: boolean): Link[] {
+  return [
+    ...combine(
+      g.edges
+        .filter(
+          (e) =>
+            e.status !== "inactive" &&
+            (dep ||
+              (e.kind !== "DEPENDENCY" &&
+                !(
+                  e.kind === "CONTAINS" &&
+                  g.nodes[e.source_id]?.type === "AWS::EC2::VPC"
+                ))),
+        )
+        .map((e) => ({
+          kind: e.kind,
+          evidence: e.via
+            ? e.via.join(" → ") + " 経由"
+            : e.reference && g.references?.[e.reference]?.source
+              ? g.references[e.reference].source?.template +
+                ":" +
+                (g.references[e.reference].source?.line || "?")
+              : undefined,
+          a: e.source_id,
+          b: e.target_id,
+          label:
+            (e.status === "conditional" ? "条件付き " : "") +
+            (e.via
+              ? "転送"
+              : transport(g, e) ||
+                (
+                  {
+                    CONTAINS: "包含",
+                    ASSOCIATION: "関連",
+                    DEPENDENCY: "依存",
+                    BOOTSTRAP: "起動時 " + (e.operation || ""),
+                    CONFIG_REFERENCE: "設定参照 " + (e.operation || ""),
+                    SERVICE_DNS: "サービスDNS",
+                    SELECTOR: "ラベル一致",
+                    DECLARES: "コマンド定義",
+                    NEEDS: "先行ジョブ",
+                    ROLE: "ロール",
+                    CHART: "チャート依存",
+                  } as Record<string, string>
+                )[e.kind] ||
+                e.kind),
+          conditional: e.status === "conditional",
+        })),
+      !!g.cfn,
+    ),
+    ...(g.inferred || [])
+      .filter((o) => o.decision !== "rejected" && !o.review_edge)
+      .map((o) => ({
+        a: o.from,
+        b: o.to,
+        kind: "inferred",
+        label: o.operation + " ?",
+        sourceLocation: o.file + ":" + o.line,
+        src:
+          (o.decision === "approved" ? "承認済みの推定 " : "推定 ") +
+          o.file +
+          ":" +
+          o.line,
+        inferred: true,
+      })),
+    ...g.code_operations.map((o) => ({
+      a: o.from,
+      b: o.to,
+      kind: "code",
+      label: o.operation,
+      src: o.source.file + ":" + o.source.operation_line,
+    })),
+  ].filter((e) => g.nodes[e.a] && g.nodes[e.b]);
 }

@@ -8,161 +8,28 @@ from tempfile import TemporaryDirectory
 
 import yaml
 
-from .adapters import ANALYSIS_ERRORS, parse
+from .adapters import ANALYSIS_ERRORS
+from .analysis import analyze_project
 from .assist import prepare
 from .aws import ERRORS, collect, compare
 from .bedrock import enrich, options
-from .discover import discover
 from .providers import NAMES, available, environment, record, select
+from .reconciliation import read_inputs, record_coverage
 from .report import report
+from .workspace import NoAnalysisTargets
 
 
-def analyze_project(
-    base: Path, config: Path | None, *, preview: bool = False, cfn_inputs=None
-) -> dict:
-    settings = yaml.safe_load(config.read_text(encoding="utf-8-sig")) if config else discover(base)
-    if cfn_inputs and isinstance(settings, dict):
-        settings["cfn_inputs"] = cfn_inputs
-    if isinstance(settings, dict) and "repositories" in settings:
-        from .workspace import workspace
-
-        return workspace(base, settings, analyze_single, preview)
-    from .endpoints import correlate
-
-    result = analyze_single(base, settings, preview=preview)
-    correlate(result)
-    return result
-
-
-def analyze_single(base, settings, *, preview=False):
-    from .jobs import analyse_cached
-
-    return analyse_cached(
-        base, settings, preview, lambda: _analyze_single(base, settings, preview=preview)
-    )
-
-
-def _analyze_single(base, settings, *, preview=False):
-    if not isinstance(settings, dict) or set(settings) - {
-        "project",
-        "environment",
-        "roots",
-        "repository",
-        "cfn_inputs",
-    }:
-        raise ValueError("configuration")
-
-    def identifier(value):
-        if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,60}", value):
-            raise ValueError("identifier")
-        return value
-
-    scope = [
-        identifier(settings.get(k, default))
-        for k, default in (("project", "local"), ("repository", "main"), ("environment", "dev"))
-    ]
-    roots = []
-    inputs = {}
-    seen = set()
-    paths = set()
-    if "roots" not in settings or not isinstance(settings["roots"], list):
-        raise ValueError("roots")
-    from .pipeline import extract
-
-    ci, edges, warnings = extract(base, scope)
-    if not settings["roots"] and not ci:
-        raise ValueError("roots")
-    for item in settings["roots"]:
-        if not isinstance(item, dict) or set(item) - {"region", "parameters", "stack_name"} != {
-            "id",
-            "kind",
-            "path",
-        }:
-            raise ValueError("root fields")
-        key = identifier(item["id"])
-        kind = item["kind"]
-        if not isinstance(item["path"], str) or Path(item["path"]).drive:
-            raise ValueError("path")
-        path = (base / item["path"]).resolve()
-        if not path.is_relative_to(base) or key in seen or path in paths:
-            raise ValueError("duplicate or external input")
-        if not ((kind == "cfn" and path.is_file()) or (kind == "terraform" and path.is_dir())):
-            raise ValueError("root type")
-        seen.add(key)
-        paths.add(path)
-        roots.append(("R" + "".join(f"{len(s)}_{s}" for s in scope) + "__" + key, kind, path))
-        if kind == "cfn":
-            uid = roots[-1][0]
-            overrides = settings.get("cfn_inputs", {})
-            custom = overrides.get(uid, {})
-            inputs.update((k, v) for k, v in overrides.items() if k.startswith(uid + "/"))
-            if not isinstance(item.get("parameters", {}), dict) or not isinstance(
-                item.get("region", ""), str
-            ):
-                raise ValueError("root configuration")
-            inputs[uid] = {
-                "stack_name": custom.get("stack_name") or item.get("stack_name"),
-                "account_id": custom.get("account_id"),
-                "region": custom.get("region", item.get("region")),
-                "parameters": {**item.get("parameters", {}), **custom.get("parameters", {})},
-            }
-    roots.sort()
-    try:
-        result = (
-            parse(base, roots, preview=preview, cfn_inputs=inputs)
-            if roots
-            else {
-                "nodes": {},
-                "edges": [],
-                "references": {},
-                "containers": {},
-                "evidence": {},
-                "memberships": [],
-                "stack_references": [],
-                "code_operations": [],
-                "diagnostics": [],
-                "metadata": {
-                    "templates": [],
-                    "roots": [],
-                    "stack_status": {},
-                    "input_formats": {},
-                    "partial": False,
-                },
-                **({"candidates": []} if preview else {}),
-            }
-        )
-    except ANALYSIS_ERRORS:
-        # Keep cross-stack resolution intact by retrying all healthy roots together.
-        valid = []
-        problems = []
-        for root in roots:
-            try:
-                parse(base, [root], cfn_inputs=inputs)
-            except ANALYSIS_ERRORS as error:
-                problems.append(
-                    {
-                        "severity": "warning",
-                        "code": "ROOT_SKIPPED",
-                        "scope": root[0],
-                        "reason": type(error).__name__,
-                    }
-                )
-            else:
-                valid.append(root)
-        if not valid or not problems:
-            raise
-        result = parse(base, valid, preview=preview, cfn_inputs=inputs)
-        result["diagnostics"].extend(problems)
-        result["metadata"]["partial"] = True
-    result["nodes"].update(ci)
-    result["edges"].extend(edges)
-    result["diagnostics"].extend(warnings)
-    if warnings:
-        result["metadata"]["partial"] = True
-    result["metadata"]["scope"] = dict(
-        zip(("project", "repository", "environment"), scope, strict=True)
-    )
-    return result
+def output_allowed(directory: Path, html: bool) -> bool:
+    dest = directory / "architecture.json"
+    if dest.exists():
+        old = json.loads(dest.read_text(encoding="utf-8"))
+        if not isinstance(old, dict) or old.get("generator") != "archscope":
+            return False
+    page = directory / "index.html"
+    if html and page.exists():
+        with page.open(encoding="utf8") as stream:
+            return stream.read(64).startswith("<!doctype html><!-- ArchScope report -->")
+    return True
 
 
 def main(argv=None):
@@ -236,6 +103,12 @@ def main(argv=None):
             from .assist import with_review
 
             result = with_review(result, args.repo.resolve())
+    except NoAnalysisTargets:
+        print(
+            "解析対象を検出できませんでした。リポジトリとルートを確認してください。",
+            file=sys.stderr,
+        )
+        return 1
     except ANALYSIS_ERRORS as exc:
         print("解析失敗:", type(exc).__name__, file=sys.stderr)
         return 1
@@ -255,6 +128,36 @@ def main(argv=None):
             )
         )
         return 0
+    # Validate local files and destinations before any billable request.
+    if args.aws_account and (
+        not re.fullmatch(r"[0-9]{12}", args.aws_account)
+        or not re.fullmatch(r"[a-z]{2}(-[a-z]+)+-[0-9]+", args.region)
+        or not 1 <= args.max_api_calls <= 1000
+    ):
+        return 2
+    try:
+        if args.dot and not args.dot.is_file():
+            return 2
+        if not output_allowed(args.output, bool(args.dot)):
+            return 2
+        args.output.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError):
+        print("出力先を確認してください。", file=sys.stderr)
+        return 1
+    if args.aws_account or args.snapshot:
+        from .mapping import plan_hints
+
+        try:
+            bindings = dict(x.split("=", 1) for x in args.stack)
+            mapping, snap = read_inputs(result["nodes"], args.mapping, args.snapshot, bindings)
+            hints = (
+                plan_hints(json.loads(args.plan_json.read_text(encoding="utf-8-sig")))
+                if args.plan_json
+                else {}
+            )
+        except (OSError, TypeError, ValueError, KeyError, AttributeError, RecursionError):
+            print("照合設定、対応表、Plan、スナップショットを確認してください。", file=sys.stderr)
+            return 2
     if args.ai == "assist":
         try:
             runtime = select(args, env)
@@ -269,28 +172,7 @@ def main(argv=None):
         record(result, runtime)
     if args.aws_account or args.snapshot:
         try:
-            mapping = (
-                json.loads(args.mapping.read_text(encoding="utf-8-sig")) if args.mapping else {}
-            )
-            if (
-                not isinstance(mapping, dict)
-                or set(mapping) - result["nodes"].keys()
-                or not all(isinstance(v, str) and v for v in mapping.values())
-            ):
-                return 2
-            from .mapping import plan_hints
-
-            bindings = dict(x.split("=", 1) for x in args.stack)
-            hints = (
-                plan_hints(json.loads(args.plan_json.read_text(encoding="utf-8-sig")))
-                if args.plan_json
-                else {}
-            )
-            if args.snapshot:
-                from .aws import read_snapshot
-
-                snap = read_snapshot(args.snapshot)
-            else:
+            if snap is None:
                 snap = collect(
                     args.aws_account,
                     args.region,
@@ -300,21 +182,14 @@ def main(argv=None):
                 )
             result["inventory"] = snap
             result["comparison"] = compare(result["nodes"], snap, mapping, bindings, hints)
-            for kind, state in snap["coverage"].items():
-                if state != "complete":
-                    result["diagnostics"].append(
-                        {"severity": "warning", "code": "INCOMPLETE", "scope": kind}
-                    )
+            record_coverage(result, snap)
         except (ValueError, TypeError, OSError, KeyError, AttributeError, *ERRORS) as exc:
             print("AWS照合失敗:", type(exc).__name__, file=sys.stderr)
             return 1
     dest = args.output / "architecture.json"
     try:
-        args.output.mkdir(parents=True, exist_ok=True)
-        if dest.exists():
-            old = json.loads(dest.read_text(encoding="utf-8"))
-            if not isinstance(old, dict) or old.get("generator") != "archscope":
-                return 2
+        if not output_allowed(args.output, bool(args.dot)):
+            return 2
         result["generator"] = "archscope"
         with TemporaryDirectory(dir=args.output) as tmp:
             file = Path(tmp) / dest.name
@@ -324,10 +199,6 @@ def main(argv=None):
             )
             if args.dot:
                 html = args.output / "index.html"
-                if html.exists() and not html.read_text(encoding="utf8").startswith(
-                    "<!doctype html><!-- ArchScope report -->"
-                ):
-                    return 2
                 new = Path(tmp) / "index.html"
                 new.write_text(report(result, args.dot), encoding="utf8")
                 new.replace(html)

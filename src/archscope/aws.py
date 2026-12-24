@@ -3,12 +3,14 @@
 import json
 import re
 from datetime import UTC, datetime
+from itertools import batched
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .catalog import SOURCES, pagination
+from .mapping import normalize_inventory
 
 PARENTS = {
     "AWS::Cognito::UserPoolClient": ("AWS::Cognito::UserPool", "UserPoolId"),
@@ -24,6 +26,18 @@ PARAMS = {
 }
 
 
+def next_page_token(page: dict, seen: set[str], outgoing: str = "NextToken") -> str | None:
+    token = page.get(outgoing)
+    if not token:
+        if page.get("IsTruncated"):
+            raise ValueError("missing token")
+        return None
+    if not isinstance(token, str) or token in seen:
+        raise ValueError("pagination loop")
+    seen.add(token)
+    return token
+
+
 def read_pages(call, service, method, params):
     incoming, outgoing = pagination(service, method)
     seen = set()
@@ -32,14 +46,9 @@ def read_pages(call, service, method, params):
         if service == "cloudfront":
             page = page["DistributionList"]
         yield page
-        token = page.get(outgoing)
+        token = next_page_token(page, seen, outgoing)
         if not token:
-            if page.get("IsTruncated"):
-                raise ValueError("missing token")
             break
-        if not isinstance(token, str) or token in seen:
-            raise ValueError("pagination loop")
-        seen.add(token)
         params = {**params, incoming: token}
 
 
@@ -102,7 +111,39 @@ ARN_KEYS = {
 }
 
 
-def fetch_kind(result, call, kind):
+def _ecs_services(
+    result, call, cluster: str, rows: list[str], conflicts: set[tuple[str, str]]
+) -> bool:
+    """DescribeServices can reorder results and return failures alongside valid services."""
+    complete = True
+    for batch in batched(dict.fromkeys(rows), 10):
+        reply = call("ecs", "describe_services", cluster=cluster, services=list(batch))
+        if reply.get("failures"):
+            complete = False
+        details: dict[str, dict] = {}
+        for service in reply.get("services", []):
+            arn = service.get("serviceArn")
+            if arn in batch and details.setdefault(arn, service) != service:
+                conflicts.add(("AWS::ECS::Service", arn))
+        for arn in batch:
+            detail = details.get(arn)
+            if not detail or ("AWS::ECS::Service", arn) in conflicts:
+                complete = False
+                continue
+            item = project("AWS::ECS::Service", arn, ".", (), "list_services", cluster)
+            for name in ("launchType", "desiredCount", "runningCount", "platformVersion"):
+                if name in detail:
+                    item["properties"][name] = detail[name]
+            if any(
+                x.get("capacityProvider", "").startswith("FARGATE")
+                for x in detail.get("capacityProviderStrategy", [])
+            ):
+                item["properties"]["capacityProvider"] = "FARGATE"
+            result["items"].append(item)
+    return complete
+
+
+def fetch_kind(result, call, kind, conflicts):
     service, method, field, key, attrs = SOURCES[kind]
     params = PARAMS.get(method, {})
     if service == "cloudwatch" and method == "describe_alarms":
@@ -113,7 +154,7 @@ def fetch_kind(result, call, kind):
     complete = True
     if kind in PARENTS:
         p, arg = PARENTS[kind]
-        parents = [i["id"] for i in result["items"] if i["type"] == p]
+        parents = list(dict.fromkeys(i["id"] for i in result["items"] if i["type"] == p))
         complete = result["coverage"].get(p) == "complete"
     for parent in parents:
         args = {**params, arg: parent} if parent else params
@@ -125,6 +166,10 @@ def fetch_kind(result, call, kind):
                 rows = []
             if not isinstance(rows, list):
                 raise TypeError("incomplete page")
+            if service == "ecs" and parent:
+                if not _ecs_services(result, call, parent, rows, conflicts):
+                    complete = False
+                continue
             if field == "Reservations":
                 rows = [x for r in rows for x in r["Instances"]]
             for row in rows:
@@ -136,24 +181,7 @@ def fetch_kind(result, call, kind):
                         and (engine == "docdb") != (service == "docdb")
                     ):
                         continue
-                if service == "ecs" and parent:
-                    details = call("ecs", "describe_services", cluster=parent, services=[row])
-                    if not details.get("services"):
-                        complete = False
-                        continue
-                    detail = details["services"][0]
-                    item = project(kind, row, key, attrs, method, parent)
-                    for name in ("launchType", "desiredCount", "runningCount", "platformVersion"):
-                        if name in detail:
-                            item["properties"][name] = detail[name]
-                    if any(
-                        x.get("capacityProvider", "").startswith("FARGATE")
-                        for x in detail.get("capacityProviderStrategy", [])
-                    ):
-                        item["properties"]["capacityProvider"] = "FARGATE"
-                else:
-                    item = project(kind, row, key, attrs, method, parent)
-                result["items"].append(item)
+                result["items"].append(project(kind, row, key, attrs, method, parent))
     return "complete" if complete else "partial"
 
 
@@ -201,11 +229,13 @@ def collect(account, region, profile=None, limit=1000, session=None, *, stacks=(
 
     if call("sts", "get_caller_identity").get("Account") != account:
         raise ValueError("account mismatch")
+    conflicts = set()
     for kind in SOURCES:
         try:
-            result["coverage"][kind] = fetch_kind(result, call, kind)
+            result["coverage"][kind] = fetch_kind(result, call, kind, conflicts)
         except (*ERRORS, KeyError, TypeError, ValueError, AttributeError) as error:
             result["coverage"][kind] = type(error).__name__
+    normalize_inventory(result, conflicts)
     if stacks:
         result["stacks"] = {}
         for stack in sorted(set(stacks)):
@@ -219,12 +249,17 @@ def collect(account, region, profile=None, limit=1000, session=None, *, stacks=(
                             row.get("PhysicalResourceId")
                             and row.get("ResourceStatus") != "DELETE_COMPLETE"
                         ):
-                            entries[row["LogicalResourceId"]] = [
-                                row["ResourceType"],
-                                row["PhysicalResourceId"],
-                            ]
+                            logical = row["LogicalResourceId"]
+                            resource = [row["ResourceType"], row["PhysicalResourceId"]]
+                            if entries.setdefault(logical, resource) != resource:
+                                # Keep a conflict marker even if a later page repeats the first ID.
+                                entries[logical] = None
+                                result["coverage"]["stack:" + stack] = "conflicting_items"
                 result["stacks"][stack] = entries
-            except (*ERRORS, KeyError, TypeError, ValueError):
+            except (*ERRORS, KeyError, TypeError, ValueError, AttributeError):
+                # Discard partial bindings but retain conflicts to prevent name fallback.
+                if blocked := {key: None for key, value in entries.items() if value is None}:
+                    result["stacks"][stack] = blocked
                 result["coverage"]["stack:" + stack] = "partial"
     for item in result["items"]:
         if (

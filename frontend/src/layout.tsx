@@ -1,8 +1,8 @@
-import ELK from "elkjs/lib/elk.bundled.js";
-import type { ElkNode } from "elkjs/lib/elk-api";
-import type { Graph, Link } from "./main";
+import type { ELK, ElkNode } from "elkjs/lib/elk-api";
+import type { Graph, Link } from "./model";
 import { icons } from "./icons";
-const elk = new ELK();
+// esbuild keeps the module in the single offline bundle. Initialize it on first use.
+let router: Promise<ELK> | undefined;
 type Pos = { x: number; y: number };
 type Frame = Pos & {
   id: string;
@@ -309,6 +309,9 @@ export async function arrange(
     });
   }
   pack(root);
+  const elk = await (router ??= import("elkjs/lib/elk.bundled.js").then(
+    ({ default: Elk }) => new Elk(),
+  ));
   const g = await elk.layout(root);
   const pos: Record<string, Pos> = {},
     paths: Pos[][] = [],

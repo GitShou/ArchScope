@@ -40,6 +40,51 @@ def test_same_names(tmp_path):
         run()
 
 
+@pytest.mark.parametrize("other", ["empty", "broken", "pipeline"])
+def test_workspace_isolates_missing_or_broken_auto_roots(tmp_path, other):
+    good = tmp_path / "good"
+    second = tmp_path / "other"
+    good.mkdir()
+    second.mkdir()
+    (good / "stack.yaml").write_text("Resources: {Store: {Type: 'AWS::S3::Bucket'}}")
+    (second / "README.md").write_text("notes")
+    if other == "broken":
+        (second / "invalid.yaml").write_text("Resources: {Error: {Type: AWS::S3::Bucket")
+    if other == "pipeline":
+        (second / "Dockerfile").write_text("FROM alpine AS build\n")
+    config = tmp_path / "project.yaml"
+    config.write_text("repositories: [{id: good, path: good}, {id: other, path: other}]")
+    data = analyze_project(tmp_path, config)
+    assert "Store" in {n["logical_id"] for n in data["nodes"].values()}
+    if other == "pipeline":
+        assert len(data["nodes"]) == 2
+        assert not data["metadata"].get("partial")
+    else:
+        assert data["metadata"].get("partial")
+        assert len(data["nodes"]) == 1
+        code = "REPOSITORY_EMPTY" if other == "empty" else "REPOSITORY_SKIPPED"
+        assert any(d["scope"] == "other" and d["code"] == code for d in data["diagnostics"])
+
+
+def test_all_empty_and_invalid_explicit_roots_are_distinct(tmp_path):
+    from archscope.workspace import NoAnalysisTargets
+
+    for name in ["good", "empty"]:
+        (tmp_path / name).mkdir()
+    config = tmp_path / "project.yaml"
+    repos = [{"id": name, "path": name} for name in ("good", "empty")]
+    config.write_text(yaml.safe_dump({"repositories": repos}))
+    with pytest.raises(NoAnalysisTargets):
+        analyze_project(tmp_path, config)
+    (tmp_path / "good" / "stack.yml").write_text("Resources: {X: {Type: 'AWS::S3::Bucket'}}")
+    for invalid in [[], "wrong", [{"id": "app", "kind": "cfn", "path": "absent.yaml"}]]:
+        repos[1]["roots"] = invalid
+        config.write_text(yaml.safe_dump({"repositories": repos}))
+        with pytest.raises(ValueError) as error:
+            analyze_project(tmp_path, config)
+        assert not isinstance(error.value, NoAnalysisTargets)
+
+
 def test_multi_cloud(monkeypatch):
     targets = [
         {"account": digit * 12, "region": region, "mapping": {"server": "i-1"}}

@@ -14,7 +14,7 @@ from botocore.exceptions import NoCredentialsError
 from .assist import assist
 from .aws import ERRORS
 from .bedrock_check import explain, https_check
-from .limits import metered
+from .limits import Usage, metered
 
 
 def endpoint(url, region):
@@ -86,6 +86,7 @@ class Runtime:
         self.input_rate, self.output_rate, self.limit = prices(args)
         self.check_cancel = None
         self.calls = 0
+        self.usage = Usage()
 
     def converse(self, *, modelId, messages, inferenceConfig, plan=False):
         if self.calls or modelId != self.model:
@@ -120,7 +121,6 @@ class Runtime:
         if self.check_cancel:
             self.check_cancel()
         self.operation = "Converse"
-        self.calls += 1
         return metered(
             self,
             maximum,
@@ -176,3 +176,4 @@ def enrich(result, runtime, intent=()):
             }
         )
         result["ai_usage"] = {"api_attempts": runtime.calls}
+    runtime.usage.report(result["ai_usage"], metered=runtime.metered)

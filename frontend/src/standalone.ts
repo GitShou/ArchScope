@@ -1,5 +1,5 @@
-import type { Graph, Link } from "./main";
-import type { Edit } from "./edit";
+import type { Graph, Link } from "./model";
+import type { Edit } from "./editModel";
 import type { Projection } from "./share";
 
 export type View = {
@@ -48,6 +48,8 @@ function statuses(rows?: Graph["comparison"]) {
   }));
 }
 
+const startupOperations = new Set(["EFS", "S3", "RDS", "cfn-init", "SSM"]);
+
 // Copy display fields explicitly. Do not serialize the input graph, settings or inventory.
 export function localGraph(g: Graph): Graph {
   const nodes = Object.fromEntries(
@@ -77,6 +79,14 @@ export function localGraph(g: Graph): Graph {
           stack_id: n.stack_id,
           state: n.state,
           instance_count: n.instance_count,
+          bootstrap: n.bootstrap && {
+            operations: n.bootstrap.operations.filter((op) =>
+              startupOperations.has(op),
+            ),
+            line: Number.isSafeInteger(n.bootstrap.line)
+              ? n.bootstrap.line
+              : undefined,
+          },
           expected,
           source: { template: n.source?.template || "", line: n.source?.line },
           annotation: n.annotation?.label
@@ -172,12 +182,15 @@ export function sharedSnapshot(
   return {
     dark,
     graph: { nodes, edges: [], code_operations: [], diagnostics: [] },
-    sharedLinks: projection.edges.map(({ from, to, label, inferred }) => ({
-      a: from,
-      b: to,
-      label,
-      inferred,
-    })),
+    sharedLinks: projection.edges.map(
+      ({ from, to, label, conditional, inferred }) => ({
+        a: from,
+        b: to,
+        label,
+        conditional,
+        inferred,
+      }),
+    ),
   };
 }
 

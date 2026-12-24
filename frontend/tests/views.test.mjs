@@ -14,6 +14,26 @@ assert.deepEqual(ids(7),["1","3"])
 })
 
 import {overview} from "../src/views.ts"
+import {detail} from "../src/levels.ts"
+
+test("automatic and level-one summary IDs survive changes in group order", () => {
+  const all = Array.from({length: 252}, (_, i) => ({
+    id: "r" + i, logical_id: i ? "worker" : "server",
+    type: i ? "AWS::Lambda::Function" : "AWS::EC2::Instance",
+  }));
+  const data = rows => ({nodes: Object.fromEntries(rows.map(row => [row.id, row])), lines: []});
+  const before = overview(data(all), "");
+  const after = overview(data(all), "worker");
+  const [server, worker] = Object.keys(before.nodes);
+  assert.equal(after.nodes[server], undefined);
+  assert.deepEqual(Object.keys(after.nodes), [worker]);
+  assert.equal(overview(data(all.slice(2)), "").summary, false);
+  const summary = detail(data(all), 1);
+  const reordered = detail(data([...all].reverse()), 1);
+  assert.deepEqual(summary.nodes, reordered.nodes);
+  assert.equal(before.nodes["aggregate-0"], undefined);
+  assert.equal(summary.nodes["summary:0"], undefined);
+});
 test("10k resources collapse and drill down",()=>{
 const nodes=Object.fromEntries(Array.from({length:10000},(_,i)=>[i,{id:String(i),logical_id:"job"+i,type:i%2?"AWS::Lambda::Function":"AWS::S3::Bucket"}]))
 const lines=Array.from({length:50000},(_,i)=>({a:String(i%10000),b:String((i+1)%10000),conditional:true}))

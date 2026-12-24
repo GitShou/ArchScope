@@ -1,12 +1,15 @@
 """Explicit HTTPS snapshots from public GitHub or company GitLab. No checkout, project hooks or builds."""
 
+import errno
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
+from time import sleep
 from urllib.parse import urlsplit
 
 URL = r"https://github\.com/[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,99}"
@@ -100,6 +103,8 @@ def run_git(root, *args, out=None, gitlab=False):
             "-c",
             "core.longpaths=true",
             "-c",
+            "maintenance.auto=false",
+            "-c",
             "core.hooksPath=" + os.devnull,
             "-c",
             "http.followRedirects=false",
@@ -181,6 +186,19 @@ def export(archive, base):
                 f.write(z.read(item))
 
 
+def _rename_cache(source: Path, destination: Path) -> None:
+    """Allow transient Windows file handles to close without repeating a fetch."""
+    for delay in (0.025, 0.05, 0.1):
+        try:
+            source.rename(destination)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            sleep(delay)
+    source.rename(destination)
+
+
 def sync(root, url, branch, commit, *, gitlab=False):
     if gitlab:
         url = gitlab_url(url)
@@ -196,12 +214,41 @@ def sync(root, url, branch, commit, *, gitlab=False):
     url = url.removesuffix(".git") + ".git"
     cache = root / hashlib.sha256(url.encode()).hexdigest()
     cache.mkdir(exist_ok=True, parents=True)
-    bare = cache / "mirror.git"
+    # Windows can reject a long cwd before Git reads core.longpaths. Git itself
+    # also limits --git-dir. Keep snapshots and the persistent mirror in cache.
+    if os.name == "nt" and len(str(cache.absolute()).encode("utf-16-le")) // 2 > 220:
+        with tempfile.TemporaryDirectory(prefix="archscope-") as temp:
+            work = Path(temp)
+            if len(str(work).encode("utf-16-le")) // 2 > 220:
+                raise OSError(errno.ENAMETOOLONG, "Git working directory")
+            bare, local = cache / "mirror.git", work / "mirror.git"
+            if bare.exists():
+                shutil.copytree(bare, local, symlinks=True)
+            result = _snapshot(work, cache, url, branch, commit, gitlab)
+            # Publish only a completed update, including across Windows volumes.
+            with tempfile.TemporaryDirectory(dir=cache) as stage:
+                updated = Path(stage) / "updated"
+                previous = Path(stage) / "previous"
+                shutil.move(str(local), str(updated))
+                if bare.exists():
+                    _rename_cache(bare, previous)
+                try:
+                    _rename_cache(updated, bare)
+                except OSError:
+                    if previous.exists():
+                        _rename_cache(previous, bare)
+                    raise
+            return result
+    return _snapshot(cache, cache, url, branch, commit, gitlab)
+
+
+def _snapshot(work, cache, url, branch, commit, gitlab):
+    bare = work / "mirror.git"
     network = {"gitlab": True} if gitlab else {}
     if not bare.exists():
-        with tempfile.TemporaryDirectory(dir=cache) as temp:
+        with tempfile.TemporaryDirectory(dir=work) as temp:
             run_git(Path(temp), "clone", "--bare", "--no-tags", "--", url, "mirror.git", **network)
-            (Path(temp) / "mirror.git").rename(bare)
+            _rename_cache(Path(temp) / "mirror.git", bare)
     else:
         run_git(bare, "fetch", "--no-tags", url, "+refs/heads/*:refs/heads/*", "--prune", **network)
     ref = "refs/heads/" + branch
@@ -229,5 +276,5 @@ def sync(root, url, branch, commit, *, gitlab=False):
             tree = Path(folder) / "tree"
             tree.mkdir()
             export(archive, tree)
-            tree.rename(dest)
+            _rename_cache(tree, dest)
     return dest, sha

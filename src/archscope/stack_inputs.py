@@ -13,7 +13,7 @@ from botocore.exceptions import ClientError
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from .aws import ERRORS
+from .aws import ERRORS, next_page_token
 from .cfn import sensitive_parameter, valid_parameter
 from .cloud import Target
 
@@ -307,6 +307,7 @@ def _read_tree(client, target: StackBatch, limit: int):
         if not target.nested:
             continue
         page: dict[str, str] = {}
+        tokens: set[str] = set()
         while True:
             try:
                 response = call(client.list_stack_resources, StackName=arn, **page)
@@ -331,9 +332,16 @@ def _read_tree(client, target: StackBatch, limit: int):
                 records[arn].children.append(logical)
                 if child not in seen:
                     todo.append(child)
-            if not response.get("NextToken"):
+            try:
+                token = next_page_token(response, tokens)
+            except ValueError:
+                warnings.append(
+                    f"{name} の子スタック一覧でページ送りに異常があり、取得を中断しました"
+                )
                 break
-            page = {"NextToken": response["NextToken"]}
+            if not token:
+                break
+            page = {"NextToken": token}
     for arn, record in records.items():
         name = record.name
         if name in parents and arn != name:

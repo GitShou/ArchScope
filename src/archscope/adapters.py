@@ -55,37 +55,60 @@ def parse(base, roots, *, preview=False, cfn_inputs=None):
         from .tf_dependencies import supplement
 
         supplement(base, graph, result)
+        # A missing local module can be created or repaired outside the cache
+        # walk. Remote modules are intentionally left unresolved by this tool.
+        if any(
+            d["code"] in {"TERRAFORM_MODULE_UNAVAILABLE", "TERRAFORM_MODULE_PATH"}
+            for d in result["diagnostics"]
+        ):
+            result["metadata"]["partial"] = True
 
-    result["code_operations"] = list(operations(base, graph))
+    index = environment_references(graph)
+    result["code_operations"] = list(operations(base, graph, index))
     if preview:
         from .assist import candidates
 
-        result["candidates"] = list(candidates(base, graph, result["code_operations"]))
+        result["candidates"] = list(candidates(base, graph, result["code_operations"], index))
     return result
 
 
-def operations(base, graph):
-    for r in graph.resources.values():
-        if r.type != "AWS::Lambda::Function" or r.condition_state != "true":
+def environment_references(graph) -> dict[str, list]:
+    """Index shared Lambda bindings, leaving confirmation and suggestions independent."""
+    index: dict[str, list] = {
+        r.id: []
+        for r in graph.resources.values()
+        if r.type == "AWS::Lambda::Function" and r.condition_state == "true"
+    }
+    if not index:
+        return index
+    for ref in graph.references.values():
+        if (
+            ref.source_entity in index
+            and ref.status == "resolved"
+            and len(ref.resolved_target_ids) == 1
+            and (
+                ref.path[-3:-1] == ("Environment", "Variables")
+                or ref.path[-4:-1] == ("environment", 0, "variables")
+            )
+        ):
+            index[ref.source_entity].append(ref)
+    return index
+
+
+def operations(base, graph, index=None):
+    if index is None:
+        index = environment_references(graph)
+    for source_id, refs in index.items():
+        if not refs:
             continue
+        r = graph.resources[source_id]
         props = r.evaluated_properties
         handler = props.property("Handler") or props.property("handler")
         if not handler:
             continue
         for key, op, source in calls(base, handler.value):
-            for ref in graph.references.values():
-                if (
-                    ref.source_entity != r.id
-                    or ref.status != "resolved"
-                    or len(ref.resolved_target_ids) != 1
-                ):
-                    continue
-                if ref.path[-3:] != ("Environment", "Variables", key) and ref.path[-4:] != (
-                    "environment",
-                    0,
-                    "variables",
-                    key,
-                ):
+            for ref in refs:
+                if ref.path[-1] != key:
                     continue
                 dest = graph.resources.get(ref.resolved_target_ids[0])
                 if (

@@ -3,7 +3,10 @@
 from pathlib import Path
 
 from .adapters import ANALYSIS_ERRORS
-from .discover import discover
+
+
+class NoAnalysisTargets(ValueError):
+    """Auto-discovery found neither an IaC root nor another supported input."""
 
 
 def tag(graph, repo):
@@ -97,9 +100,15 @@ def workspace(base: Path, settings, analyze, preview, *, registered=None):
             "repository": name,
             "cfn_inputs": settings.get("cfn_inputs", {}),
         }
-        cfg["roots"] = item["roots"] if "roots" in item else discover(directory)["roots"]
+        if "roots" in item:
+            cfg["roots"] = item["roots"]
         try:
             graph = analyze(directory, cfg, preview=preview)
+        except NoAnalysisTargets as exc:
+            if "roots" in item:
+                raise ValueError("roots") from exc
+            problems.append({"severity": "warning", "code": "REPOSITORY_EMPTY", "scope": name})
+            continue
         except ANALYSIS_ERRORS as exc:
             problems.append(
                 {
@@ -118,7 +127,9 @@ def workspace(base: Path, settings, analyze, preview, *, registered=None):
         else:
             merge(combined, graph)
     if combined is None:
-        raise ValueError("empty project")
+        if all(d["code"] == "REPOSITORY_EMPTY" for d in problems):
+            raise NoAnalysisTargets("empty project")
+        raise ValueError("no usable repository")
     meta = combined["metadata"]
     meta["scope"].pop("repository")
     meta["repositories"] = sorted(sources)
