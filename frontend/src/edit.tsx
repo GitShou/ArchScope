@@ -1,42 +1,37 @@
-import { useState, useEffect, useRef } from "react";
+import { useState } from "react";
 import type { Graph, Link } from "./model";
-import { openEditStore, restore, serialize } from "./editsFile";
+import { restore, serialize } from "./editsFile";
+import { useEditSession } from "./editSession";
 import {
   clear,
+  groupCards,
+  hideCards,
   legacyKey,
   linkKey,
   muteKeys,
   type Edit,
   type Pos,
 } from "./editModel";
-export function useEdits(scope: string, depth = "4", embedded?: Edit | null) {
-  const memory = useRef(new Map<string, Edit>());
-  const [steps, store] = useState<Edit[]>([embedded || clear]);
-  const [index, go] = useState(0);
-  const storage = useRef<ReturnType<typeof openEditStore> | null>(null);
-  const [error, warn] = useState("");
+
+function downloadEdits(data: Edit) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(
+    new Blob([serialize(data)], { type: "application/json" }),
+  );
+  a.download = "archscope-edits.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+export function useEdits(
+  scope: string,
+  depth = "4",
+  embedded?: Edit | null,
+  server = false,
+) {
+  const session = useEditSession(scope, embedded, server);
+  const { data, update, move, ready, state } = session;
   const [fileError, report] = useState(false);
-  useEffect(() => {
-    storage.current = null;
-    warn("");
-    if (embedded !== undefined) {
-      store([memory.current.get(scope) || embedded || clear]);
-      go(0);
-      return;
-    }
-    let next = clear;
-    try {
-      storage.current = openEditStore(scope);
-      next = storage.current.data ?? clear;
-    } catch {
-      warn(
-        "保存済みの編集を読み込めません。元のデータを保護するため、変更は保存されません。",
-      );
-    }
-    store([next]);
-    go(0);
-  }, [scope, embedded]);
-  const data = steps[index];
   const activePins =
     depth === "4" ? data.pins : data.levels?.[depth] || clear.pins;
   function savePins(pins: Record<string, Pos>) {
@@ -44,78 +39,152 @@ export function useEdits(scope: string, depth = "4", embedded?: Edit | null) {
       depth === "4" ? { pins } : { levels: { ...data.levels, [depth]: pins } },
     );
   }
-  function save(x: Edit) {
-    if (embedded !== undefined) {
-      memory.current.set(scope, x);
-      return;
-    }
-    if (storage.current?.scope !== scope) return;
-    try {
-      storage.current.save(x);
-      warn("");
-    } catch {
-      warn("ブラウザーに保存できません。");
-    }
-  }
-  function update(change: Partial<Edit>) {
-    const next = { ...data, ...change };
-    const history = [...steps.slice(0, index + 1), next].slice(-51);
-    store(history);
-    go(history.length - 1);
-    save(next);
-  }
-  function move(delta: number) {
-    go(index + delta);
-    save(steps[index + delta]);
-  }
   const groups = data.groups || [];
-  function read(nextScope: string, initial?: Edit | null) {
-    if (nextScope === scope) return data;
-    if (initial !== undefined)
-      return memory.current.get(nextScope) || initial || clear;
-    try {
-      return openEditStore(nextScope).data ?? clear;
-    } catch {
-      return undefined;
-    }
-  }
-  function tools(g: Graph, lines: Link[], id: string) {
+  const failed =
+    state === "write_failed" ||
+    state === "load_failed" ||
+    state === "legacy_failed";
+  const status = (failed || session.failedElsewhere) && (
+    <div className="edit-warning" role="alert">
+      {session.failedElsewhere && (
+        <p>
+          別の図に未保存の変更があります。元の図に戻って編集内容を保存してください。
+        </p>
+      )}
+      {state === "load_failed" &&
+        "編集を読み込めません。保存済みの内容を保護するため編集を停止しました。"}
+      {state === "legacy_failed" && (
+        <>
+          このブラウザーの編集を読み込めません。元のデータはそのまま残り、次の変更からサーバーに保存されます。
+          <button onClick={session.skipLegacy}>
+            ブラウザーの編集を使わずに開く
+          </button>
+        </>
+      )}
+      {state === "write_failed" && (
+        <>
+          編集を保存できません。別の画面で更新されたか、接続または入力に問題があります。変更をファイルに保存してから読み直してください。
+          <button onClick={() => downloadEdits(data)}>
+            未保存の編集を保存
+          </button>
+        </>
+      )}
+      {failed && <button onClick={session.retry}>編集を再読み込み</button>}
+    </div>
+  );
+  function tools(g: Graph, lines: Link[], ids: string[], deselect: () => void) {
+    const [id] = ids;
     const n = g.nodes[id];
+    const multi = ids.length > 1;
+    const canGroup =
+      multi &&
+      ids.every(
+        (key) => !g.nodes[key].manualGroup && !key.startsWith("group-"),
+      );
+    function makeGroup(form: HTMLFormElement, members: string[]) {
+      const name = String(new FormData(form).get("title") || "").trim();
+      const next = groupCards(
+        data,
+        members,
+        name,
+        "group-" + crypto.randomUUID(),
+      );
+      if (!next) {
+        const title = form.elements.namedItem("title") as HTMLInputElement;
+        title.setCustomValidity(
+          "未使用のグループ名と未所属の項目を2件以上指定してください。",
+        );
+        title.reportValidity();
+        title.setCustomValidity("");
+        return;
+      }
+      update({ groups: next });
+      form.reset();
+    }
+    function unpin() {
+      const pins = { ...activePins };
+      for (const key of ids) delete pins[key];
+      savePins(pins);
+    }
+    function hide() {
+      update({ hidden: hideCards(data, ids) });
+      deselect();
+    }
+    if (!ready) return null;
     return (
-      <details className="edits">
-        <summary>図を編集</summary>
+      <details className="edits" key={scope}>
+        <summary>
+          <span>図を編集</span>
+          {multi && <strong> ・ {ids.length} 件選択</strong>}
+        </summary>
         <section>
           <p>
-            {embedded === undefined
-              ? "ドラッグで位置を固定します。変更はこのブラウザーの図に保存されます。"
-              : "変更は元のHTMLに保存されません。編集内容の移行から配置を保存できます。"}
+            Ctrl または Shift
+            を押しながらクリックすると複数選択できます。選択したカードをドラッグするとまとめて移動します。
           </p>
-          {error && <p role="alert">{error}</p>}
-          <button disabled={!index} onClick={() => move(-1)}>
+          <p>
+            {embedded !== undefined
+              ? "変更は元のHTMLに保存されません。編集内容の移行から配置を保存できます。"
+              : server
+                ? "変更はこのプロジェクトの図に自動保存されます。"
+                : "ドラッグで位置を固定します。変更はこのブラウザーの図に保存されます。"}
+          </p>
+          {session.legacy && (
+            <p>
+              このブラウザーの編集を表示しています。次の変更からサーバーに保存します。
+            </p>
+          )}
+          {state === "saving" && <p role="status">編集を保存中…</p>}
+          {session.error && <p role="alert">{session.error}</p>}
+          <button disabled={!session.canUndo} onClick={() => move(-1)}>
             元に戻す
           </button>
-          <button disabled={index === steps.length - 1} onClick={() => move(1)}>
+          <button disabled={!session.canRedo} onClick={() => move(1)}>
             やり直す
           </button>
           <button onClick={() => update(clear)}>全編集を解除</button>
+          {multi && (
+            <div className="edit-selection">
+              <strong>{ids.length} 件を選択中</strong>
+              <button onClick={deselect}>選択を解除</button>
+              <p>
+                {ids
+                  .slice(0, 5)
+                  .map((key) => g.nodes[key].logical_id)
+                  .join("、")}
+                {ids.length > 5 && " ほか"}
+              </p>
+              <button onClick={hide}>まとめて非表示</button>
+              {ids.some((key) => activePins[key]) && (
+                <button onClick={unpin}>まとめて固定を解除</button>
+              )}
+              {canGroup ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    makeGroup(e.currentTarget, ids);
+                  }}
+                >
+                  <input
+                    required
+                    name="title"
+                    aria-label="選択した項目のグループ名"
+                    maxLength={40}
+                    placeholder="未使用のグループ名"
+                  />
+                  <button>選択をグループ化</button>
+                </form>
+              ) : (
+                <p>未所属の項目だけを選ぶとグループ化できます。</p>
+              )}
+            </div>
+          )}
           <details>
             <summary>編集内容の移行</summary>
             <p>
               内部IDや手動の名称を含みます。同じ構成図で使用してください。読み込むと現在の編集を置き換えます。元に戻す操作が可能です。
             </p>
-            <button
-              onClick={() => {
-                const a = document.createElement("a");
-                a.href = URL.createObjectURL(
-                  new Blob([serialize(data)], { type: "application/json" }),
-                );
-                a.download = "archscope-edits.json";
-                a.click();
-                setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-              }}
-            >
-              編集を保存
-            </button>
+            <button onClick={() => downloadEdits(data)}>編集を保存</button>
             <label>
               編集を読み込む
               <input
@@ -172,27 +241,10 @@ export function useEdits(scope: string, depth = "4", embedded?: Edit | null) {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                const form = new FormData(e.currentTarget),
-                  name = String(form.get("title") || "").trim(),
-                  members = form.getAll("member").map(String);
-                if (
-                  name &&
-                  members.length >= 2 &&
-                  !groups.some((g) => g.name === name)
-                ) {
-                  update({
-                    groups: [
-                      ...groups,
-                      {
-                        name,
-                        members,
-                        id: "group-" + crypto.randomUUID(),
-                        closed: false,
-                      },
-                    ],
-                  });
-                  e.currentTarget.reset();
-                }
+                makeGroup(
+                  e.currentTarget,
+                  new FormData(e.currentTarget).getAll("member").map(String),
+                );
               }}
             >
               <input
@@ -236,7 +288,7 @@ export function useEdits(scope: string, depth = "4", embedded?: Edit | null) {
               </button>
             </div>
           ))}
-          {n?.type.startsWith("External::Manual") && (
+          {!multi && n?.type.startsWith("External::Manual") && (
             <button
               onClick={() => {
                 const external = { ...data.external };
@@ -254,23 +306,11 @@ export function useEdits(scope: string, depth = "4", embedded?: Edit | null) {
               外部システムを削除
             </button>
           )}
-          {n && !n.type.startsWith("Manual::") && (
+          {!multi && n && !n.type.startsWith("Manual::") && (
             <>
               <h3>{n.logical_id}</h3>
-              <button onClick={() => update({ hidden: [...data.hidden, id] })}>
-                選択を非表示
-              </button>
-              {activePins[id] && (
-                <button
-                  onClick={() => {
-                    const pins = { ...activePins };
-                    delete pins[id];
-                    savePins(pins);
-                  }}
-                >
-                  固定を解除
-                </button>
-              )}
+              <button onClick={hide}>選択を非表示</button>
+              {activePins[id] && <button onClick={unpin}>固定を解除</button>}
               <p>手動接続を追加</p>
               <select
                 aria-label="手動接続先"
@@ -327,10 +367,15 @@ export function useEdits(scope: string, depth = "4", embedded?: Edit | null) {
     );
   }
   return {
-    read,
+    status,
+    available: session.available,
+    loading: session.loading,
+    ready,
+    read: session.read,
+    prepare: session.prepare,
     data,
     tools,
     pins: activePins,
-    pin: (id: string, p: Pos) => savePins({ ...activePins, [id]: p }),
+    pin: (pins: Record<string, Pos>) => savePins({ ...activePins, ...pins }),
   };
 }

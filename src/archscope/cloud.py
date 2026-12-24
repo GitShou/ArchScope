@@ -46,6 +46,7 @@ class CfnInput(BaseModel):
 
 
 class Options(Target):
+    verify_on_run: bool | None = Field(default=None, strict=True)
     preview_digest: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
     cfn_inputs: dict[str, CfnInput] = Field(default_factory=dict, max_length=200)
     cache_minutes: int = Field(default=0, ge=0, le=1440)

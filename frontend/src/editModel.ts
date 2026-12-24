@@ -1,4 +1,5 @@
 import type { Graph, Link } from "./model";
+import type { Resource } from "./resourceFilter";
 export type Pos = { x: number; y: number };
 export type Edit = {
   pins: Record<string, Pos>;
@@ -18,6 +19,51 @@ export const clear: Edit = {
   external: {},
   groups: [],
 };
+
+export type EditHistory = { steps: Edit[]; index: number };
+
+export function recordEdit(
+  history: EditHistory,
+  change: Partial<Edit>,
+): EditHistory {
+  const next = { ...history.steps[history.index], ...change };
+  const steps = [...history.steps.slice(0, history.index + 1), next].slice(-51);
+  return { steps, index: steps.length - 1 };
+}
+export function stepEdit(history: EditHistory, delta: number) {
+  const index = history.index + delta;
+  return history.steps[index] ? { ...history, index } : history;
+}
+
+// Keep the first card as the traversal root in the impact diagram.
+export function selectCards(ids: string[], id: string, extend: boolean) {
+  if (!extend) return [id];
+  return ids.includes(id) ? ids.filter((key) => key !== id) : [...ids, id];
+}
+
+export function hideCards(data: Edit, ids: string[]) {
+  return [...new Set([...data.hidden, ...ids])];
+}
+
+export function groupCards(
+  data: Edit,
+  ids: string[],
+  name: string,
+  id: string,
+) {
+  const groups = data.groups ?? [];
+  const selected = new Set(ids);
+  if (
+    !name ||
+    selected.size < 2 ||
+    ids.some((key) => key.startsWith("group-")) ||
+    groups.some(
+      (g) => g.name === name || g.members.some((key) => selected.has(key)),
+    )
+  )
+    return;
+  return [...groups, { name, id, members: [...selected], closed: false }];
+}
 
 export const legacyKey = (x: Link) => JSON.stringify([x.a, x.b, x.label]);
 
@@ -46,7 +92,12 @@ export function isMuted(muted: Set<string>, line: Link) {
   return muted.has(linkKey(line)) || muted.has(legacyKey(line));
 }
 
-export function applyEdits(g: Graph, lines: Link[], data: Edit) {
+export function applyEdits(
+  g: Graph,
+  lines: Link[],
+  data: Edit,
+  allowsService?: (n: Resource) => boolean,
+) {
   if (
     !data.hidden.length &&
     !data.muted.length &&
@@ -61,7 +112,7 @@ export function applyEdits(g: Graph, lines: Link[], data: Edit) {
   }
   const hidden = new Set(data.hidden);
   const muted = new Set(data.muted);
-  const nodes = Object.fromEntries(
+  const nodes: Record<string, Resource> = Object.fromEntries(
     Object.entries(g.nodes).filter(([id]) => !hidden.has(id)),
   );
   for (const [id, name] of Object.entries(data.external || {})) {
@@ -77,14 +128,21 @@ export function applyEdits(g: Graph, lines: Link[], data: Edit) {
   for (const group of data.groups || []) {
     const members = group.members.filter((id) => nodes[id]);
     if (group.closed && members.length) {
+      const groupedTypes: string[] = [];
       for (const id of members) {
-        mapped.set(id, group.id);
+        const node = nodes[id];
+        // Only a visible member may contribute a connection to the group.
+        if (node && (!allowsService || allowsService(node))) {
+          groupedTypes.push(node.type);
+          mapped.set(id, group.id);
+        }
         delete nodes[id];
       }
-      if (!hidden.has(group.id))
+      if (groupedTypes.length && !hidden.has(group.id))
         nodes[group.id] = {
           id: group.id,
-          logical_id: group.name + " (" + members.length + ")",
+          logical_id: group.name + " (" + groupedTypes.length + ")",
+          groupedTypes,
           type: "Manual::Group::Group",
           source: { template: "手動グループ" },
         };

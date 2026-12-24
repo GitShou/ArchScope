@@ -99,7 +99,9 @@ export function overview(
   input: { nodes: Graph["nodes"]; lines: Link[] },
   query: string,
   nearby = false,
-  matchesSelection?: (node: Graph["nodes"][string]) => boolean,
+  matchesSelection?: ((node: Graph["nodes"][string]) => boolean) & {
+    allowsService?: (node: Graph["nodes"][string]) => boolean;
+  },
 ) {
   const q = query.trim().toLowerCase();
   const active = !!q || !!matchesSelection;
@@ -123,7 +125,11 @@ export function overview(
       if (matches.has(b) && !matches.has(a)) neighbors.add(a);
     }
     for (const id of neighbors)
-      if (input.nodes[id]) entries.push(input.nodes[id]);
+      if (
+        input.nodes[id] &&
+        matchesSelection?.allowsService?.(input.nodes[id]) !== false
+      )
+        entries.push(input.nodes[id]);
   }
   const total = entries.length;
   if (total <= 250) {

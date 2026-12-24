@@ -1,312 +1,465 @@
 import { useEffect, useRef, useState } from "react";
 import { request } from "./settings";
-type Repo = {
-  id: string;
-  path: string;
-  url: string;
-  gitlab?: boolean;
-  branch: string;
-  commit: string;
-  revision?: string;
+import { PrimaryAwsFields } from "./PrimaryAwsFields";
+import { ProjectDashboard, type ProjectAction } from "./ProjectDashboard";
+import { RepositoryEditor } from "./RepositoryEditor";
+import {
+  folderName,
+  idError,
+  newSource,
+  nextRepoId,
+  projectDraft,
+  projectEndpoint,
+  projectError,
+  projectUrl,
+  savePayload,
+  type Catalog,
+  type DraftSource,
+  type ProjectSettings,
+  type SavedProject,
+} from "./projectForm";
+import "./projects.css";
+
+type Page = "dashboard" | "new" | "edit" | "import" | "duplicate" | "delete";
+const titles: Record<Page, string> = {
+  dashboard: "プロジェクト",
+  new: "新規プロジェクト",
+  edit: "プロジェクトの編集",
+  import: "インポート設定の確認",
+  duplicate: "プロジェクトの複製",
+  delete: "プロジェクトの削除",
 };
-type Project = { id: string; repositories: Repo[] };
-const initial = (): Repo => ({
-  id: "main",
-  path: "",
-  url: "",
-  branch: "main",
-  commit: "",
-});
-const url = (id: string) => "/p/" + encodeURIComponent(id) + "/";
-type Catalog = {
-  workspace: string;
-  projects: Project[];
-  launcher: boolean;
-  picker: boolean;
-  gitlab: boolean;
-};
+function message(error: unknown) {
+  const text = error instanceof Error ? error.message : "";
+  return !text || text.includes("[object Object]")
+    ? "プロジェクトの設定内容を確認してください。"
+    : text;
+}
+async function downloadSettings(project: SavedProject) {
+  const data = await request<ProjectSettings>(
+    projectEndpoint(project, "export"),
+  );
+  const link = document.createElement("a");
+  const blob = new Blob([JSON.stringify(data, null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  link.href = url;
+  link.download = "archscope-" + project.id + ".json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function Projects({ close }: { close?: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const [list, set] = useState<Catalog>();
-  const [item, edit] = useState<Project>({ id: "", repositories: [initial()] });
-  const [existing, lock] = useState(false);
-  const [busy, wait] = useState(false);
-  const [error, alert] = useState("");
-  useEffect(() => {
-    ref.current?.showModal();
-    request<Catalog>("projects")
-      .then(set)
-      .catch((e) => alert(String(e)));
-  }, []);
-  const remote = item.repositories.some((x) => x.url);
-  function update(i: number, patch: Partial<Repo>) {
-    edit({
-      ...item,
-      repositories: item.repositories.map((r, j) =>
-        i === j ? { ...r, ...patch } : r,
-      ),
-    });
+  const dialog = useRef<HTMLDialogElement>(null);
+  const chooser = useRef<HTMLInputElement>(null);
+  const [catalog, setCatalog] = useState<Catalog>();
+  const [page, setPage] = useState<Page>("new");
+  const [form, setForm] = useState(() => projectDraft());
+  const [busy, wait] = useState("");
+  const [error, warn] = useState("");
+  const [copyId, setCopyId] = useState("");
+  const [notice, setNotice] = useState("");
+  const active = location.pathname.match(/^\/p\/([A-Za-z0-9_-]+)\//)?.[1] ?? "";
+  const current = catalog?.projects.find((p) => p.id === form.id);
+  const existing = page === "edit";
+  const editing = existing || page === "new" || page === "import";
+  const remote = form.repositories.some((r) => r.connection !== "local");
+  const locked = !!busy || !catalog;
+
+  function show(next: Page, project?: SavedProject) {
+    setForm(projectDraft(project));
+    setCopyId("");
+    setPage(next);
+    warn("");
+    setNotice("");
+    if (dialog.current) dialog.current.scrollTop = 0;
+    else window.scrollTo(0, 0);
   }
-  const [picking, setPicking] = useState(false);
-  async function pick(i: number) {
-    setPicking(true);
-    alert("");
+  async function perform(status: string, run: () => Promise<void>) {
+    wait(status);
+    warn("");
+    setNotice("");
     try {
+      await run();
+    } catch (e) {
+      warn(message(e));
+    } finally {
+      wait("");
+    }
+  }
+  async function refresh() {
+    const list = await request<Catalog>("projects");
+    setCatalog(list);
+    show(list.projects.length ? "dashboard" : "new");
+  }
+  useEffect(() => {
+    dialog.current?.showModal();
+    void perform("プロジェクトを読み込み中…", refresh);
+  }, []);
+
+  function changeSource(i: number, source: DraftSource, picked = false) {
+    setForm({
+      ...form,
+      id: picked && !form.id ? folderName(source.path) : form.id,
+      repositories: form.repositories.map((row, j) => (i === j ? source : row)),
+    });
+    warn("");
+  }
+  function pick(i: number) {
+    return perform("Windows の画面でフォルダーを選択してください", async () => {
       const { path } = await request<{ path: string }>(
         "projects/folder",
         "POST",
       );
-      if (!path) return;
-      const name = path.split(/[\\/]/).pop() || "";
-      edit({
-        id: item.id || (/^[A-Za-z][\w-]{0,59}$/.test(name) ? name : ""),
-        repositories: item.repositories.map((r, j) =>
-          i === j ? { ...r, path } : r,
-        ),
-      });
-    } catch (e) {
-      alert(String(e));
-    } finally {
-      setPicking(false);
-    }
+      if (path) changeSource(i, { ...form.repositories[i], path }, true);
+    });
   }
-  async function save() {
-    wait(true);
-    alert("");
-    try {
-      if (!existing && list?.projects.some((x) => x.id === item.id))
-        throw Error("登録済みのIDです。編集から開いてください。");
-      await request("projects", "POST", {
-        id: item.id,
-        repositories: item.repositories.map((r) => ({
-          id: r.id,
-          path: r.path,
-          url: r.url,
-          gitlab: !!r.gitlab,
-          branch: r.branch,
-          commit: r.commit,
-        })),
-      });
-      location.assign(url(item.id));
-    } catch (e) {
-      alert(String(e));
-      wait(false);
+  function save() {
+    if (!catalog) return;
+    const err = projectError(form, catalog.projects, existing);
+    if (err) {
+      warn(err);
+      return;
     }
+    return perform(remote ? "Git 取得・保存中…" : "保存中…", async () => {
+      const payload = savePayload(form, existing ? current : false);
+      await request("projects", "POST", payload);
+      location.assign(projectUrl(payload.id));
+    });
   }
+  function act(action: ProjectAction, project: SavedProject) {
+    if (action === "export")
+      return perform("設定を書き出しています…", () =>
+        downloadSettings(project),
+      );
+    show(action, project);
+  }
+  function importSettings(file: File) {
+    return perform("設定を確認中…", async () => {
+      let input: unknown;
+      try {
+        input = JSON.parse((await file.text()).replace(/^\uFEFF/, ""));
+      } catch {
+        throw Error(
+          "設定ファイルを読み込めません。エクスポートした JSON を選択してください。",
+        );
+      }
+      if (
+        !input ||
+        typeof input !== "object" ||
+        !("version" in input) ||
+        input.version !== 1 ||
+        !("project" in input)
+      )
+        throw Error(
+          "プロジェクト設定の形式またはバージョンに対応していません。",
+        );
+      const data = await request<ProjectSettings>(
+        "projects/preview",
+        "POST",
+        input,
+      );
+      show("import", data.project);
+    });
+  }
+  function duplicate() {
+    if (!catalog || !current) return;
+    const err = idError(copyId, catalog.projects);
+    if (err) {
+      warn(err);
+      return;
+    }
+    return perform("複製中…", async () => {
+      const id = copyId.trim();
+      await request(projectEndpoint(current, "duplicate"), "POST", { id });
+      location.assign(projectUrl(id));
+    });
+  }
+  function remove() {
+    if (!current) return;
+    return perform("登録を削除中…", async () => {
+      await request(projectEndpoint(current), "DELETE");
+      if (active === current.id) {
+        location.assign("/");
+        return;
+      }
+      await refresh();
+      setNotice(current.id + " を削除しました。");
+    });
+  }
+
   const content = (
     <>
       <div className="heading">
-        <h2>{close ? "プロジェクト" : "リポジトリを選択"}</h2>
-        {close && (
-          <button disabled={busy || picking} onClick={close}>
-            閉じる
-          </button>
-        )}
-      </div>
-      <fieldset disabled={busy || picking || !list}>
-        <p>
-          作業フォルダー　{list?.workspace}　
-          {close && (
-            <a href="/">
-              {list?.launcher ? "選択画面へ" : "起動時のプロジェクト"}
-            </a>
-          )}
-        </p>
-        {!!list?.projects.length && <h3>登録済みのプロジェクト</h3>}
-        {list?.projects.map((x) => (
-          <div key={x.id} className="heading">
-            <a href={url(x.id)}>
-              {x.id}　・　{x.repositories.length} リポジトリ
-            </a>
-            <button
-              onClick={() => {
-                edit(x);
-                lock(true);
-                alert("");
-              }}
-            >
-              編集・更新
+        <div className="project-name">
+          {catalog && page !== "dashboard" && !!catalog.projects.length && (
+            <button disabled={locked} onClick={() => show("dashboard")}>
+              ← 一覧
             </button>
-          </div>
-        ))}
-        <h3>{existing ? "プロジェクトの編集" : "新規プロジェクト"}</h3>
-        {existing && (
-          <button
-            onClick={() => {
-              edit({ id: "", repositories: [initial()] });
-              lock(false);
-            }}
-          >
-            新規作成に戻る
-          </button>
-        )}
-        <label>
-          プロジェクト ID
-          <input
-            placeholder="英字で始まる英数字・ハイフン・下線"
-            disabled={existing}
-            value={item.id}
-            onChange={(e) => edit({ ...item, id: e.target.value })}
-          />
-        </label>
-        {item.repositories.map((r, i) => (
-          <section className="target" key={i}>
-            <label>
-              リポジトリ ID
+          )}
+          <h2>
+            {!close && !catalog?.projects.length && page === "new"
+              ? "リポジトリを選択"
+              : titles[page]}
+          </h2>
+        </div>
+        <div className="project-actions">
+          {(page === "dashboard" || page === "new") && (
+            <>
               <input
-                value={r.id}
-                onChange={(e) => update(i, { id: e.target.value })}
+                ref={chooser}
+                type="file"
+                accept=".json,application/json"
+                hidden
+                aria-label="プロジェクト設定ファイル"
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = "";
+                  if (file) void importSettings(file);
+                }}
               />
-            </label>
-            <label>
-              ローカルフォルダー（絶対パス・相対パス）
-              <input
-                placeholder="例　C:\project\orders または examples/orders"
-                value={r.path}
-                disabled={!!r.url || r.gitlab}
-                onChange={(e) => update(i, { path: e.target.value })}
-              />
-            </label>
-            {list?.picker && !r.url && !r.gitlab && (
-              <button className="browse" onClick={() => pick(i)}>
-                フォルダーを選択
+              <button
+                disabled={locked}
+                onClick={() => chooser.current?.click()}
+              >
+                設定をインポート
               </button>
+            </>
+          )}
+          {page === "dashboard" && (
+            <>
+              <button
+                disabled={locked}
+                onClick={() => perform("一覧を読み込み中…", refresh)}
+              >
+                一覧を再読み込み
+              </button>
+              <button
+                className="primary"
+                disabled={locked}
+                onClick={() => show("new")}
+              >
+                ＋ 新規作成
+              </button>
+            </>
+          )}
+          {page === "edit" && (
+            <button disabled={locked} onClick={() => show("new")}>
+              新規作成に戻る
+            </button>
+          )}
+          {close && (
+            <button disabled={!!busy} onClick={close}>
+              閉じる
+            </button>
+          )}
+        </div>
+      </div>
+      {catalog && (
+        <fieldset disabled={locked} key={page}>
+          <p className="project-location">
+            作業フォルダー　{catalog.workspace}
+            {close && (
+              <a href="/">
+                {catalog.launcher ? "選択画面へ" : "起動時のプロジェクト"}
+              </a>
             )}
-            {list?.gitlab && !r.path && (
-              <label>
-                Git の接続先
-                <select
-                  value={r.gitlab ? "gitlab" : "github"}
-                  onChange={(e) =>
-                    update(i, {
-                      gitlab: e.target.value === "gitlab",
-                      revision: undefined,
-                    })
-                  }
-                >
-                  <option value="github">公開 GitHub</option>
-                  <option value="gitlab">社内 GitLab（セルフホスト）</option>
-                </select>
-              </label>
-            )}
-            <label>
-              {r.gitlab ? "GitLab HTTPS クローンURL" : "または公開 GitHub URL"}
-              <input
-                autoComplete="off"
-                spellCheck={false}
-                placeholder={
-                  r.gitlab
-                    ? "https://gitlab.example.co.jp/group/team/repo.git"
-                    : "https://github.com/owner/repo"
-                }
-                value={r.url}
-                disabled={!!r.path}
-                onChange={(e) => update(i, { url: e.target.value })}
-              />
-            </label>
-            {list?.gitlab &&
-              !r.gitlab &&
-              r.url &&
-              !r.url.trim().startsWith("https://github.com/") && (
+          </p>
+          {page === "dashboard" && (
+            <ProjectDashboard
+              projects={catalog.projects}
+              active={active}
+              act={act}
+            />
+          )}
+          {editing && (
+            <>
+              {page === "new" && (
                 <p>
-                  社内リポジトリの場合は「Git の接続先」を「社内
-                  GitLab」に変更してください。
+                  {!catalog.projects.length &&
+                    "最初のプロジェクトを作成します。"}
+                  ローカルフォルダーか Git
+                  リポジトリを登録してください。解析はプロジェクトを開いてから開始できます。
                 </p>
               )}
-            {r.gitlab && (
-              <p>
-                Git Credential Manager に登録済みの認証を使います。URL
-                にユーザー名・パスワード・トークンを含めないでください。
-              </p>
-            )}
-            {r.url && (
-              <>
-                <div className="pairs">
-                  <label>
-                    ブランチ
-                    <input
-                      value={r.branch}
-                      onChange={(e) => update(i, { branch: e.target.value })}
-                    />
-                  </label>
-                  <label>
-                    コミット（空欄で最新）
-                    <input
-                      placeholder="SHA-1（40桁）またはSHA-256（64桁）"
-                      spellCheck={false}
-                      value={r.commit}
-                      onChange={(e) => update(i, { commit: e.target.value })}
-                    />
-                  </label>
-                </div>
-                {r.revision && (
-                  <p>
-                    取得済み　{r.revision.length === 64 ? "SHA-256" : "SHA-1"}　
-                    <code>{r.revision}</code>
-                  </p>
-                )}
-              </>
-            )}
-            {i > 0 &&
-              !list?.projects.find((x) => x.id === item.id)?.repositories[
-                i
-              ] && (
-                <button
-                  onClick={() =>
-                    edit({
-                      ...item,
-                      repositories: item.repositories.filter((_, j) => i !== j),
-                    })
-                  }
-                >
-                  追加を取り消す
-                </button>
+              {page === "import" && (
+                <p className="project-notice">
+                  設定を読み込みました。まだ登録・取得していません。保存前に新しい
+                  ID、リポジトリ、AWS の主対象を確認してください。
+                </p>
               )}
-          </section>
-        ))}
-        <button
-          onClick={() =>
-            edit({
-              ...item,
-              repositories: [
-                ...item.repositories,
-                { ...initial(), id: "repo" + (item.repositories.length + 1) },
-              ],
-            })
-          }
-        >
-          ＋ リポジトリ追加
-        </button>
-        {remote && (
-          <p>
-            保存時に指定したリポジトリを取得・更新します。作業中のファイルは変更しません。
-          </p>
-        )}
-      </fieldset>
-      <div className="heading">
-        <span role="alert">
-          {picking ? "Windowsの画面でフォルダーを選択してください" : error}
-        </span>
-        <button
-          className="primary"
-          disabled={
-            !list ||
-            busy ||
-            picking ||
-            !item.id ||
-            item.repositories.some((r) => !r.id || (!r.path && !r.url))
-          }
-          onClick={save}
-        >
-          {busy
-            ? "処理中…"
-            : remote
-              ? "Git 取得・保存して開く"
-              : "保存して開く"}
-        </button>
-      </div>
+              <label className="project-id">
+                プロジェクト ID
+                <input
+                  placeholder="英字で始まる英数字・ハイフン・下線"
+                  disabled={existing}
+                  value={form.id}
+                  spellCheck={false}
+                  onChange={(e) => {
+                    setForm({ ...form, id: e.target.value });
+                    warn("");
+                  }}
+                />
+              </label>
+              {page === "import" && current && (
+                <p>同じ ID が登録済みです。別の ID に変更してください。</p>
+              )}
+              {form.repositories.map((row, i) => {
+                const registered =
+                  existing && i < (current?.repositories.length || 0);
+                return (
+                  <RepositoryEditor
+                    key={i}
+                    row={row}
+                    index={i}
+                    locked={registered}
+                    gitlab={catalog.gitlab}
+                    perform={perform}
+                    pick={catalog.picker ? () => pick(i) : undefined}
+                    change={(source) => changeSource(i, source)}
+                    remove={
+                      i === 0 || registered
+                        ? undefined
+                        : () =>
+                            setForm({
+                              ...form,
+                              repositories: form.repositories.filter(
+                                (_, j) => i !== j,
+                              ),
+                            })
+                    }
+                  />
+                );
+              })}
+              <button
+                disabled={form.repositories.length >= 30}
+                onClick={() =>
+                  setForm({
+                    ...form,
+                    repositories: [
+                      ...form.repositories,
+                      newSource(nextRepoId(form.repositories)),
+                    ],
+                  })
+                }
+              >
+                ＋ リポジトリ追加
+              </button>
+              <h3>AWS の主対象</h3>
+              <PrimaryAwsFields
+                value={form.aws}
+                onChange={(aws) => {
+                  setForm({ ...form, aws });
+                  warn("");
+                }}
+              />
+              {remote && (
+                <p>
+                  保存時に指定したリモートリポジトリを取得・更新します。作業中のファイルは変更しません。
+                </p>
+              )}
+            </>
+          )}
+          {page === "duplicate" && current && (
+            <>
+              <p>
+                「{current.id}
+                」のリポジトリと設定を複製します。解析履歴や図の編集は引き継ぎません。
+              </p>
+              <label className="project-id">
+                複製先のプロジェクト ID
+                <input
+                  value={copyId}
+                  spellCheck={false}
+                  onChange={(e) => {
+                    setCopyId(e.target.value);
+                    warn("");
+                  }}
+                />
+              </label>
+            </>
+          )}
+          {page === "delete" && current && (
+            <>
+              <h3>「{current.id}」を削除しますか？</h3>
+              <p>
+                このプロジェクトの登録・設定・図の編集・解析履歴（
+                {current.summary?.runs ?? 0}{" "}
+                件）を削除します。この操作は取り消せません。
+              </p>
+              <p>元のファイルと取得済みの Git キャッシュは残ります。</p>
+            </>
+          )}
+        </fieldset>
+      )}
+      {(page !== "dashboard" || busy || error || notice) && (
+        <div className="heading project-footer">
+          {error ? (
+            <span role="alert">{error}</span>
+          ) : (
+            <span role="status">{busy || notice}</span>
+          )}
+          <div className="project-actions">
+            {!catalog && error && (
+              <button
+                disabled={!!busy}
+                onClick={() => perform("読み込み中…", refresh)}
+              >
+                再読込
+              </button>
+            )}
+            {["delete", "duplicate", "import"].includes(page) && (
+              <button
+                disabled={locked}
+                onClick={() =>
+                  show(catalog?.projects.length ? "dashboard" : "new")
+                }
+              >
+                キャンセル
+              </button>
+            )}
+            {editing && (
+              <button
+                className="primary"
+                disabled={
+                  locked ||
+                  !form.id ||
+                  form.repositories.some((r) => !r.id || !(r.path || r.url))
+                }
+                onClick={save}
+              >
+                {busy
+                  ? "処理中…"
+                  : remote
+                    ? "Git 取得・保存して開く"
+                    : "保存して開く"}
+              </button>
+            )}
+            {page === "duplicate" && (
+              <button
+                className="primary"
+                disabled={locked || !copyId.trim()}
+                onClick={duplicate}
+              >
+                複製して開く
+              </button>
+            )}
+            {page === "delete" && (
+              <button
+                className="project-confirm-delete"
+                disabled={locked}
+                onClick={remove}
+              >
+                プロジェクトを削除
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </>
   );
+
   if (!close)
     return (
       <div className="launcher">
@@ -314,14 +467,14 @@ export function Projects({ close }: { close?: () => void }) {
           <strong>◇ ArchScope</strong>
           <span>プロジェクト</span>
         </header>
-        <div className="settings">{content}</div>
+        <div className="settings project-screen">{content}</div>
       </div>
     );
   return (
     <dialog
-      className="settings"
-      ref={ref}
-      onCancel={(e) => (busy || picking ? e.preventDefault() : close())}
+      className="settings project-screen"
+      ref={dialog}
+      onCancel={(e) => (busy ? e.preventDefault() : close())}
     >
       {content}
     </dialog>

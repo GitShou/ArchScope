@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  chooseCandidates,
   filterResources,
   noFilter,
   toggleChoice,
@@ -58,4 +59,41 @@ test("removing the last choice restores that group without losing other criteria
   assert.deepEqual(toggleChoice(second, "ids", "a"), first);
   assert.deepEqual(ids(first), ["a", "b"]);
   assert.deepEqual(ids(toggleChoice(first, "types", vm)), ["a", "b", "c"]);
+});
+
+test("select and clear all matching candidates across pages, preserving other conditions", () => {
+  const current = { ...noFilter, query: "Web", types: [vm], ids: ["d"] };
+  const found = Array.from({ length: 213 }, (_, i) => String(i));
+  const all = chooseCandidates(current, "ids", found, true);
+  assert.equal(all.ids.length, 214);
+  assert.deepEqual(chooseCandidates(all, "ids", found, true), all);
+  assert.deepEqual(chooseCandidates(all, "ids", found, false), current);
+  const types = chooseCandidates(
+    noFilter,
+    "types",
+    [vm, sg, "CI::Endpoint::HTTP"],
+    true,
+  );
+  assert.deepEqual(ids(toggleChoice(types, "types", sg)), ["a", "b", "d"]);
+  assert.deepEqual(
+    chooseCandidates(types, "types", types.types, false),
+    noFilter,
+  );
+});
+test("service visibility excludes all its types and combines with names, types and search", () => {
+  const key = "excludedServices";
+  const services = typeCounts(nodes, true).map(([name]) => name);
+  assert.equal(new Map(typeCounts(nodes, true)).get("EC2"), 3);
+  const one = toggleChoice(noFilter, key, "EC2");
+  assert.deepEqual(ids(one), ["d"]);
+  assert.deepEqual(ids({ ...one, types: [sg], query: "Web" }), []);
+  const empty = chooseCandidates(one, key, services, false);
+  assert.deepEqual(ids(empty), []);
+  const selected = chooseCandidates(empty, key, ["EC2"], true);
+  assert.deepEqual(ids(selected), ["a", "b", "c"]);
+  assert.deepEqual(
+    ids(chooseCandidates(selected, key, services, true)),
+    ids(noFilter),
+  );
+  assert.deepEqual(ids({ ...selected, ids: ["b", "c"], query: "back" }), ["b"]);
 });

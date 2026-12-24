@@ -1,0 +1,246 @@
+// Optional Playwright regression. Build the viewer in memory and intercept
+// every URL, including the opening document. No local server is required.
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { chromium } = require("playwright");
+const { buildSync } = require("esbuild");
+const { outputFiles } = buildSync({
+  absWorkingDir: path.resolve(__dirname, ".."),
+  entryPoints: ["src/main.tsx"],
+  bundle: true,
+  minify: true,
+  write: false,
+  outfile: "app.js",
+});
+const assets = Object.fromEntries(
+  outputFiles.map((file) => [
+    "/" + path.basename(file.path),
+    Buffer.from(file.contents),
+  ]),
+);
+const origin = "http://127.0.0.1:8765";
+const home = "/p/demo/";
+const nodes = Object.fromEntries(
+  ["one", "two", "three", "four"].map((id, i) => [
+    id,
+    {
+      id,
+      logical_id: id,
+      repository: i < 3 ? "main" : "other",
+      type: "AWS::S3::Bucket",
+      source: { template: "example.yml", line: i + 1 },
+    },
+  ]),
+);
+const graph = { nodes, diagnostics: [], code_operations: [], edges: [] };
+const view_key = "demo-history";
+const runs = [2, 1].map((id) => ({
+  id,
+  count: 4,
+  stamp: "2026-01-02",
+  partial: 0,
+}));
+const stored = new Map(),
+  writes = [],
+  errors = [];
+const waiting = Promise.withResolvers(),
+  allow = Promise.withResolvers();
+let held;
+async function intercept(route) {
+  const request = route.request();
+  const { origin: host, pathname, searchParams } = new URL(request.url());
+  if (host !== origin) {
+    errors.push("external request");
+    return route.abort();
+  }
+  if (pathname === home)
+    return route.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: '<!doctype html><meta charset="UTF-8"><meta name="session" content="test"><link rel="stylesheet" href="/app.css"><div id="root" data-launcher="0"></div><script src="/app.js"></script>',
+    });
+  if (assets[pathname])
+    return route.fulfill({
+      body: assets[pathname],
+      contentType: pathname.endsWith(".js")
+        ? "application/javascript"
+        : "text/css",
+    });
+  const url = pathname.slice(home.length);
+  if (url === "api/runs")
+    return route.fulfill({
+      json: { view_key, repo: "demo", server_edits: true, runs },
+    });
+  if (url === "api/jobs") return route.fulfill({ json: {} });
+  if (/^api\/runs\/[12]$/.test(url)) return route.fulfill({ json: graph });
+  if (url === "api/edits") {
+    const get = request.method() === "GET";
+    const body = get
+      ? Object.fromEntries(searchParams)
+      : request.postDataJSON();
+    const key = [body.mode, body.repository, body.instances].join("-");
+    const record = stored.get(key) ?? { revision: 0, edit: null };
+    if (get) {
+      waiting.resolve();
+      await allow.promise;
+      return route.fulfill({ json: { version: 1, view_key, ...record } });
+    }
+    if (request.method() === "PUT") {
+      if (
+        body.revision !== record.revision ||
+        body.view_key !== view_key ||
+        body.version !== 1
+      )
+        return route.fulfill({ status: 409, json: { detail: "stale" } });
+      writes.push(body);
+      if (held) await held.promise;
+      const revision = record.revision + 1;
+      stored.set(key, { revision, edit: body.edit });
+      return route.fulfill({ json: { revision } });
+    }
+  }
+  if (pathname !== "/favicon.ico") errors.push(pathname);
+  return route.fulfill({ status: 404 });
+}
+const card = (page, id) => page.locator('.canvas g[aria-label="' + id + '"]');
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+const tools = (page) => page.locator("details.edits > summary");
+async function screen(browser) {
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 950 },
+    serviceWorkers: "block",
+  });
+  page.setDefaultTimeout(6000);
+  await page.route("**/*", intercept);
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(origin + home);
+  return page;
+}
+async function committed(page) {
+  await page
+    .getByText("編集を保存中…", { exact: true })
+    .waitFor({ state: "detached" });
+}
+async function run(browser) {
+  const page = await screen(browser);
+  await waiting.promise;
+  assert.equal(await tools(page).count(), 0);
+  assert.equal(await page.locator(".download").count(), 0);
+  assert.equal(writes.length, 0);
+  allow.resolve();
+  const a = card(page, "one"),
+    b = card(page, "two");
+  await a.waitFor();
+  const other = await screen(browser);
+  await card(other, "two").waitFor();
+  await a.click();
+  await b.click({ modifiers: ["Control"] });
+  const selection = page.locator('.canvas g[aria-pressed="true"]');
+  assert.equal(await selection.count(), 2);
+  await b.click({ modifiers: ["Shift"] });
+  assert.equal(await selection.count(), 1);
+  await b.click({ modifiers: ["Shift"] });
+  const before = await b.getAttribute("transform");
+  const area = await a.boundingBox(),
+    x = area.x + area.width / 2,
+    y = area.y + area.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 12, y + 10, { steps: 4 });
+  await page.mouse.up();
+  await tools(page).click();
+  await committed(page);
+  assert.notEqual(await b.getAttribute("transform"), before);
+  assert.deepEqual(Object.keys(writes[0].edit.pins).sort(), ["one", "two"]);
+  await button(page, "元に戻す").click();
+  await committed(page);
+  assert.equal(await b.getAttribute("transform"), before);
+  await button(page, "やり直す").click();
+  await page.getByLabel("選択した項目のグループ名").fill("paired");
+  await button(page, "選択をグループ化").click();
+  await committed(page);
+  assert.deepEqual(writes.at(-1).edit.groups[0].members, ["one", "two"]);
+  await button(page, "まとめて非表示").click();
+  await a.waitFor({ state: "detached" });
+  await committed(page);
+  assert.deepEqual(writes.at(-1).edit.hidden, ["one", "two"]);
+  await button(page, "元に戻す").click();
+  await a.waitFor();
+  await committed(page);
+  held = Promise.withResolvers();
+  const started = page.waitForRequest((r) => r.method() === "PUT");
+  await button(page, "やり直す").click();
+  await started;
+  await page.getByLabel("構成図の種類").selectOption("1");
+  await a.waitFor();
+  held.resolve();
+  await page.getByLabel("構成図の種類").selectOption("0");
+  await card(page, "four").waitFor();
+  assert.equal(await a.count(), 0);
+  await page.getByLabel("リポジトリ", { exact: true }).selectOption("main");
+  await a.waitFor();
+  assert.equal(await card(page, "four").count(), 0);
+  await page.getByLabel("リポジトリ", { exact: true }).selectOption("");
+  await card(page, "four").waitFor();
+  await page.getByLabel("解析履歴").selectOption("1");
+  await card(page, "four").waitFor();
+  assert.equal(await a.count(), 0);
+  await card(other, "three").click();
+  await tools(other).click();
+  await button(other, "選択を非表示").click();
+  await button(other, "未保存の編集を保存").waitFor();
+  other.once("dialog", (dialog) => dialog.accept());
+  await button(other, "編集を再読み込み").click();
+  await card(other, "three").waitFor();
+  assert.equal(await card(other, "one").count(), 0);
+  assert.ok(
+    writes.every((w) => w.repository === "" && !w.instances && w.mode === 0),
+  );
+  const oldKey = JSON.stringify(["archscope-layout-v1", view_key, 2, ""]);
+  await page.evaluate((key) => localStorage.setItem(key, "{"), oldKey);
+  const count = writes.length;
+  await page.getByLabel("構成図の種類").selectOption("2");
+  await button(page, "ブラウザーの編集を使わずに開く").click();
+  await tools(page).waitFor();
+  assert.equal(writes.length, count);
+  assert.equal(
+    await page.evaluate((key) => localStorage.getItem(key), oldKey),
+    "{",
+  );
+  await button(page, "リソース一覧").click();
+  await page
+    .locator(".resource-table tbody tr")
+    .filter({ hasText: "three" })
+    .click();
+  await page.route(
+    /\/api\/edits\?mode=0&/,
+    (route) => route.fulfill({ status: 503, json: {} }),
+    { times: 1 },
+  );
+  const locate = button(page, "構成図で確認 →");
+  await locate.click();
+  await page
+    .getByText("移動先の保存済みの編集を読み込めません。", { exact: true })
+    .waitFor();
+  await locate.click();
+  await card(page, "three").waitFor();
+  assert.equal(await card(page, "one").count(), 0);
+  assert.deepEqual(errors, []);
+  console.log(
+    "Project edits: load barrier, multi-select, drag, group, hide, undo/redo, scopes and conflicting tabs passed",
+  );
+}
+(async () => {
+  const browser = await chromium.launch({
+    channel: process.env.UI_BROWSER || "msedge",
+    headless: true,
+    args: ["--disable-background-networking", "--disable-component-update"],
+  });
+  try {
+    await run(browser);
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

@@ -2,6 +2,9 @@ import { memo, useEffect, useRef, useState } from "react";
 import { icon } from "./layout";
 import { icons } from "./icons";
 import {
+  chooseCandidates,
+  filterCount,
+  type ChoiceKey,
   matchesResource,
   noFilter,
   toggleChoice,
@@ -95,14 +98,16 @@ function ResourceName({ node }: { node: Resource }) {
 type ChoiceProps = Props & { sort: ResourceSort };
 
 function Choices({ nodes, filter, change, sort }: ChoiceProps) {
-  const [key, setKey] = useState<"types" | "ids">("types");
+  const [key, setKey] = useState<ChoiceKey>("types");
   const [text, search] = useState("");
   const [limit, show] = useState(100);
   const term = text.trim().toLowerCase();
   const selected = new Set(filter[key]);
+  const services = key === "excludedServices";
+  const checked = (value: string) => services !== selected.has(value);
   const choices =
-    key === "types"
-      ? typeCounts(nodes)
+    key !== "ids"
+      ? typeCounts(nodes, services)
           .filter(([type]) => type.toLowerCase().includes(term))
           .map(([type, count]) => ({
             value: type,
@@ -119,10 +124,17 @@ function Choices({ nodes, filter, change, sort }: ChoiceProps) {
           description: node.type,
           node,
         }));
+  const values = choices.map((c) => c.value);
+  const count = values.filter(checked).length;
+  const titles = {
+    types: "リソース種別",
+    ids: "リソース名",
+    excludedServices: "サービス",
+  };
   return (
     <div className="resource-choices" role="group" aria-label="絞り込み条件">
       <div className="choice-mode">
-        {(["types", "ids"] as const).map((k) => (
+        {(["types", "ids", "excludedServices"] as const).map((k) => (
           <button
             key={k}
             aria-pressed={key === k}
@@ -132,8 +144,12 @@ function Choices({ nodes, filter, change, sort }: ChoiceProps) {
               show(100);
             }}
           >
-            {k === "types" ? "リソース種別" : "リソース名"}
-            {filter[k].length > 0 && " (" + filter[k].length + ")"}
+            {titles[k]}
+            {!!filter[k]?.length &&
+              " (" +
+                (k === "excludedServices" ? "除外 " : "") +
+                filter[k].length +
+                ")"}
           </button>
         ))}
       </div>
@@ -147,15 +163,37 @@ function Choices({ nodes, filter, change, sort }: ChoiceProps) {
           show(100);
         }}
       />
+      <div className="choice-bulk">
+        <small>
+          {term ? "検索結果" : "候補"} {count} / {values.length} 件選択
+        </small>
+        <button
+          disabled={count === values.length}
+          onClick={() => change(chooseCandidates(filter, key, values, true))}
+        >
+          全選択
+        </button>
+        <button
+          disabled={!count}
+          onClick={() => change(chooseCandidates(filter, key, values, false))}
+        >
+          全解除
+        </button>
+      </div>
+      <small>
+        {services
+          ? "表示するサービスを選択。チェックを外すと除外します。"
+          : "選択がなければ、この条件では絞り込みません。"}
+      </small>
       <div className="choice-items" key={key + text}>
         {choices.slice(0, limit).map(({ value, type, node, description }) => (
           <label key={value}>
             <input
               type="checkbox"
-              checked={selected.has(value)}
+              checked={checked(value)}
               onChange={() => change(toggleChoice(filter, key, value))}
             />
-            <ResourceIcon type={type} />
+            {!services && <ResourceIcon type={type} />}
             <span>
               {node ? <ResourceName node={node} /> : type}
               {node && <small>{description}</small>}
@@ -170,12 +208,6 @@ function Choices({ nodes, filter, change, sort }: ChoiceProps) {
           </button>
         )}
       </div>
-      <button
-        disabled={!selected.size}
-        onClick={() => change({ ...filter, [key]: [] })}
-      >
-        {key === "types" ? "種別" : "リソース名"}の選択を解除
-      </button>
     </div>
   );
 }
@@ -185,7 +217,7 @@ export function ResourceTools(props: ChoiceProps & { diagram?: boolean }) {
   const [open, setOpen] = useState(false);
   const picker = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const count = filter.types.length + filter.ids.length;
+  const count = filterCount(filter);
   useEffect(() => {
     if (!open) return;
     const close = (event: Event) => {
@@ -240,20 +272,28 @@ export function ResourceTools(props: ChoiceProps & { diagram?: boolean }) {
 }
 
 export function ResourceTags({ nodes, filter, change }: Props) {
-  if (!filter.types.length && !filter.ids.length && !filter.query) return null;
+  if (!filterCount(filter) && !filter.query) return null;
   const byId = filter.ids.length
     ? new Map(nodes.map((n) => [n.id, n]))
     : undefined;
   const choices = [
+    ...(filter.excludedServices ?? []).map((value) => ({
+      key: "excludedServices" as const,
+      value,
+    })),
     ...filter.types.map((value) => ({ key: "types" as const, value })),
     ...filter.ids.map((value) => ({ key: "ids" as const, value })),
   ];
   return (
     <div className="resource-tags">
       <button onClick={() => change(noFilter)}>すべて解除</button>
-      {choices.map(({ key, value }) => {
+      {choices.slice(0, 100).map(({ key, value }) => {
         const node = key === "ids" ? byId?.get(value) : undefined;
-        const label = node ? resourceName(node) : value;
+        const label = node
+          ? resourceName(node)
+          : key === "excludedServices"
+            ? "除外 " + value
+            : value;
         return (
           <button
             key={key + value}
@@ -261,12 +301,17 @@ export function ResourceTags({ nodes, filter, change }: Props) {
             title={node?.id || label}
             onClick={() => change(toggleChoice(filter, key, value))}
           >
-            <ResourceIcon type={node?.type || value} />
+            {key !== "excludedServices" && (
+              <ResourceIcon type={node?.type || value} />
+            )}
             {label}
             <ListIcon name="close" />
           </button>
         );
       })}
+      {choices.length > 100 && (
+        <small>ほか {choices.length - 100} 件（絞り込みで変更）</small>
+      )}
     </div>
   );
 }

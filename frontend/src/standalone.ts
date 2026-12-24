@@ -13,6 +13,7 @@ export type View = {
   repository: string;
   narrow: string;
   resourceTypes?: string[];
+  excludedServices?: string[];
   resourceIds?: string[];
   nearby: boolean;
   inferred: boolean;

@@ -33,11 +33,16 @@ import {
   ResourceIcon,
 } from "./ResourceList";
 import { defaultResourceSort, sortResources } from "./resourceSort";
-import { filterResources, noFilter } from "./resourceFilter";
+import {
+  filterResources,
+  noFilter,
+  type ResourceFilter,
+} from "./resourceFilter";
 import { names } from "./views";
 import { destination, prepareView } from "./viewModel";
 import { useEdits } from "./edit";
-import { position, pinAt } from "./position";
+import { selectCards, type Pos } from "./editModel";
+import { position, pinSelectionAt } from "./position";
 import { Parameters, type Inputs } from "./cloudformation";
 import { levels, tiers } from "./levels";
 import { bundleRoutes } from "./bundles";
@@ -68,6 +73,7 @@ type Job = {
 type Run = { id: number; stamp: string; count: number; partial: number };
 type History = {
   view_key?: string;
+  server_edits?: boolean;
   environment?: string;
   repo: string;
   config: string | null;
@@ -176,6 +182,7 @@ function Diagram({
   graph,
   select,
   selected,
+  selectedCards,
   clearSelection,
   editor,
   lines,
@@ -184,8 +191,9 @@ function Diagram({
   mode: number;
   placement?: Graph;
   depth: number;
-  select: (v: string) => void;
+  select: (v: string, extend: boolean) => void;
   selected: string;
+  selectedCards: string[];
   clearSelection?: () => void;
   editor: ReturnType<typeof useEdits>;
   lines: Link[];
@@ -196,15 +204,16 @@ function Diagram({
     id: string;
     x: number;
     y: number;
-    origin: { x: number; y: number };
-    preview?: { x: number; y: number };
+    origin: Pos;
+    ids: string[];
+    preview?: Record<string, Pos>;
   }>();
   const fixed = useMemo(
     () => position(base, lines, editor.pins),
     [base, lines, editor.pins],
   );
   const layout = drag?.preview
-    ? position(base, lines, { ...editor.pins, [drag.id]: drag.preview })
+    ? position(base, lines, { ...editor.pins, ...drag.preview })
     : fixed;
   function dragPoint(e: React.PointerEvent<SVGGElement>, id: string) {
     if (
@@ -215,10 +224,11 @@ function Diagram({
       return;
     const m = e.currentTarget.ownerSVGElement?.getScreenCTM();
     if (!m || Math.hypot(e.clientX - drag.x, e.clientY - drag.y) <= 4) return;
-    return {
+    if (!base || !fixed) return;
+    return pinSelectionAt(base, fixed, drag.ids, id, {
       x: drag.origin.x + (e.clientX - drag.x) / m.a,
       y: drag.origin.y + (e.clientY - drag.y) / m.d,
-    };
+    });
   }
 
   const [failed, fail] = useState(false);
@@ -404,14 +414,14 @@ function Diagram({
           const service = n.type.split("::")[1] || "AWS";
           const source = sources.has(id),
             target = targets.has(id);
-          const border =
-            id === selected
-              ? "#05897c"
-              : target
-                ? targetColor
-                : source
-                  ? sourceColor
-                  : undefined;
+          const marked = selectedCards.includes(id);
+          const border = marked
+            ? "#05897c"
+            : target
+              ? targetColor
+              : source
+                ? sourceColor
+                : undefined;
           const changed = changedNodes.has(id);
           const tone =
             (
@@ -430,38 +440,50 @@ function Diagram({
               data-dependency-source={source ? "" : undefined}
               data-dependency-target={target ? "" : undefined}
               role="button"
+              aria-pressed={marked}
               aria-label={n.annotation?.label || n.logical_id}
               tabIndex={0}
               onKeyDown={(e) => {
-                if (e.key === "Enter") select(id);
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  select(id, e.ctrlKey || e.shiftKey || e.metaKey);
+                }
               }}
               transform={`translate(${p.x} ${p.y})`}
               onClick={(e) => {
-                if (!dragged.current || e.detail === 0) select(id);
+                if (!dragged.current || e.detail === 0)
+                  select(id, e.ctrlKey || e.shiftKey || e.metaKey);
               }}
               onPointerDown={(e) => {
                 dragged.current = false;
-                if (n.type.startsWith("Summary::")) return;
+                if (!editor.ready || n.type.startsWith("Summary::")) return;
                 if (e.button !== 0) return;
                 e.currentTarget.setPointerCapture(e.pointerId);
-                dragging({ id, x: e.clientX, y: e.clientY, origin: p });
+                dragging({
+                  id,
+                  x: e.clientX,
+                  y: e.clientY,
+                  origin: p,
+                  ids: marked ? selectedCards : [id],
+                });
               }}
               onPointerMove={(e) => {
                 if (drag?.id !== id) return;
-                const dest = dragPoint(e, id);
-                const preview =
-                  dest && base && fixed && pinAt(base, fixed, id, dest);
+                const preview = dragPoint(e, id);
                 if (preview || drag.preview) dragging({ ...drag, preview });
               }}
               onPointerCancel={() => dragging(undefined)}
               onLostPointerCapture={() => dragging(undefined)}
               onPointerUp={(e) => {
                 const dest = dragPoint(e, id);
+                if (
+                  drag &&
+                  Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4
+                )
+                  dragged.current = true;
                 dragging(undefined);
                 if (dest) {
-                  dragged.current = true;
-                  const next = base && fixed && pinAt(base, fixed, id, dest);
-                  if (next) editor.pin(id, next);
+                  editor.pin(dest);
                 }
               }}
               style={{
@@ -484,7 +506,7 @@ function Diagram({
                     strokeDasharray={
                       service === "AutoScaling" ? "5 4" : undefined
                     }
-                    strokeWidth={id === selected ? 3 : 1.5}
+                    strokeWidth={marked ? 3 : 1.5}
                     fill={changed ? "#fff0d4" : "transparent"}
                   />
                   {icon(n.type) ? (
@@ -530,7 +552,7 @@ function Diagram({
                     height="86"
                     rx="5"
                     stroke={border ?? "#c6d3df"}
-                    strokeWidth={id === selected ? 3 : border ? 1.75 : 1}
+                    strokeWidth={marked ? 3 : border ? 1.75 : 1}
                     fill={changed ? "#fff0d4" : "white"}
                   />
                   {icon(n.type) ? (
@@ -602,7 +624,9 @@ function App() {
     [rowSelection, selectRow] = useState(initial?.sel ?? ""),
     [listFilter, setListFilter] = useState(noFilter),
     [listSort, setListSort] = useState(defaultResourceSort);
+  const [extraCards, setExtraCards] = useState<string[]>([]);
   const pick = useCallback((id: string) => {
+    setExtraCards([]);
     selectDiagram(id);
     selectRow(id);
   }, []);
@@ -801,13 +825,16 @@ function App() {
       ? initial.edit
       : null;
   }
+  const editScope = scopeOf(mode, repository);
   const editor = useEdits(
-    scopeOf(mode, repository),
+    editScope,
     String(depth),
     embeddedEdit(mode, repository),
+    !snapshot && !!h.server_edits,
   );
   const [nearby, includeNearby] = useState(initial?.nearby ?? false);
-  const [diagramFilter, setDiagramFilter] = useState({
+  const [diagramFilter, setDiagramFilter] = useState<ResourceFilter>({
+    excludedServices: initial?.excludedServices ?? [],
     query: initial?.narrow ?? "",
     types: initial?.resourceTypes ?? [],
     ids: initial?.resourceIds ?? [],
@@ -867,9 +894,24 @@ function App() {
         : nodes,
     [tab, nodes, listFilter, listSort],
   );
-  function openResource(id: string) {
+  const navigation = useRef(0);
+  useEffect(() => {
+    navigation.current++;
+    setExtraCards([]);
+  }, [editScope, depth, tab, id, targetIndex, stack, diagramFilter, inactive]);
+  async function openResource(id: string) {
     if (!g) return;
     const individual = instanceView && !g.nodes[id]?.tf_instances;
+    if (h.server_edits && !snapshot) {
+      const ticket = ++navigation.current;
+      const repo = g.nodes[id]?.repository === repository ? repository : "";
+      await Promise.all(
+        [...new Set([mode, 0])].map((kind) =>
+          editor.prepare(scopeOf(kind, repo, individual)),
+        ),
+      );
+      if (ticket !== navigation.current) return;
+    }
     const next = destination(g, id, options, (kind, repo) =>
       editor.read(
         scopeOf(kind, repo, individual),
@@ -899,6 +941,15 @@ function App() {
       ? ((rows.find((row) => row.id === rowSelection) ?? rows[0])?.id ?? "")
       : selection;
   const n = subset?.nodes[sel];
+  const selectedCards = n
+    ? [sel, ...extraCards.filter((key) => Object.hasOwn(subset!.nodes, key))]
+    : [];
+  const allowBatch = depth !== 1 && !filtered?.summary;
+  function pickCard(key: string, extend: boolean) {
+    const ids = selectCards(selectedCards, key, allowBatch && extend);
+    pick(ids[0] ?? "");
+    setExtraCards(ids.slice(1));
+  }
   const members = n && groupsById?.[n.id];
   // The impact view needs its selected resource as the traversal root.
   const collapsibleDetails = tab === 0 && mode !== 10;
@@ -986,6 +1037,7 @@ function App() {
                 repository,
                 narrow: diagramFilter.query,
                 resourceTypes: diagramFilter.types,
+                excludedServices: diagramFilter.excludedServices,
                 resourceIds: diagramFilter.ids,
                 nearby,
                 inferred,
@@ -1135,7 +1187,7 @@ function App() {
             {dark ? "☀ ライト" : "☾ ダーク"}
           </button>
         )}
-        {g && !shared && (
+        {g && !shared && editor.available && (
           <details
             className="download"
             onToggle={(event) => setOutputOpen(event.currentTarget.open)}
@@ -1204,6 +1256,7 @@ function App() {
         )}
       </nav>
       {error && <p role="alert">{error}</p>}
+      {g && editor.status}
       {!id ? (
         <article>
           <small>ARCHSCOPE　 /　 LOCAL</small>
@@ -1516,7 +1569,7 @@ function App() {
               {tab === 0 &&
                 !filtered?.summary &&
                 depth !== 1 &&
-                editor.tools(subset || g, lines, sel)}
+                editor.tools(subset || g, lines, selectedCards, () => pick(""))}
               {tab === 0 && (
                 <ResourceTools
                   diagram
@@ -1573,7 +1626,13 @@ function App() {
                 }
               >
                 {tab === 0 ? (
-                  nodes.length === 0 && !hasBoundaries ? (
+                  !editor.available ? (
+                    <p role="status">
+                      {editor.loading
+                        ? "保存済みの編集を確認しています。"
+                        : "保存済みの編集を確認してから図を開いてください。"}
+                    </p>
+                  ) : nodes.length === 0 && !hasBoundaries ? (
                     <p role="status">
                       {filtering
                         ? "条件に一致するリソースがありません。絞り込みや検索条件を変更してください。"
@@ -1586,16 +1645,17 @@ function App() {
                   ) : (
                     <Diagram
                       mode={mode}
-                      key={depth}
+                      key={editScope + depth}
                       placement={filtered?.summary ? undefined : placement}
                       depth={filtering ? 4 : depth}
                       graph={subset || g}
                       editor={editor}
                       selected={n?.id ?? ""}
+                      selectedCards={selectedCards}
                       clearSelection={
                         collapsibleDetails && n ? () => pick("") : undefined
                       }
-                      select={pick}
+                      select={pickCard}
                       lines={lines}
                     />
                   )

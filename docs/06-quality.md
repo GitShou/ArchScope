@@ -40,6 +40,13 @@ AI に渡す候補は仮 ID、操作名、根拠 ID に絞る。Web では[プ�
 
 通常図と折りたたみを含む Lv.1 の概要図にダミーの外部名とグループ名を入れ、共有プレビュー、HTML の埋め込みデータ、JSON、SVG 属性、draw.io 内部、PNG 画像を検査する。接続ラベルを簡略化した後も、条件付き・推定の属性と線種を照合する。Excel・PowerPoint 出力は未実装で、展開後の XML とメタデータは実装時の検査対象とする。
 
+## N04 登録・編集と絞り込みの検証条件
+
+- [登録管理](../tests/test_project_manager.py)では設定ファイルの版、パスの範囲、登録の競合、削除後に同じ ID を再登録した場合の分離を検査する。主対象と照合オプションを保存しても、通常の解析で AWS を呼び出さないことを確かめる。
+- [Git](../tests/test_git_revisions.py) は合成リポジトリとモックで、匿名取得と認証の分離、ブランチ別履歴、指定コミットの検証、ローカル作業ツリーの保持を確認する。実際の GitHub・社内 GitLab の認証と取得、AWS の実環境照合は別途検証する。
+- [図の保存](../frontend/tests/editServer.test.mjs)は図種・対象を切り替えた場合の保存先、競合や失敗時の上書き防止、[複数選択](../frontend/tests/editBatch.test.mjs)は移動時の衝突と取り消しを確認する。
+- [絞り込み](../frontend/tests/resourceFilter.test.mjs)は図と一覧の独立性、候補検索の表示上限を超える一括選択・解除、サービスの初期全表示と除外、[除外した接続先](../frontend/tests/diagramFilter.test.mjs)が図に戻らないことを検査する。
+
 ## 次期改善の検証条件
 
 [開発計画](03-plan.md#improvements)の完了判定には[過去の測定条件](10-benchmarks.md)を記録して比較する。

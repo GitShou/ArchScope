@@ -1,4 +1,4 @@
-"""Explicit HTTPS snapshots from public GitHub or company GitLab. No checkout, project hooks or builds."""
+"""Explicit GitHub/GitLab HTTPS snapshots and read-only Git revision selection."""
 
 import errno
 import hashlib
@@ -8,12 +8,15 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+from datetime import UTC, datetime
 from pathlib import Path
 from time import sleep
 from urllib.parse import urlsplit
 
 URL = r"https://github\.com/[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,99}"
 COMMIT_ID = re.compile(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})")
+BRANCH_LIMIT = 200
+COMMIT_LIMIT = 50
 
 
 class InvalidGitLab(ValueError):
@@ -67,7 +70,31 @@ class InvalidCommit(ValueError):
     """An abbreviated or incompatible Git object ID."""
 
 
-def run_git(root, *args, out=None, gitlab=False):
+def validate_remote(
+    url: str, gitlab: bool = False, github_private: bool = False
+) -> tuple[str, dict[str, bool]]:
+    if gitlab:
+        if github_private:
+            raise ValueError
+        return gitlab_url(url), {"gitlab": True}
+    if not re.fullmatch(URL, url):
+        raise ValueError
+    return url.removesuffix(".git") + ".git", {"github_private": True} if github_private else {}
+
+
+def valid_branch(branch: str) -> bool:
+    return (
+        re.fullmatch(r"\w[\w./-]{0,119}", branch) is not None
+        and ".." not in branch
+        and not branch.endswith(".")
+        and all(
+            part and not part.startswith(".") and not part.endswith(".lock")
+            for part in branch.split("/")
+        )
+    )
+
+
+def run_git(root, *args, out=None, gitlab=False, github_private=False, offline=False):
     env = {
         k: v
         for k, v in os.environ.items()
@@ -79,11 +106,17 @@ def run_git(root, *args, out=None, gitlab=False):
         GIT_CONFIG_GLOBAL=os.devnull,
         GIT_CONFIG_NOSYSTEM="1",
         GIT_TERMINAL_PROMPT="0",
-        GIT_ALLOW_PROTOCOL="https",
+        GIT_ALLOW_PROTOCOL="" if offline else "https",
+        GIT_CEILING_DIRECTORIES=str(root.resolve().parent),
+        GIT_NO_LAZY_FETCH="1",
+        GIT_NO_REPLACE_OBJECTS="1",
         GIT_LFS_SKIP_SMUDGE="1",
     )
     options = []
-    if gitlab:
+    if offline:
+        env["GIT_OPTIONAL_LOCKS"] = "0"
+        options = ["--no-pager", "-c", "core.fsmonitor=false"]
+    elif gitlab or github_private:
         # Use only the installed manager for this explicit network request.
         env.update(
             {
@@ -123,6 +156,144 @@ def run_git(root, *args, out=None, gitlab=False):
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return proc.stdout.decode().strip() if out is None else ""
+
+
+def _branches(work: Path, args: list[str], options: dict[str, bool]) -> dict:
+    # Stream the advertisement from disk: ls-remote does not support a row limit.
+    branches: list[str] = []
+    truncated = False
+    with tempfile.TemporaryFile() as output:
+        run_git(work, *args, out=output, **options)
+        output.seek(0)
+        for line in output:
+            if len(branches) == BRANCH_LIMIT:
+                truncated = True
+                break
+            oid, separator, name = line.rstrip(b"\r\n").partition(b"\trefs/heads/")
+            branch = name.decode("utf-8", errors="replace")
+            if (
+                not separator
+                or not COMMIT_ID.fullmatch(oid.decode("ascii"))
+                or not valid_branch(branch)
+            ):
+                truncated = True
+                continue
+            branches.append(branch)
+    return {"branches": branches, "commits": [], "truncated": truncated}
+
+
+def _history(work: Path, git_dir: str, branch: str) -> dict:
+    # Exact ref lookup also rejects tags accepted by clone --branch. rev-list
+    # reads no message, author, diff, notes or signature into the response.
+    head = run_git(
+        work, git_dir, "show-ref", "--verify", "--hash", "refs/heads/" + branch, offline=True
+    )
+    if not COMMIT_ID.fullmatch(head):
+        raise ValueError
+    rows = run_git(
+        work,
+        git_dir,
+        "rev-list",
+        "--timestamp",
+        f"--max-count={COMMIT_LIMIT + 1}",
+        head,
+        "--",
+        offline=True,
+    ).splitlines()
+    commits = []
+    for row in rows[:COMMIT_LIMIT]:
+        seconds, _, sha = row.partition(" ")
+        if not COMMIT_ID.fullmatch(sha) or len(sha) != len(head):
+            raise ValueError
+        try:
+            date = datetime.fromtimestamp(int(seconds), UTC)
+        except (OSError, OverflowError) as exc:
+            raise ValueError from exc
+        commits.append({"id": sha.lower(), "date": date.isoformat()})
+    return {"branches": [], "commits": commits, "truncated": len(rows) > COMMIT_LIMIT}
+
+
+def _local_git_dir(local: Path) -> str:
+    # Support self-contained working trees only. Do not follow gitfiles,
+    # shared object stores or links to another repository's metadata.
+    git = local.resolve(strict=True) / ".git"
+    for relative in (
+        ".",
+        "config",
+        "HEAD",
+        "packed-refs",
+        "refs",
+        "refs/heads",
+        "objects",
+        "objects/info",
+        "objects/pack",
+    ):
+        path = git / relative
+        if path.is_symlink() or path.is_junction():
+            raise ValueError
+    if (
+        not git.is_dir()
+        or (git / "commondir").exists()
+        or (git / "objects/info/alternates").exists()
+    ):
+        raise ValueError
+    return "--git-dir=" + str(git)
+
+
+def revisions(
+    url: str,
+    branch: str = "",
+    *,
+    gitlab: bool = False,
+    github_private: bool = False,
+    local: Path | None = None,
+) -> dict:
+    """List branches or the chosen branch's recent commits without touching saved snapshots."""
+    if branch and not valid_branch(branch):
+        raise ValueError
+    with tempfile.TemporaryDirectory(prefix="archscope-") as temp:
+        work = Path(temp)
+        if local is not None:
+            # Never run in the target or auto-discover a parent repository.
+            if url or gitlab or github_private:
+                raise ValueError
+            git_dir = _local_git_dir(local)
+            if not branch:
+                return _branches(
+                    work,
+                    [
+                        git_dir,
+                        "for-each-ref",
+                        "--sort=refname",
+                        f"--count={BRANCH_LIMIT + 1}",
+                        "--format=%(objectname)%09%(refname)",
+                        "refs/heads/",
+                    ],
+                    {"offline": True},
+                )
+        else:
+            url, network = validate_remote(url, gitlab, github_private)
+            if not branch:
+                return _branches(
+                    work, ["ls-remote", "--heads", "--refs", "--sort=refname", "--", url], network
+                )
+            run_git(
+                work,
+                "clone",
+                "--bare",
+                "--no-tags",
+                "--single-branch",
+                "--branch",
+                branch,
+                f"--depth={COMMIT_LIMIT + 1}",
+                "--filter=tree:0",
+                "--",
+                url,
+                "history.git",
+                **network,
+            )
+            git_dir = "--git-dir=" + str(work / "history.git")
+        return _history(work, git_dir, branch)
 
 
 def export(archive, base):
@@ -199,20 +370,16 @@ def _rename_cache(source: Path, destination: Path) -> None:
     source.rename(destination)
 
 
-def sync(root, url, branch, commit, *, gitlab=False):
-    if gitlab:
-        url = gitlab_url(url)
-    if (
-        (not gitlab and not re.fullmatch(URL, url))
-        or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,119}", branch)
-        or ".." in branch
-    ):
+def sync(root, url, branch, commit, *, gitlab=False, github_private=False):
+    url, network = validate_remote(url, gitlab, github_private)
+    if not valid_branch(branch):
         raise ValueError
     if commit and not COMMIT_ID.fullmatch(commit):
         raise InvalidCommit
     commit = commit.lower()
-    url = url.removesuffix(".git") + ".git"
-    cache = root / hashlib.sha256(url.encode()).hexdigest()
+    # Never reuse authenticated objects or snapshots from the anonymous path.
+    key = "private:" + url if github_private else url
+    cache = root / hashlib.sha256(key.encode()).hexdigest()
     cache.mkdir(exist_ok=True, parents=True)
     # Windows can reject a long cwd before Git reads core.longpaths. Git itself
     # also limits --git-dir. Keep snapshots and the persistent mirror in cache.
@@ -224,7 +391,7 @@ def sync(root, url, branch, commit, *, gitlab=False):
             bare, local = cache / "mirror.git", work / "mirror.git"
             if bare.exists():
                 shutil.copytree(bare, local, symlinks=True)
-            result = _snapshot(work, cache, url, branch, commit, gitlab)
+            result = _snapshot(work, cache, url, branch, commit, network)
             # Publish only a completed update, including across Windows volumes.
             with tempfile.TemporaryDirectory(dir=cache) as stage:
                 updated = Path(stage) / "updated"
@@ -239,12 +406,11 @@ def sync(root, url, branch, commit, *, gitlab=False):
                         _rename_cache(previous, bare)
                     raise
             return result
-    return _snapshot(cache, cache, url, branch, commit, gitlab)
+    return _snapshot(cache, cache, url, branch, commit, network)
 
 
-def _snapshot(work, cache, url, branch, commit, gitlab):
+def _snapshot(work, cache, url, branch, commit, network):
     bare = work / "mirror.git"
-    network = {"gitlab": True} if gitlab else {}
     if not bare.exists():
         with tempfile.TemporaryDirectory(dir=work) as temp:
             run_git(Path(temp), "clone", "--bare", "--no-tags", "--", url, "mirror.git", **network)

@@ -4,15 +4,16 @@ import errno
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import zipfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Lock
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import git_source
 from .cloud import Options
@@ -30,15 +31,78 @@ class Source(BaseModel):
     id: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,59}$")
     path: str = ""
     url: str = ""
-    gitlab: bool = False
+    gitlab: bool = Field(default=False, strict=True)
+    github_private: bool = Field(default=False, strict=True)
     branch: str = "main"
     commit: str = ""
 
 
-class Project(BaseModel):
+class AwsSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+    enabled: bool = False
+    account: str = Field(default="", pattern=r"^(?:[0-9]{12})?$")
+    region: str = Field(default="", pattern=r"^(?:[a-z]{2}(-[a-z]+)+-[0-9]+)?$", max_length=64)
+    profile: str = Field(default="", max_length=128, pattern=r"^[\w. @+-]*$")
+
+    @model_validator(mode="after")
+    def complete(self):
+        if self.enabled and not (self.account and self.region and self.profile):
+            raise ValueError
+        if re.fullmatch(r"(?:AKIA|ASIA)[A-Z0-9]{16}", self.profile):
+            raise ValueError
+        return self
+
+    @classmethod
+    def from_saved(cls, data):
+        return cls(
+            enabled=data.get("verify_on_run", False),
+            account=data.get("account", ""),
+            profile=data.get("profile") or "",
+            region=data.get("region", ""),
+        )
+
+
+class Name(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,59}$")
+
+
+class Project(Name):
+    aws: AwsSettings | None = None
     repositories: list[Source] = Field(min_length=1, max_length=30)
+
+
+class SaveProject(Project):
+    revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    create_only: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def enforce_revision(self):
+        # Old clients sent neither create_only nor a revision.
+        if (
+            "create_only" in self.model_fields_set and not self.create_only and not self.revision
+        ) or (self.create_only and self.revision):
+            raise ValueError
+        return self
+
+
+class Transfer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=1, le=1, strict=True)
+    project: Project
+
+
+def settings_revision(scope, data):
+    return hashlib.sha256(json.dumps([scope, data], sort_keys=True).encode()).hexdigest()
+
+
+def read_settings(c, scope):
+    row = c.execute("SELECT content FROM preferences WHERE scope=?", (scope,)).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def store_settings(c, scope, data):
+    c.execute("INSERT OR REPLACE INTO preferences VALUES(?,?)", (scope, json.dumps(data)))
 
 
 def choose_folder():
@@ -89,6 +153,63 @@ class Catalog:
                 "CREATE TABLE IF NOT EXISTS projects(workspace TEXT,name TEXT,content TEXT,PRIMARY KEY(workspace,name))"
             )
 
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS project_epochs("
+                "workspace TEXT,name TEXT,generation INTEGER,PRIMARY KEY(workspace,name))"
+            )
+            c.execute("CREATE TABLE IF NOT EXISTS preferences(scope TEXT PRIMARY KEY,content TEXT)")
+
+    def scope(self, c, name):
+        row = c.execute(
+            "SELECT generation FROM project_epochs WHERE workspace=? AND name=?", (self.key, name)
+        ).fetchone()
+        # Preserve existing scopes until a registration is deleted.
+        key = f"registered:{self.key}:{name}"
+        return key if not row else f"{key}:{row[0]}"
+
+    def active(self, name, scope):
+        with closing(sqlite3.connect(self.db)) as c:
+            c.execute("BEGIN")
+            return self.scope(c, name) == scope and bool(
+                c.execute(
+                    "SELECT 1 FROM projects WHERE workspace=? AND name=?", (self.key, name)
+                ).fetchone()
+            )
+
+    def sources(self, name, scope):
+        with closing(sqlite3.connect(self.db)) as c:
+            c.execute("BEGIN")
+            if scope != self.scope(c, name):
+                raise HTTPException(409, "プロジェクトが変更されました。再起動してください")
+            return self.record(c, name)
+
+    @staticmethod
+    def revision(scope, items, data):
+        raw = json.dumps([scope, items, data], sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(raw.encode()).hexdigest()
+
+    def record(self, c, name, expected=None):
+        row = c.execute(
+            "SELECT content FROM projects WHERE workspace=? AND name=?", (self.key, name)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "プロジェクトが見つかりません")
+        items = json.loads(row[0])
+        if expected is not None:
+            scope = self.scope(c, name)
+            if expected != self.revision(scope, items, read_settings(c, scope)):
+                raise HTTPException(409, "登録内容が変更されました。一覧を再読み込みしてください")
+        return items
+
+    @contextmanager
+    def changing(self):
+        if not self.lock.acquire(False):
+            raise HTTPException(409, "プロジェクトの更新中です")
+        try:
+            yield
+        finally:
+            self.lock.release()
+
     def pick(self):
         if not self.picker.acquire(False):
             raise HTTPException(409, "フォルダー選択画面が既に開いています")
@@ -120,20 +241,27 @@ class Catalog:
                 )
             }
 
+    def local_path(self, raw, *, remote=False):
+        rel = Path(raw)
+        absolute = rel.is_absolute()
+        if (
+            (rel.anchor and not absolute)
+            or (absolute and (remote or rel == rel.parent))
+            or str(raw).replace("/", "\\").startswith("\\\\")
+            or ".." in rel.parts
+            or excluded(rel)
+            or '"' in raw
+            or (absolute and not self.external and not rel.is_relative_to(self.base))
+        ):
+            raise ValueError
+        return rel
+
     def resolve(self, items):
         paths = {}
         for item in items:
             base = self.remote if item["url"] else self.base
-            rel = Path(item["location"])
+            rel = self.local_path(item["location"], remote=bool(item["url"]))
             absolute = rel.is_absolute()
-            if (
-                (rel.anchor and not absolute)
-                or (absolute and (item["url"] or rel == rel.parent))
-                or str(rel).startswith("\\\\")
-                or ".." in rel.parts
-                or excluded(rel)
-            ):
-                raise ValueError
             path = (base / rel).resolve(strict=True)
             if (
                 not path.is_dir()
@@ -147,37 +275,106 @@ class Catalog:
             paths[item["id"]] = path
         return paths
 
-    def save(self, project):
-        if not self.lock.acquire(False):
-            raise HTTPException(409, "取得中です")
+    def validate_source(self, r, *, listing=False):
+        if bool(r.path) == bool(r.url):
+            raise ValueError
+        if r.url:
+            if self.company and not r.gitlab and not r.url.startswith("https://github.com/"):
+                raise HTTPException(
+                    422,
+                    "Git の接続先を確認してください。社内GitLabの場合は「社内 GitLab」を選択してください",
+                )
+            if r.gitlab and not self.company:
+                raise HTTPException(422, "社内GitLabは会社モードで利用できます")
+            git_source.validate_remote(r.url, r.gitlab, r.github_private)
+        elif (
+            r.gitlab
+            or r.github_private
+            or r.commit
+            or (r.branch != "main" and not listing)
+            or not r.path.strip('"').strip()
+            or any(ord(ch) < 32 for ch in r.path)
+            or "://" in r.path
+        ):
+            raise ValueError
+        if r.path:
+            self.local_path(
+                r.path[1:-1] if r.path.startswith('"') and r.path.endswith('"') else r.path
+            )
+        if (r.branch or not listing) and not git_source.valid_branch(r.branch):
+            raise ValueError
+        if r.commit and not git_source.COMMIT_ID.fullmatch(r.commit):
+            raise git_source.InvalidCommit
+
+    def validate_project(self, project):
+        if len({r.id for r in project.repositories}) != len(project.repositories):
+            raise ValueError
+        for r in project.repositories:
+            self.validate_source(r)
+
+    def revisions(self, source: Source):
         try:
-            old = self.rows().get(project.id)
+            self.validate_source(source, listing=True)
+            local = None
+            if not source.url:
+                item = {"id": source.id, "location": source.path.strip('"'), "url": ""}
+                local = self.resolve([item])[source.id]
+            return git_source.revisions(
+                source.url,
+                source.branch,
+                gitlab=source.gitlab,
+                github_private=source.github_private,
+                local=local,
+            )
+        except (ValueError, OSError, subprocess.SubprocessError, RuntimeError) as exc:
+            raise HTTPException(
+                422, "Gitの一覧を取得できません。接続先・認証・パス・ブランチを確認してください"
+            ) from exc
+
+    def save(self, project):
+        with self.changing():
+            return self.update(project)
+
+    def update(self, project):
+        try:
+            with closing(sqlite3.connect(self.db)) as c:
+                c.execute("BEGIN")
+                scope = self.scope(c, project.id)
+                exists = c.execute(
+                    "SELECT 1 FROM projects WHERE workspace=? AND name=?", (self.key, project.id)
+                ).fetchone()
+                expected = getattr(project, "revision", None)
+                if not exists and expected is not None:
+                    raise HTTPException(
+                        409, "削除済みのプロジェクトです。一覧を再読み込みしてください"
+                    )
+                old = self.record(c, project.id, expected) if exists else None
+            if old is not None and getattr(project, "create_only", False):
+                raise HTTPException(409, "同じプロジェクトIDが登録されています")
             if old is not None and not {i["id"] for i in old} <= {
                 i.id for i in project.repositories
             }:
                 raise HTTPException(409, "再読込して既存のリポジトリを含めてください")
-            if len({r.id for r in project.repositories}) != len(project.repositories):
-                raise ValueError
+            self.validate_project(project)
+            self.resolve(
+                [
+                    {"id": r.id, "location": r.path.strip('"'), "url": ""}
+                    for r in project.repositories
+                    if r.path
+                ]
+            )
             items = []
             for r in project.repositories:
-                if bool(r.path) == bool(r.url):
-                    raise ValueError
                 item = r.model_dump()
                 if r.url:
-                    if (
-                        self.company
-                        and not r.gitlab
-                        and not r.url.startswith("https://github.com/")
-                    ):
-                        raise HTTPException(
-                            422,
-                            "公開GitHub用の指定です。社内GitLabの場合は「Git の接続先」で「社内 GitLab」を選択してください。選択欄がない場合はArchScopeを再起動し画面を再読み込みしてください",
-                        )
-                    if r.gitlab and not self.company:
-                        raise HTTPException(422, "社内GitLabは会社モードで利用できます")
                     try:
                         path, sha = git_source.sync(
-                            self.remote, r.url, r.branch, r.commit, gitlab=r.gitlab
+                            self.remote,
+                            r.url,
+                            r.branch,
+                            r.commit,
+                            gitlab=r.gitlab,
+                            **({"github_private": True} if r.github_private else {}),
                         )
                     except git_source.InvalidGitLab as exc:
                         raise HTTPException(
@@ -198,16 +395,16 @@ class Catalog:
                             detail = "Gitの実行権限と保存先の書き込み権限を確認してください"
                         raise HTTPException(422, detail) from exc
                     except subprocess.SubprocessError as exc:
-                        if not r.gitlab:
+                        if not r.gitlab and not r.github_private:
                             raise
+                        service = "GitLab" if r.gitlab else "非公開GitHub"
                         raise HTTPException(
                             422,
-                            "GitLabの取得に失敗しました。VPN・証明書・Git Credential Managerの認証・URL・ブランチを確認してください",
+                            service
+                            + "の取得に失敗しました。VPN・証明書・Git Credential Managerの認証・URL・ブランチを確認してください",
                         ) from exc
                     item.update(location=path.relative_to(self.remote).as_posix(), revision=sha)
                 else:
-                    if r.gitlab:
-                        raise ValueError
                     path = r.path
                     if path.startswith('"') and path.endswith('"'):
                         path = path[1:-1]
@@ -217,11 +414,35 @@ class Catalog:
                 items.append(item)
             self.resolve(items)
             with closing(sqlite3.connect(self.db)) as c, c:
+                c.execute("BEGIN IMMEDIATE")
+                current = c.execute(
+                    "SELECT content FROM projects WHERE workspace=? AND name=?",
+                    (self.key, project.id),
+                ).fetchone()
+                if (
+                    scope != self.scope(c, project.id)
+                    or (json.loads(current[0]) if current else None) != old
+                ):
+                    raise HTTPException(409, "登録内容が変更されました。再読み込みしてください")
+                if expected is not None:
+                    self.record(c, project.id, expected)
+                if project.aws is not None:
+                    data = read_settings(c, scope)
+                    data.update(
+                        project.aws.model_dump(exclude={"enabled"}),
+                        verify_on_run=project.aws.enabled,
+                    )
+                    store_settings(c, scope, data)
                 c.execute(
                     "INSERT OR REPLACE INTO projects VALUES(?,?,?)",
                     (self.key, project.id, json.dumps(items)),
                 )
             return old is None
+        except git_source.InvalidGitLab as exc:
+            raise HTTPException(
+                422,
+                "社内GitLabのHTTPSクローンURLと許可された接続先を確認してください。認証情報はURLに含めません",
+            ) from exc
         except git_source.InvalidCommit as exc:
             raise HTTPException(
                 422,
@@ -231,21 +452,184 @@ class Catalog:
             raise HTTPException(
                 422, "パスの範囲・重複、GitのURL、ブランチ、コミットを確認してください"
             ) from exc
-        finally:
-            self.lock.release()
+
+    def overview(self):
+        result = []
+        with closing(sqlite3.connect(self.db)) as c:
+            c.execute("BEGIN")
+            for name, raw in c.execute(
+                "SELECT name,content FROM projects WHERE workspace=? ORDER BY name", (self.key,)
+            ):
+                scope = self.scope(c, name)
+                data = read_settings(c, scope)
+                latest = c.execute(
+                    "SELECT stamp,count,partial FROM runs WHERE scope=? ORDER BY id DESC LIMIT 1",
+                    (scope,),
+                ).fetchone()
+                count = c.execute("SELECT COUNT(*) FROM runs WHERE scope=?", (scope,)).fetchone()[0]
+                items = json.loads(raw)
+                result.append(
+                    {
+                        "id": name,
+                        "revision": self.revision(scope, items, data),
+                        "repositories": [
+                            {p: v for p, v in item.items() if p != "location"} for item in items
+                        ],
+                        "aws": {
+                            "enabled": data.get("verify_on_run", False),
+                            "account": data.get("account", ""),
+                            "region": data.get("region", ""),
+                            "profile": data.get("profile") or "",
+                        },
+                        "summary": {
+                            "runs": count,
+                            "latest": {
+                                "stamp": latest[0],
+                                "count": latest[1],
+                                "partial": bool(latest[2]),
+                            }
+                            if latest
+                            else None,
+                        },
+                    }
+                )
+        return result
+
+    def preview(self, body: Transfer):
+        try:
+            self.validate_project(body.project)
+        except ValueError as exc:
+            raise HTTPException(422, "移行先のパス・Git設定を確認してください") from exc
+        return body
+
+    def export(self, name: str, revision: str):
+        with closing(sqlite3.connect(self.db)) as c:
+            c.execute("BEGIN")
+            items = self.record(c, name, revision)
+            data = read_settings(c, self.scope(c, name))
+        try:
+            sources = [
+                Source(**{k: v for k, v in item.items() if k in Source.model_fields})
+                for item in items
+            ]
+            project = Project(id=name, repositories=sources, aws=AwsSettings.from_saved(data))
+            return self.preview(Transfer(version=1, project=project))
+        except ValueError as exc:
+            raise HTTPException(
+                422, "移行前にプロジェクトのAWS・Git設定を確認してください"
+            ) from exc
+
+    def duplicate(self, name, new, revision):
+        with closing(sqlite3.connect(self.db)) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            items = self.record(c, name, revision)
+            try:
+                c.execute("INSERT INTO projects VALUES(?,?,?)", (self.key, new, json.dumps(items)))
+            except sqlite3.IntegrityError as exc:
+                raise HTTPException(409, "同じプロジェクトIDが登録されています") from exc
+            store_settings(c, self.scope(c, new), read_settings(c, self.scope(c, name)))
+
+    def delete(self, name, expected, revision):
+        with closing(sqlite3.connect(self.db)) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            self.record(c, name, revision)
+            scope = self.scope(c, name)
+            if expected != scope:
+                raise HTTPException(409, "プロジェクトが変更されました。再起動してください")
+            for table in ("runs", "annotations", "reviews", "layouts", "preferences"):
+                c.execute(f"DELETE FROM {table} WHERE scope=?", (scope,))
+            c.execute("DELETE FROM projects WHERE workspace=? AND name=?", (self.key, name))
+            c.execute(
+                "INSERT INTO project_epochs VALUES(?,?,1) ON CONFLICT(workspace,name) "
+                "DO UPDATE SET generation=generation+1",
+                (self.key, name),
+            )
 
 
-def preferences(app, db, scope, env):
+def register(app, catalog, build, launcher):
+    mounted = {}
+
+    def mount(key):
+        previous = mounted.get(key)
+        if previous:
+            previous.state.removed = True
+            app.router.routes[:] = [
+                r for r in app.routes if getattr(r, "app", None) is not previous
+            ]
+        child = build(key)
+        app.mount("/p/" + key, child)
+        mounted[key] = child
+
+    for key in catalog.rows():
+        mount(key)
+
+    @app.get("/api/projects")
+    def projects():
+        return {
+            "workspace": str(catalog.base) if launcher else catalog.base.name,
+            "launcher": launcher,
+            "gitlab": catalog.company,
+            "picker": launcher and os.name == "nt",
+            "projects": catalog.overview(),
+        }
+
+    @app.post("/api/projects")
+    def save_project(project: SaveProject):
+        with catalog.changing():
+            created = catalog.update(project)
+            if created or project.id not in mounted:
+                mount(project.id)
+        return {"id": project.id}
+
+    app.post("/api/projects/git")(catalog.revisions)
+    app.post("/api/projects/preview")(catalog.preview)
+    app.get("/api/projects/{name}/export")(catalog.export)
+
+    @app.post("/api/projects/{name}/duplicate")
+    def duplicate(name: str, target: Name, revision: str):
+        with catalog.changing():
+            catalog.duplicate(name, target.id, revision)
+            mount(target.id)
+        return {"id": target.id}
+
+    @app.delete("/api/projects/{name}")
+    def remove(name: str, revision: str):
+        with catalog.changing():
+            child = mounted.get(name)
+            if not child:
+                raise HTTPException(404, "プロジェクトが見つかりません")
+            state = child.state
+            with state.gate:
+                if state.active or state.analysis.locked():
+                    raise HTTPException(409, "処理中です。終了後に削除してください")
+                catalog.delete(name, state.scope, revision)
+                state.removed = True
+            app.router.routes[:] = [r for r in app.routes if getattr(r, "app", None) is not child]
+            del mounted[name]
+        return {"id": name}
+
+
+def preferences(app, db, scope, env, begin_write):
     with closing(sqlite3.connect(db)) as c, c:
         c.execute("CREATE TABLE IF NOT EXISTS preferences(scope TEXT PRIMARY KEY,content TEXT)")
 
     def read():
         with closing(sqlite3.connect(db)) as c:
-            row = c.execute("SELECT content FROM preferences WHERE scope=?", (scope,)).fetchone()
-            return json.loads(row[0]) if row else {}
+            return read_settings(c, scope)
 
     @app.put("/api/preferences")
-    def save(opts: Options):
+    def save(opts: Options, revision: str | None = None):
+        try:
+            for profile in [
+                opts.profile,
+                opts.bedrock_profile,
+                *(t.profile for t in opts.additional),
+            ]:
+                AwsSettings(profile=profile or "")
+        except ValueError as exc:
+            raise HTTPException(
+                422, "AWS プロファイル名を確認してください。認証情報は保存できません"
+            ) from exc
         if opts.provider and opts.provider not in available(env):
             raise HTTPException(422, "接続先を確認してください")
         if opts.bedrock_endpoint:
@@ -291,7 +675,25 @@ def preferences(app, db, scope, env):
             for t in opts.additional
         ]
         with closing(sqlite3.connect(db)) as c, c:
-            c.execute("INSERT OR REPLACE INTO preferences VALUES(?,?)", (scope, json.dumps(data)))
-        return {"saved": True}
+            begin_write(c)
+            current = read_settings(c, scope)
+            if revision is not None and revision != settings_revision(scope, current):
+                raise HTTPException(409, "設定が更新されています。設定画面を開き直してください")
+            if opts.verify_on_run is not None:
+                data["verify_on_run"] = opts.verify_on_run
+            elif "verify_on_run" in current:
+                data["verify_on_run"] = current["verify_on_run"]
+                for field in ("account", "profile", "region"):
+                    if field not in opts.model_fields_set and field in current:
+                        data[field] = current[field]
+            if scope.startswith("registered:"):
+                try:
+                    AwsSettings.from_saved(data)
+                except ValueError as exc:
+                    raise HTTPException(
+                        422, "AWSアカウント・リージョン・プロファイル名を確認してください"
+                    ) from exc
+            store_settings(c, scope, data)
+        return {"saved": True, "settings_revision": settings_revision(scope, data)}
 
     return read

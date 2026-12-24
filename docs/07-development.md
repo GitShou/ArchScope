@@ -9,6 +9,7 @@
 | CLI・Web の入口 | [cli.py](../src/archscope/cli.py)、[web.py](../src/archscope/web.py)。共通の解析処理は [analysis.py](../src/archscope/analysis.py) に置く |
 | 対象の探索・静的解析 | [workspace.py](../src/archscope/workspace.py)、[discover.py](../src/archscope/discover.py)、[adapters.py](../src/archscope/adapters.py) と言語別の解析処理 |
 | AWS 照合・AI 調査 | [reconciliation.py](../src/archscope/reconciliation.py)、[assist.py](../src/archscope/assist.py)、[investigate.py](../src/archscope/investigate.py) |
+| プロジェクト・Git・図の保存 | [projects.py](../src/archscope/projects.py)、[git_source.py](../src/archscope/git_source.py)、[layout_store.py](../src/archscope/layout_store.py)、[projects.tsx](../frontend/src/projects.tsx)、[editSession.ts](../frontend/src/editSession.ts) |
 | ジョブ・解析履歴 | [jobs.py](../src/archscope/jobs.py)、[history.py](../src/archscope/history.py) |
 | 画面・図の生成と編集 | [main.tsx](../frontend/src/main.tsx)、[viewModel.ts](../frontend/src/viewModel.ts)、[editModel.ts](../frontend/src/editModel.ts)、[position.ts](../frontend/src/position.ts) |
 | 共有範囲・単一 HTML | [share.ts](../frontend/src/share.ts)、[standalone.ts](../frontend/src/standalone.ts) |
@@ -55,6 +56,10 @@ Playwright を Node.js から読み込めて Edge が利用できる環境では
 
 ```powershell
 node tools/ui-benchmark.cjs --smoke --assets src/archscope/static
+node frontend/tests/editBrowser.cjs
+uv run --frozen python tools/project_smoke.py
 ```
+
+編集の単体操作はメモリー上の画面と模擬 API で確認する。プロジェクトの通し試験は一時フォルダーに合成入力と履歴 DB を作り、ループバック上でビルド済みの画面を操作する。通常の登録内容や認証情報は使わない。
 
 レビューには、変更に関係する試験結果、実行条件と未検証範囲を添える。[検証記録の例](10-benchmarks.md#checks-551a7d7)のように、通常試験と実通信、操作確認と性能測定を区別する。

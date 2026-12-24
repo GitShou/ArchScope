@@ -1,4 +1,12 @@
 import { planIds } from "./plan";
+import { PrimaryAwsFields } from "./PrimaryAwsFields";
+import { scopeError } from "./projectForm";
+import {
+  currentDraft,
+  settingsOptions,
+  preferencesPath,
+  type SettingsDraft,
+} from "./settingsDraft";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   actionText,
@@ -30,6 +38,7 @@ const providers = {
 };
 type Provider = keyof typeof providers;
 export type Options = {
+  verify_on_run?: boolean;
   preview_digest?: string;
   provider: Provider;
   codex_model: string;
@@ -81,7 +90,8 @@ type Preview = {
   model_schedule?: ScheduledModel[];
   diagnostics: number;
 };
-type Defaults = {
+export type Defaults = {
+  settings_revision: string;
   month_total?: string;
   saved?: Partial<Options>;
   environment: "company" | "personal";
@@ -99,7 +109,7 @@ export async function request<T>(
   if (document.getElementById("archscope-snapshot"))
     throw Error("オフライン表示です");
   const prefix =
-    path === "projects" || path === "projects/folder"
+    path === "projects" || path.startsWith("projects/")
       ? "/"
       : location.pathname.match(/^\/p\/[a-zA-Z0-9_-]+\//)?.[0] || "/";
   const res = await fetch(prefix + "api/" + path, {
@@ -107,6 +117,9 @@ export async function request<T>(
     body: payload ? JSON.stringify(payload) : undefined,
     headers: {
       "Content-Type": "application/json",
+      "X-Archscope-View":
+        document.querySelector<HTMLMetaElement>("meta[name=project-view]")
+          ?.content ?? "",
       "X-Archscope":
         document.querySelector<HTMLMetaElement>("meta[name=session]")!.content,
     },
@@ -118,10 +131,10 @@ export async function request<T>(
     );
   return res.json();
 }
-let draft: Options | undefined;
+let draft: SettingsDraft | undefined;
 export async function stackConnections() {
   const defaults = await request<Defaults>("defaults");
-  const active = draft ?? defaults.saved;
+  const active = currentDraft(defaults, draft) ?? defaults.saved;
   return [active, ...(active?.additional ?? [])].map((t) => ({
     account: t?.account || "",
     region: t?.region || defaults.region,
@@ -149,6 +162,7 @@ export function Settings({
     openai_model: "",
     ai_timeout: 300,
     mode: "local",
+    verify_on_run: false,
     additional: [],
     account: "",
     region: "ap-northeast-1",
@@ -177,11 +191,28 @@ export function Settings({
     budget_usd: "1",
   });
   const [saved, savedMessage] = useState("");
+  const primary = {
+    enabled: !!o.verify_on_run,
+    account: o.account,
+    profile: o.profile,
+    region: o.region,
+  };
   async function saveSettings() {
+    if (!defaults) return;
+    const issue = scopeError(primary);
+    if (issue) {
+      alert(issue);
+      return;
+    }
     wait(true);
     alert("");
     try {
-      await request("preferences", "PUT", o);
+      const result = await request<{ saved: true; settings_revision: string }>(
+        preferencesPath(defaults.settings_revision),
+        "PUT",
+        o,
+      );
+      setDefaults({ ...defaults, settings_revision: result.settings_revision });
       savedMessage("このプロジェクトに保存しました");
     } catch (e) {
       alert(String(e));
@@ -197,30 +228,12 @@ export function Settings({
     request<Defaults>("defaults")
       .then((d) => {
         setDefaults(d);
-        set(
-          (x) =>
-            draft || {
-              ...x,
-              provider: d.providers[0],
-              region: d.region,
-              bedrock_region: d.region,
-              bedrock_model: d.model,
-              ...d.saved,
-              additional:
-                d.saved?.additional?.map((t) => ({
-                  ...t,
-                  profile: t.profile || "",
-                  mapping: {},
-                })) || [],
-              ai: false,
-              mode: "local",
-            },
-        );
+        set((x) => settingsOptions(d, x, draft));
       })
       .catch((e) => alert(e.message));
   }, []);
   useEffect(() => {
-    if (defaults) draft = o;
+    if (defaults) draft = { revision: defaults.settings_revision, options: o };
   }, [o, defaults]);
   const [stage, progress] = useState("");
   useEffect(() => {
@@ -406,7 +419,7 @@ export function Settings({
       </div>
       <fieldset disabled={!defaults || busy || waiting}>
         <p>
-          接続設定はプロジェクトごとに保存できます。解析方法とAIの有効化、調査指示、照合用IDは保存しません。
+          接続先と照合オプションはプロジェクトごとに保存できます。今回の取得方法、AIの有効化、調査指示、照合用IDは保存しません。
         </p>
         <h3>AWS 構成の取得</h3>
         <label>
@@ -425,12 +438,26 @@ export function Settings({
             <option value="verify">AWS と設計を照合</option>
           </select>
         </label>
+        <PrimaryAwsFields
+          value={primary}
+          visible={live}
+          onChange={(next) => {
+            const changed =
+              next.account !== o.account ||
+              next.profile !== o.profile ||
+              next.region !== o.region;
+            patch({
+              verify_on_run: next.enabled,
+              account: next.account,
+              profile: next.profile,
+              region: next.region,
+              ...(changed ? { mapping: {}, stacks: {}, plan: {} } : {}),
+            });
+          }}
+        />
         {live && (
           <>
             <div className="pairs">
-              {field("account", "アカウント ID", "12桁")}
-              {field("region", "リージョン")}
-              {field("profile", "AWS プロファイル", "既定の認証情報")}
               {field(
                 "cache_minutes",
                 "AWS キャッシュ（分・0で無効、最大1440）",
@@ -970,7 +997,11 @@ export function Settings({
               alert("");
               try {
                 await start(options);
-                draft = { ...o, ...switchOff };
+                if (defaults)
+                  draft = {
+                    revision: defaults.settings_revision,
+                    options: { ...o, ...switchOff },
+                  };
                 close();
               } catch (e) {
                 alert(String(e));

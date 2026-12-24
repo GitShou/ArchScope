@@ -79,3 +79,14 @@ test("only the filtered set counts towards the 250 resource aggregation threshol
   assert.equal(exact.summary, false);
   assert.equal(exact.total, 250);
 });
+
+test("explicitly excluded services stay out of neighbors, links and counts", () => {
+  const result = diagram({ ids: ["c"], excludedServices: ["RDS"] }, true);
+  assert.deepEqual(Object.keys(result.nodes).sort(), ["a", "b", "c"]);
+  assert.deepEqual(result.lines, lines.slice(0, 2));
+  assert.equal(result.total, 3);
+  assert.equal(
+    diagram({ excludedServices: ["RDS", "EC2", "CI::Code"] }, true).total,
+    0,
+  );
+});

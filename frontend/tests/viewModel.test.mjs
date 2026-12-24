@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { buildSync } from "esbuild";
 import { fileURLToPath } from "node:url";
 import { legacyKey, linkKey, muteKeys } from "../src/editModel.ts";
+import { typeCounts } from "../src/resourceFilter.ts";
 
 // Exercise the browser's entire transformation pipeline on synthetic data.
 const bundle = buildSync({
@@ -54,6 +55,51 @@ const options = {
   nearby: false,
 };
 const read = () => edit;
+
+test("service exclusions apply before grouping, while the picker keeps every original service", () => {
+  const grouped = {
+    ...options,
+    nearby: true,
+    edit: {
+      ...edit,
+      groups: [
+        { id: "group-ab", name: "Team", members: ["a", "c"], closed: true },
+      ],
+    },
+  };
+  const initial = prepareView(graph, grouped);
+  const render = (excludedServices) =>
+    prepareView(graph, {
+      ...grouped,
+      filter: { ...empty, excludedServices },
+    });
+  const half = render(["Lambda"]);
+  assert.equal(half.subset.nodes["group-ab"].logical_id, "Team (1)");
+  assert.deepEqual(half.lines, []);
+  const all = render(["Lambda", "IAM"]);
+  assert.deepEqual(
+    all.nodes.map((n) => n.id),
+    ["b"],
+  );
+  assert.deepEqual(all.lines, []);
+  const beside = prepareView(graph, {
+    ...grouped,
+    filter: { ...empty, ids: ["b"], excludedServices: ["Lambda"] },
+  });
+  assert.deepEqual(
+    beside.nodes.map((n) => n.id),
+    ["b"],
+  );
+  for (const state of [initial, half, all, beside]) {
+    assert.deepEqual(state.diagramCandidates, initial.diagramCandidates);
+    const services = new Map(typeCounts(state.diagramCandidates, true));
+    assert.equal(services.get("Lambda"), 1);
+    assert.equal(services.get("IAM"), 1);
+    assert.equal(services.get("Manual::Group"), 1);
+  }
+  assert.equal(initial.subset.nodes["group-ab"].logical_id, "Team (2)");
+  assert.equal(initial.lines.length, 1);
+});
 
 test("showing CloudFormation dependencies keeps a hidden relation out of the combined line", () => {
   const cfn = {

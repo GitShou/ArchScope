@@ -98,6 +98,11 @@ export function prepareView(g: Graph | undefined, options: ViewOptions) {
       diagram ? mode : 0,
       selection,
     );
+  const filterFolded =
+    filter.excludedServices?.length &&
+    edit.groups?.some((group) => group.closed)
+      ? matchesSelection?.allowsService
+      : undefined;
   const edited =
     initialView && source && diagram
       ? applyEdits(
@@ -106,18 +111,21 @@ export function prepareView(g: Graph | undefined, options: ViewOptions) {
             ? remainingConnections(initialView.lines, edit.muted)
             : initialView.lines,
           edit,
+          filterFolded,
         )
       : initialView;
   // Offer the same resources before and after the first selection, including
   // settings that Lv.3 normally folds into the physical components.
   const diagramCandidates =
-    diagram && source && edited
+    diagram && source && edited && initialView
       ? Object.values(
-          placement
+          placement || filterFolded
             ? applyEdits(
                 {
                   ...source,
-                  nodes: visible(source, [], mode, selection).nodes,
+                  nodes: placement
+                    ? visible(source, [], mode, selection).nodes
+                    : initialView.nodes,
                 },
                 [],
                 edit,

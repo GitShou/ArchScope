@@ -96,3 +96,126 @@ function parseEdit(d: Record<string, unknown>): Edit {
 export function serialize(edit: Edit) {
   return JSON.stringify({ format: "archscope-edits", version: 1, edit });
 }
+
+type EditState =
+  | "loading"
+  | "ready"
+  | "saving"
+  | "legacy_failed"
+  | "load_failed"
+  | "write_failed";
+type EditRequest = (
+  path: string,
+  method: string,
+  payload?: unknown,
+) => Promise<unknown>;
+
+// A writer belongs to one view, never to the currently selected tab. Only
+// acknowledged revisions can be used for the next write. A lost response is
+// ambiguous, so stop and keep the most recent draft available for export.
+export function openProjectEdits(
+  scope: string,
+  request: EditRequest,
+  browser: () => Edit | undefined,
+  changed: () => void,
+) {
+  const [format, view_key, mode, repository] = JSON.parse(scope);
+  const instances = format === "archscope-instances-v1";
+  let state: EditState = "loading";
+  let revision = 0;
+  let edit: Edit | undefined;
+  let legacy = false;
+  let queued: Edit | undefined;
+  async function load() {
+    try {
+      valid(
+        (instances || format === "archscope-layout-v1") &&
+          typeof view_key === "string" &&
+          view_key,
+      );
+      valid(
+        Number.isInteger(mode) &&
+          mode >= 0 &&
+          mode <= 10 &&
+          typeof repository === "string",
+      );
+      const query = new URLSearchParams({
+        mode: String(mode),
+        repository,
+        instances: String(instances),
+      });
+      const result = object(await request("edits?" + query, "GET"));
+      valid(result.version === 1 && result.view_key === view_key);
+      valid(
+        typeof result.revision === "number" &&
+          Number.isSafeInteger(result.revision) &&
+          result.revision >= 0,
+      );
+      revision = result.revision as number;
+      if (revision === 0) {
+        valid(result.edit === null);
+        try {
+          edit = browser();
+        } catch {
+          state = "legacy_failed";
+          return;
+        }
+        legacy = !!edit;
+      } else edit = parseEdit(object(result.edit));
+      state = "ready";
+    } catch {
+      state = "load_failed";
+    }
+  }
+  async function save(next: Edit) {
+    if (state !== "ready" && state !== "saving") return;
+    edit = queued = next;
+    if (state === "saving") return;
+    state = "saving";
+    changed();
+    try {
+      while (queued) {
+        const value = parseEdit(queued);
+        queued = undefined;
+        const result = object(
+          await request("edits", "PUT", {
+            version: 1,
+            view_key,
+            mode,
+            repository,
+            instances,
+            revision,
+            edit: value,
+          }),
+        );
+        valid(result.revision === revision + 1);
+        revision++;
+        legacy = false;
+      }
+      state = "ready";
+    } catch {
+      state = "write_failed";
+    }
+    changed();
+  }
+  return {
+    loaded: load(),
+    save,
+    skipLegacy() {
+      // Only a confirmed empty server view may ignore a damaged local copy.
+      if (state === "legacy_failed") {
+        state = "ready";
+        changed();
+      }
+    },
+    get edit() {
+      return edit;
+    },
+    get legacy() {
+      return legacy;
+    },
+    get state() {
+      return state;
+    },
+  };
+}

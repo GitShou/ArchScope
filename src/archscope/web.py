@@ -16,11 +16,12 @@ from typing import Literal
 import uvicorn
 import yaml
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import history
+from . import history, layout_store, projects
 from .adapters import ANALYSIS_ERRORS
 from .analysis import analyze_project, analyze_single
 from .aws import ERRORS
@@ -30,7 +31,7 @@ from .cloud import Options, execute, preview
 from .frontend import ensure_ui
 from .investigate import Progress
 from .limits import Ledger
-from .projects import Catalog, Project, preferences
+from .projects import Catalog, preferences
 from .providers import available, environment
 from .reconciliation import read_inputs, record_coverage
 from .stack_inputs import (
@@ -135,11 +136,29 @@ def create_app(
     ).hexdigest()
     if env == "personal":
         scope = "personal:" + scope
-    if project_id:
-        scope = "registered:" + catalog.key + ":" + project_id
     db.parent.mkdir(parents=True, exist_ok=True)
-    saved = preferences(app, db, scope, env)
-    ledger = Ledger(db, scope)
+    budget_scope = scope
+    if project_id:
+        budget_scope = "registered:" + catalog.key + ":" + project_id
+        with closing(sqlite3.connect(db)) as conn:
+            scope = catalog.scope(conn, project_id)
+        app.state.gate = Lock()
+        app.state.analysis = lock
+        app.state.scope = scope
+        app.state.active = 0
+        app.state.removed = False
+    view_key = hashlib.sha256(scope.encode()).hexdigest()
+
+    def begin_write(conn):
+        # Another server may have deleted the registration while this request was running.
+        conn.execute("BEGIN IMMEDIATE")
+        if project_id and catalog.scope(conn, project_id) != scope:
+            raise HTTPException(409, "登録が変更されたため保存できません。再起動してください")
+
+    if project_id:
+        layout_store.register(app, db, scope, view_key, begin_write)
+    saved = preferences(app, db, scope, env, begin_write)
+    ledger = Ledger(db, budget_scope)
     inventory_cache: dict = {}
     if not project_id:
         catalog = Catalog(db, workspace_root or repo, env, allow_external=allow_external)
@@ -147,8 +166,8 @@ def create_app(
         if launcher and os.name == "nt":
             app.post("/api/projects/folder")(catalog.pick)
 
-        def mount(key):
-            child = create_app(
+        def build_child(key):
+            return create_app(
                 repo,
                 None,
                 db,
@@ -159,34 +178,8 @@ def create_app(
                 catalog=catalog,
                 parent_token=token,
             )
-            app.mount("/p/" + key, child)
 
-        for key in catalog.rows():
-            mount(key)
-
-        @app.get("/api/projects")
-        def projects():
-            return {
-                "workspace": str(catalog.base) if launcher else catalog.base.name,
-                "launcher": launcher,
-                "gitlab": env == "company",
-                "picker": launcher and os.name == "nt",
-                "projects": [
-                    {
-                        "id": k,
-                        "repositories": [
-                            {p: v for p, v in item.items() if p != "location"} for item in items
-                        ],
-                    }
-                    for k, items in catalog.rows().items()
-                ],
-            }
-
-        @app.post("/api/projects")
-        def save_project(project: Project):
-            if catalog.save(project):
-                mount(project.id)
-            return {"id": project.id}
+        projects.register(app, catalog, build_child, launcher)
 
     def analyze_inputs(opts):
         data, sources = static_inputs(opts)
@@ -209,7 +202,7 @@ def create_app(
             return graph, paths or repo
         from .workspace import workspace
 
-        items = catalog.rows()[project_id]
+        items = catalog.sources(project_id, scope)
         paths = catalog.resolve(items)
         settings = {
             "cfn_inputs": cfn,
@@ -245,7 +238,26 @@ def create_app(
             return Response(status_code=403)
         if "/api/" in request.url.path and request.headers.get("x-archscope") != token:
             return Response(status_code=403)
-        res = await call_next(request)
+        if project_id:
+            if not await run_in_threadpool(catalog.active, project_id, scope):
+                return JSONResponse(
+                    {"detail": "登録が変更されました。再起動してください"}, status_code=409
+                )
+            with app.state.gate:
+                previous = request.headers.get("x-archscope-view")
+                if app.state.removed or (previous and previous != view_key):
+                    return JSONResponse(
+                        {"detail": "プロジェクトが変更されました。再読み込みしてください"},
+                        status_code=409,
+                    )
+                app.state.active += 1
+            try:
+                res = await call_next(request)
+            finally:
+                with app.state.gate:
+                    app.state.active -= 1
+        else:
+            res = await call_next(request)
         res.headers["Cache-Control"] = "no-store"
         res.headers["Content-Security-Policy"] = (
             "default-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'"
@@ -256,7 +268,7 @@ def create_app(
     def home():
         return HTMLResponse(f"""<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="session" content="{token}"><title>ArchScope</title><link href="/app.css" rel="stylesheet">
+<meta name="project-view" content="{view_key}"><meta name="session" content="{token}"><title>ArchScope</title><link href="/app.css" rel="stylesheet">
 <div id="root" data-launcher="{int(launcher)}"></div><script src="/app.js"></script></html>""")
 
     @app.get("/favicon.ico")
@@ -273,6 +285,12 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
+        if request.url.path.endswith("/api/edits"):
+            return JSONResponse({"detail": "図の編集データを確認してください"}, status_code=422)
+        if request.url.path.startswith("/api/projects/"):
+            return JSONResponse(
+                {"detail": "設定の形式・バージョンとIDを確認してください"}, status_code=422
+            )
         if "/cfn/" in request.url.path:
             return JSONResponse(
                 {"detail": "AWS接続先とスタック名の形式を確認してください"},
@@ -280,7 +298,9 @@ def create_app(
             )
         if request.url.path == "/api/projects":
             field = exc.errors()[0]["loc"]
-            if field[-1] == "id":
+            if "aws" in field:
+                detail = "AWSアカウント（12桁）・リージョン・プロファイル名を確認してください"
+            elif field[-1] == "id":
                 label = "リポジトリID" if "repositories" in field else "プロジェクトID"
                 detail = (
                     label + "は英字で始まる半角英数字・ハイフン・下線の60文字以内で入力してください"
@@ -304,7 +324,8 @@ def create_app(
                 "SELECT id,stamp,count,partial FROM runs WHERE scope=? ORDER BY id DESC", (scope,)
             )
             return {
-                "view_key": hashlib.sha256(scope.encode()).hexdigest(),
+                "view_key": view_key,
+                "server_edits": bool(project_id),
                 "repo": project_id or repo.name,
                 "environment": env,
                 "config": config.name if config else None,
@@ -313,10 +334,12 @@ def create_app(
 
     @app.get("/api/defaults")
     def defaults():
+        data = saved()
         return {
             "environment": env,
             "providers": available(env),
-            "saved": saved(),
+            "saved": data,
+            "settings_revision": projects.settings_revision(scope, data),
             "month_total": ledger.update(0)[1],
             "endpoint": (os.getenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME") or "")
             if env == "company"
@@ -447,6 +470,7 @@ def create_app(
             if not cancelled:
                 progress.check()
             with closing(sqlite3.connect(db)) as conn, conn:
+                begin_write(conn)
                 cur = conn.execute(
                     "INSERT INTO runs(scope,stamp,count,partial,data) VALUES (?,?,?,?,?)",
                     (
@@ -537,6 +561,7 @@ def create_app(
         digest = history.fingerprint(items[index])
         group = items[index].get("conflict")
         with closing(sqlite3.connect(db)) as conn, conn:
+            begin_write(conn)
             # The group is always the one generated by the server. Replacing
             # its winner must be atomic even for concurrent review requests.
             if group and body.decision == "approved":
@@ -563,6 +588,7 @@ def create_app(
             raise HTTPException(404, "対象が見つかりません")
         label, note = edit.label.strip(), edit.note.strip()
         with closing(sqlite3.connect(db)) as conn, conn:
+            begin_write(conn)
             params = (scope, edit.node, node["type"])
             if label or note:
                 conn.execute(

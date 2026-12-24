@@ -99,7 +99,9 @@
   right: 24px;
   top: 100%;
   z-index: 5;
-  width: min(400px, calc(100vw - 32px));
+  width: min(435px, calc(100vw - 32px));
+  max-height: 64vh;
+  overflow: auto;
   padding: 12px;
   display: flex;
   flex-direction: column;
@@ -108,6 +110,18 @@
   border: 1px solid var(--line);
   border-radius: 12px;
   box-shadow: 0 10px 32px #12263c28;
+}
+.choice-bulk {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.choice-bulk small {
+  margin-right: auto;
+}
+.choice-bulk button {
+  padding: 5px 10px;
+  font-size: 13px;
 }
 .choice-mode button {
   flex: 1;

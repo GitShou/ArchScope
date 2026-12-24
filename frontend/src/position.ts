@@ -45,6 +45,45 @@ export function pinAt(
     return next;
 }
 
+// A selection may move into its own vacated slots. Limit the common offset to
+// every original frame before testing the occupied slots of unselected cards.
+export function pinSelectionAt(
+  base: Layout,
+  rendered: Pick<Layout, "pos"> & { revertedPins?: string[] },
+  ids: string[],
+  anchor: string,
+  target: Pos,
+) {
+  const moving = new Set(ids);
+  const origin = rendered.pos[anchor];
+  if (!origin || !moving.has(anchor)) return;
+  let dx = target.x - origin.x,
+    dy = target.y - origin.y;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+  for (const id of moving) {
+    if (!Object.hasOwn(base.pos, id) || !Object.hasOwn(rendered.pos, id))
+      return;
+    const p = rendered.pos[id];
+    const bounded = clampToFrame(base, id, { x: p.x + dx, y: p.y + dy });
+    dx = bounded.x - p.x;
+    dy = bounded.y - p.y;
+  }
+  if (!dx && !dy) return;
+  const pins: Record<string, Pos> = {};
+  // Reapplying a rejected pin after its obstacle moved could displace an
+  // unselected card or split the moving set. Keep its visible position.
+  for (const id of rendered.revertedPins ?? [])
+    if (!moving.has(id)) pins[id] = rendered.pos[id];
+  const others = Object.entries(rendered.pos).filter(([id]) => !moving.has(id));
+  for (const id of moving) {
+    const p = rendered.pos[id];
+    const next = { x: p.x + dx, y: p.y + dy };
+    if (others.some(([, point]) => overlaps(point, next))) return;
+    pins[id] = next;
+  }
+  return pins;
+}
+
 export function position(
   base: Layout | undefined,
   lines: Link[],
@@ -101,5 +140,5 @@ export function position(
       { x: b.x + 100, y: z },
     ];
   });
-  return { ...base, pos, paths };
+  return { ...base, pos, paths, revertedPins: reverted };
 }

@@ -1,0 +1,223 @@
+.settings.project-screen {
+  width: min(920px, 94vw);
+  overflow-wrap: anywhere;
+  --panel: #fff;
+  --line: #d6e1ec;
+  --accent: #046c66;
+  --faint: #f0f5fa;
+}
+.night .settings.project-screen {
+  --panel: #162536;
+  --line: #405771;
+  --accent: #79e7d3;
+  --faint: #1e3349;
+}
+.settings.project-screen .heading,
+.project-name,
+.project-row,
+.project-actions,
+.project-entry,
+.project-location {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.project-screen .heading {
+  z-index: 1;
+}
+.project-screen .heading:first-child {
+  top: 0;
+  bottom: auto;
+}
+.project-screen h2 {
+  font-size: 18px;
+}
+.project-screen .project-row h3 {
+  margin: 0;
+}
+.project-row,
+.project-entry,
+.project-location {
+  justify-content: space-between;
+}
+.project-row {
+  margin: 22px 0 8px;
+}
+.project-screen .project-location {
+  margin: 0;
+  padding: 15px 0;
+}
+.project-screen a {
+  color: var(--accent);
+  text-decoration: none;
+}
+.project-screen a:hover {
+  text-decoration: underline;
+}
+.project-filters,
+.folder-row,
+.ref-selection,
+.primary-aws-fields {
+  display: grid;
+  gap: 12px;
+  align-items: start;
+}
+.project-filters {
+  grid-template-columns: minmax(0, 1fr) minmax(155px, 28%);
+}
+.project-filters input {
+  box-sizing: border-box;
+}
+.folder-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
+.project-screen .project-entry,
+.project-screen .project-source,
+.project-screen .primary-aws {
+  margin: 0 0 12px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  height: auto;
+}
+.project-screen .project-source,
+.project-screen .primary-aws {
+  margin-top: 12px;
+}
+.project-screen .project-source .project-row {
+  margin: 0;
+}
+.project-source button,
+.project-actions button {
+  padding: 8px 12px;
+  font-size: 13px;
+}
+.project-entry .project-name a {
+  font-size: 17px;
+  font-weight: 650;
+}
+.project-name small,
+.project-state {
+  font-size: 12px;
+  background: var(--faint);
+  border-radius: 5px;
+  padding: 3px 7px;
+}
+.project-state[data-state="ready"] {
+  background: #e3f7f0;
+  color: #075b4c;
+}
+.project-state[data-state="partial"] {
+  background: #fff0d6;
+  color: #86450b;
+}
+.settings .project-entry p {
+  margin: 6px 0 1px;
+}
+.project-screen .project-source p,
+.primary-aws p {
+  margin: 8px 0;
+}
+.project-screen .project-id {
+  max-width: 420px;
+  margin-top: 6px;
+}
+.project-entry .project-actions {
+  gap: 6px;
+}
+.project-screen .project-danger {
+  color: #b12538;
+}
+.night .project-screen .project-danger {
+  color: #ffafb4;
+}
+.settings.project-screen .project-confirm-delete {
+  background: #b12538;
+  color: white;
+  border-color: transparent;
+}
+.project-screen .project-notice {
+  border-left: 3px solid var(--accent);
+  padding: 8px 12px;
+  background: var(--panel);
+}
+.project-screen .project-footer {
+  flex-wrap: wrap;
+}
+.project-footer span {
+  flex: 1 1 240px;
+  font-size: 13px;
+}
+.project-footer span:empty {
+  flex-basis: 0;
+}
+.project-refs {
+  margin-top: 12px;
+}
+.project-refs summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--accent);
+}
+.ref-selection {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.ref-selection button {
+  margin-top: 8px;
+}
+.project-refs .ref-selection > div:last-child {
+  align-self: end;
+}
+.local-commits {
+  max-height: 200px;
+  overflow: auto;
+}
+.local-commits div {
+  margin: 8px 0;
+}
+.local-commits code {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.primary-aws-fields {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.settings .primary-aws .inline {
+  margin: 0;
+  font-weight: 600;
+}
+.settings .primary-aws input[type="checkbox"] {
+  vertical-align: middle;
+  margin-right: 7px;
+}
+.settings fieldset > .primary-aws {
+  margin-block: 15px;
+}
+@media (max-width: 690px) {
+  .project-filters,
+  .ref-selection,
+  .primary-aws-fields,
+  .folder-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+  .folder-row button {
+    margin-top: 6px;
+    justify-self: start;
+  }
+  .project-screen .project-entry,
+  .project-screen .project-source,
+  .project-screen .primary-aws,
+  .settings.project-screen .heading {
+    padding: 12px;
+  }
+  .settings.project-screen fieldset {
+    padding-inline: 12px;
+  }
+  .project-screen .heading:first-child {
+    position: static;
+  }
+}

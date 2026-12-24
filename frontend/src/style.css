@@ -303,6 +303,24 @@ header {
 .edits section details {
   padding: 10px 0;
 }
+.edit-selection {
+  margin: 10px 0;
+  padding: 10px;
+  border: 1px solid #319487;
+  border-radius: 7px;
+}
+.edit-selection p {
+  margin: 6px 0;
+}
+.edit-warning {
+  margin: 6px 2%;
+  padding: 10px 14px;
+  border-left: 4px solid #c36800;
+  background: #fcad3030;
+}
+.edit-warning button {
+  margin-left: 6px;
+}
 body.night {
   background: #101a28;
   color: #dce6f4;
