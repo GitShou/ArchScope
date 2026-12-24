@@ -2,6 +2,7 @@
 
 import errno
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -12,6 +13,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import sleep
 from urllib.parse import urlsplit
+
+from .input_files import (
+    EXCLUDED_DIRS,
+    MAX_FILE_BYTES,
+    MAX_OMISSION_PATH,
+    MAX_OMISSIONS,
+    OMISSIONS,
+    SNAPSHOT_VERSION,
+    analysis_file,
+)
 
 URL = r"https://github\.com/[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,99}"
 COMMIT_ID = re.compile(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})")
@@ -322,12 +333,14 @@ def revisions(
 
 def export(archive, base):
     total = 0
+    omitted = {}
+    truncated = False
     with zipfile.ZipFile(archive) as z:
         if len(z.infolist()) > 100000:
             raise ValueError
         for item in z.infolist():
             name = item.filename
-            if item.is_dir() or (item.external_attr >> 16) & 0o170000 == 0o120000:
+            if item.is_dir():
                 continue
             parts = name.split("/")
             if (
@@ -344,31 +357,16 @@ def export(archive, base):
                 )
             ):
                 raise ValueError
-            if any(
-                p.lower() in {".git", ".aws", "node_modules", ".terraform", ".venv"} for p in parts
-            ):
+            if parts[0].lower() == OMISSIONS or any(p.lower() in EXCLUDED_DIRS for p in parts):
                 continue
-            if (
-                Path(name).suffix.lower()
-                not in {
-                    ".tf",
-                    ".py",
-                    ".js",
-                    ".ts",
-                    ".php",
-                    ".json",
-                    ".yaml",
-                    ".yml",
-                    ".toml",
-                    ".ini",
-                    ".sh",
-                    ".ps1",
-                    ".sql",
-                }
-                and parts[-1] != "Dockerfile"
-            ):
+            if not analysis_file(Path(name)):
                 continue
-            if item.file_size > 4 * 1024**2:
+            link = (item.external_attr >> 16) & 0o170000 == 0o120000
+            if link or item.file_size > MAX_FILE_BYTES:
+                if len(omitted) < MAX_OMISSIONS and len(name) <= MAX_OMISSION_PATH:
+                    omitted[name] = "link" if link else "size"
+                else:
+                    truncated = True
                 continue
             total += item.file_size
             if total > 256 * 1024**2:
@@ -379,6 +377,10 @@ def export(archive, base):
             dest.parent.mkdir(parents=True, exist_ok=True)
             with dest.open("xb") as f:
                 f.write(z.read(item))
+    if omitted or truncated:
+        # No link targets or file contents. A repository cannot supply the marker itself.
+        with (base / OMISSIONS).open("x", encoding="utf8") as f:
+            json.dump({"files": omitted, "truncated": truncated}, f)
 
 
 def _rename_cache(source: Path, destination: Path) -> None:
@@ -454,8 +456,11 @@ def _snapshot(work, cache, url, branch, commit, network):
         except subprocess.CalledProcessError as exc:
             raise InvalidCommit from exc
     sha = commit or head
-    dest = cache / sha
+    # Old snapshots omit web sources. Keep their registered locations intact,
+    # but re-export even the same commit on the next explicit Git update.
+    dest = cache / SNAPSHOT_VERSION / sha
     if not dest.exists():
+        dest.parent.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=cache) as folder:
             archive = Path(folder) / "files.zip"
             with archive.open("wb") as file:

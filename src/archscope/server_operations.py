@@ -3,6 +3,7 @@
 import re
 
 from .server_symbols import UNKNOWN, Value, arguments, field, object_property, property_name, text
+from .table_access import cli_queries, pg_table
 
 # package name -> service, resource argument, v2/v3 operation names
 _SERVICES = {
@@ -150,7 +151,9 @@ def factory(module, node, fn, obj, method, args, depth):
         return UNKNOWN
     package, ctor = fn.name, fn.extra
     if package == "pg" and ctor in {"Pool", "Client"}:
-        return Value("database", "PostgreSQL", env=_connection_env(module, first))
+        return Value(
+            "database", "PostgreSQL", module=module, node=node, env=_connection_env(module, first)
+        )
     if package == "mongodb" and ctor in {"MongoClient", "MongoClient.connect"}:
         return Value("database", "MongoDB", env=_connection_env(module, first))
     if (
@@ -225,6 +228,18 @@ def _database(module, client, method, arg):
         "operation": operation,
         "label": service + " " + operation,
     }
+    if (
+        service == "PostgreSQL"
+        and sql.kind == "literal"
+        and client.node
+        and (table := pg_table(sql.name, operation))
+    ):
+        result["table"] = table
+        result["definition"] = {
+            "file": client.module.file,
+            "line": client.node.start_point.row + 1,
+            "column": client.node.start_point.column,
+        }
     if client.env:
         result["env"] = client.env
     else:
@@ -277,5 +292,11 @@ def operation(module, call):
     args = arguments(call)
     arg = args[0] if args else None
     if client.kind == "database":
-        return _database(module, client, method, arg)
+        result = _database(module, client, method, arg)
+        if result and "table" in result:
+            if not hasattr(module, "cli_queries"):
+                module.cli_queries = cli_queries(module)
+            if line := module.cli_queries.get(call.id):
+                result["cli_line"] = line
+        return result
     return _sdk(module, client, method, arg)

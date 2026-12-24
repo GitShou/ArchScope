@@ -1,63 +1,16 @@
 """Join final Docker launch instructions, Compose ports and Express listener evidence."""
 
 import posixpath
-import re
 from collections import defaultdict
 from copy import deepcopy
 
-import yaml
-
-from .app_containers import final_stage, image_hash, launch, number, relative, startup_images
+from .app_compose import Compose
+from .app_compose import build as _build
+from .app_containers import final_stage, image_hash, launch, number, startup_images
 from .app_nginx import forward, nginx
 from .integration_sources import docker_builds
 
 __all__ = ["analyze", "forward", "startup_images"]
-
-
-class _Map(dict):
-    """Retain line numbers without exporting any raw configuration."""
-
-    def __init__(self, loader, node):
-        super().__init__()
-        self.lines = {}
-        for key_node, value_node in node.value:
-            key = loader.construct_object(key_node)
-            if not isinstance(key, str) or key in self:
-                raise ValueError
-            self[key] = loader.construct_object(value_node)
-            self.lines[key] = key_node.start_mark.line + 1
-
-
-class _Loader(yaml.SafeLoader):
-    pass
-
-
-_Loader.add_constructor(
-    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, lambda loader, node: _Map(loader, node)
-)
-
-
-def _services(files, errors):
-    for rel, text in files.items():
-        if not re.fullmatch(
-            r"(?:docker-)?compose(?:[.-][\w.-]+)?\.ya?ml", posixpath.basename(rel), re.IGNORECASE
-        ):
-            continue
-        try:
-            document = yaml.load(text, Loader=_Loader)
-            services = document.get("services", {}) if isinstance(document, dict) else {}
-            if not isinstance(services, _Map):
-                if services == {}:
-                    continue
-                raise TypeError
-            for service, config in services.items():
-                if not re.fullmatch(
-                    r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", service
-                ) or not isinstance(config, _Map):
-                    raise ValueError
-                yield rel, services.lines[service], service, config
-        except (ValueError, TypeError, yaml.YAMLError, RecursionError):
-            errors.append(rel)
 
 
 def _ports(config):
@@ -81,18 +34,6 @@ def _ports(config):
         if target:
             result.append((target, published))
     return list(dict.fromkeys(result))
-
-
-def _build(config, base):
-    if "build" not in config:
-        return None, None
-    build = config["build"]
-    if isinstance(build, str):
-        build = {"context": build}
-    if not isinstance(build, dict) or any(k in build for k in ("target", "dockerfile_inline")):
-        return None, None
-    root = relative(base, build.get("context", "."))
-    return (root, relative(root, build.get("dockerfile", "Dockerfile"))) if root else (None, None)
 
 
 def _env(stage, config):
@@ -183,7 +124,7 @@ def _row(docker, config, service, digest, sites, context, files, entries, stages
     return result
 
 
-def analyze(files: dict[str, str], listeners=None) -> dict:
+def analyze(files: dict[str, str], listeners=None, *, compose: Compose | None = None) -> dict:
     """One repository, with POSIX-relative paths. Return selectors and source sites only."""
     errors: list[str] = []
     proxies = nginx(files, errors)
@@ -207,7 +148,9 @@ def analyze(files: dict[str, str], listeners=None) -> dict:
     rows = []
     stages: dict = {}
     used = set()
-    for file, line, service, config in _services(files, errors):
+    compose = compose or Compose(files)
+    errors.extend(compose.errors)
+    for file, line, service, config in compose.services():
         context, docker = _build(config, posixpath.dirname(file))
         digest = image_hash(config.get("image"))
         sites = [{"file": file, "line": line}]
@@ -262,4 +205,9 @@ def analyze(files: dict[str, str], listeners=None) -> dict:
         if len(images) > 1:
             row.setdefault("reason", "ビルド対象のイメージ名が一意に決まらない")
         rows.append(row)
-    return {"containers": rows, "proxies": proxies, "errors": sorted(set(errors))}
+    return {
+        "containers": rows,
+        "proxies": proxies,
+        "errors": sorted(set(errors)),
+        "issues": compose.issues,
+    }

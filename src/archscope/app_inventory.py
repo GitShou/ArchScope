@@ -3,37 +3,23 @@
 import json
 import re
 from collections import Counter
-from pathlib import Path, PurePosixPath
+from functools import cached_property
+from pathlib import PurePosixPath
 
+from .input_files import (
+    CONFIG,
+    LANGUAGES,
+    MAX_OMISSION_PATH,
+    MAX_OMISSIONS,
+    OMISSIONS,
+    SNAPSHOT_VERSION,
+    UNSUPPORTED,
+    WEB,
+    recognized,
+)
 from .integration_sources import token
+from .php_monolith import PhpSources
 
-WEB = {
-    ".tsx": "TSX",
-    ".jsx": "JSX",
-    ".ts": "TypeScript",
-    ".js": "JavaScript",
-    ".mjs": "JavaScript",
-    ".cjs": "JavaScript",
-}
-LANGUAGES = {**WEB, ".php": "PHP", ".py": "Python", ".sql": "SQL"}
-UNSUPPORTED = {
-    ".java": "Java",
-    ".kt": "Kotlin",
-    ".go": "Go",
-    ".cs": "C#",
-    ".rb": "Ruby",
-    ".rs": "Rust",
-    ".vue": "Vue",
-    ".svelte": "Svelte",
-    ".scala": "Scala",
-    ".c": "C",
-    ".cpp": "C++",
-    ".swift": "Swift",
-    ".mts": "TypeScript (.mts)",
-    ".cts": "TypeScript (.cts)",
-    ".dart": "Dart",
-}
-CONFIG = {".yaml", ".yml", ".json", ".conf", ".sh", ".ps1"}
 TECH = {
     "next": "Next.js",
     "react": "React",
@@ -70,17 +56,7 @@ _TEST = re.compile(
     re.IGNORECASE,
 )
 _MAX_BYTES = 32 * 1024 * 1024
-
-
-def recognized(path: Path) -> bool:
-    ext = path.suffix.lower()
-    return (
-        ext in LANGUAGES
-        or ext in UNSUPPORTED
-        or ext in CONFIG
-        or path.name.startswith("Dockerfile.")
-        or path.name in {"Dockerfile", "yarn.lock"}
-    )
+_MAX_FILES = 4096
 
 
 def technologies(raw):
@@ -110,6 +86,7 @@ def technologies(raw):
 class Inventory:
     def __init__(self, repository: str):
         self.repository = repository
+        self.php = PhpSources()
         self.files: dict[str, str] = {}
         self.states: dict[str, tuple[str, str]] = {}
         self.issues: list[dict] = []
@@ -121,7 +98,44 @@ class Inventory:
         if len(self.issues) < 100:
             self.issues.append({"file": file, "reason": reason})
 
-    def include(self, path, rel):
+    def omissions(self, base):
+        """Use only bounded display metadata. Never open a path listed in the marker."""
+        if base.parent.name != SNAPSHOT_VERSION or not re.fullmatch(
+            r"(?:[a-f0-9]{40}|[a-f0-9]{64})", base.name
+        ):
+            return
+        marker = base / OMISSIONS
+        if marker.is_symlink() or not marker.is_file():
+            return
+        try:
+            with marker.open("rb") as stream:
+                raw = stream.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                raise ValueError
+            record = json.loads(raw)
+            files = record["files"]
+            if not isinstance(files, dict) or len(files) > MAX_OMISSIONS:
+                raise ValueError
+            for rel, kind in files.items():
+                path = PurePosixPath(rel)
+                if (
+                    kind not in ("link", "size")
+                    or len(rel) > MAX_OMISSION_PATH
+                    or not rel.isprintable()
+                    or path.is_absolute()
+                    or ".." in path.parts
+                    or ":" in rel
+                    or "\\" in rel
+                ):
+                    raise ValueError
+                if rel not in self.states:
+                    self.include(path, rel, omitted=kind)
+            if record["truncated"]:
+                raise ValueError
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            self.exclude(OMISSIONS, "Git の除外記録が不完全または上限超過")
+
+    def include(self, path, rel, *, omitted=None):
         ext = path.suffix.lower()
         if ext in UNSUPPORTED:
             self.states[rel] = (UNSUPPORTED[ext], "unsupported")
@@ -134,15 +148,20 @@ class Inventory:
             return False
         if ext in LANGUAGES:
             self.states[rel] = (LANGUAGES[ext], "analyzed")
-        if path.is_symlink() or not path.is_file():
+        if omitted == "link" or (not omitted and (path.is_symlink() or not path.is_file())):
             self.exclude(rel, "リンクまたは通常ファイル以外")
             return False
         if ext in WEB and (_TEST.search(rel) or rel.endswith(".d.ts")):
             self.exclude(rel, "テスト・Storybook・型定義")
             return False
+        if omitted == "size":
+            self.exclude(rel, "ファイル容量の上限")
+            return False
         return True
 
     def exclude(self, rel, reason):
+        if "上限" in reason:
+            self.limited = True
         if rel in self.states:
             self.states[rel] = (self.states[rel][0], "excluded")
         self.issue(rel, reason)
@@ -155,6 +174,7 @@ class Inventory:
 
     def capture(self, path, rel, text):
         ext = path.suffix.lower()
+        self.php.capture(rel, ext, text)
         if ext not in WEB and ext not in CONFIG and not path.name.startswith("Dockerfile"):
             return
         if path.name in {"package-lock.json", "npm-shrinkwrap.json"}:
@@ -172,21 +192,36 @@ class Inventory:
         ):
             self.tech.add("OpenAPI")
         size = len(text.encode())
-        if size > self.remaining or len(self.files) >= 4096:
+        if size > self.remaining or len(self.files) >= _MAX_FILES:
             self.exclude(rel, "アプリ解析のファイル数・容量上限")
-            self.limited = True
             return
         self.remaining -= size
         self.files[rel] = text
+
+    @cached_property
+    def compose(self):
+        from .app_compose import Compose
+
+        return Compose(self.files)
 
     def finish(self, warnings):
         from . import app_deployment, client_analysis, server_analysis
 
         web = {k: v for k, v in self.files.items() if PurePosixPath(k).suffix.lower() in WEB}
         configs = {k: v for k, v in self.files.items() if k.endswith((".json", ".yaml", ".yml"))}
-        client = client_analysis.analyze(web)
+        client = client_analysis.analyze(
+            {**web, **{k: v for k, v in configs.items() if PurePosixPath(k).name == "package.json"}}
+        )
         server = server_analysis.analyze({**web, **configs})
-        deploy = app_deployment.analyze(self.files, listeners=server.get("listeners", ()))
+        php_flows = self.php.finish()
+        if self.php.definitions and self.php.limited:
+            self.issue("", "PHP の呼び出し・表の追跡上限")
+            self.limited = True
+        deploy = app_deployment.analyze(
+            self.files, listeners=server.get("listeners", ()), compose=self.compose
+        )
+        if self.compose.documents:
+            self.tech.add("Docker Compose")
         server.pop("listeners", None)
         for result in (client, server, deploy):
             if result.get("errors"):
@@ -207,7 +242,7 @@ class Inventory:
             warnings.append(
                 {"code": "APPLICATION_INCOMPLETE", "severity": "warning", "scope": self.repository}
             )
-        if server.get("routes"):
+        if any(not route.get("next") for route in server.get("routes", ())):
             self.tech.add("Express")
         if server.get("specs"):
             self.tech.add("OpenAPI")
@@ -226,13 +261,21 @@ class Inventory:
             name = row.pop("env", None)
             if name:
                 row["env_hash"] = token(name)
+        services = Counter(
+            c["service"].lower() for c in deploy.get("containers", ()) if c.get("service")
+        )
         for record in deploy.get("containers", ()):
             if record.get("service"):
-                record["service_hash"] = token(record.pop("service").lower())
+                service = record.pop("service").lower()
+                if services[service] == 1:
+                    record["service_hash"] = token(service)
+                else:
+                    record.setdefault("reason", "同名の Compose サービスが複数あります")
         return {
             "report": self.report(),
             "client": client,
             "server": server,
+            "php_flows": php_flows,
             "deploy": deploy,
             "sources": [p for p, (_, state) in self.states.items() if state == "analyzed"],
         }

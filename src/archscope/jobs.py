@@ -15,11 +15,11 @@ from time import monotonic
 from fastapi import HTTPException
 
 from .cloud import Options
+from .input_files import EXCLUDED_DIRS, MAX_FILE_BYTES, OMISSIONS, analysis_file
 
 current: ContextVar = ContextVar("archscope_job", default=None)
 MAX_CACHE_BYTES = 64 * 1024 * 1024
 logger = logging.getLogger(__name__)
-_EXCLUDED = {".git", ".venv", "node_modules", ".terraform", "diagram-output", "__pycache__", ".aws"}
 _covered = ContextVar("archscope_cache_covered", default=False)
 
 
@@ -27,7 +27,7 @@ def observe_input_candidate(base: Path, candidate: Path) -> None:
     # A new local import or a longer S3 suffix can change the resolved graph,
     # even if that candidate does not yet exist when we populate the cache.
     if _covered.get() and any(
-        part.lower() in _EXCLUDED for part in candidate.relative_to(base).parts[:-1]
+        part.lower() in EXCLUDED_DIRS for part in candidate.relative_to(base).parts[:-1]
     ):
         _covered.set(False)
 
@@ -38,8 +38,6 @@ def fingerprint(
     # The CLI accepts explicitly configured templates regardless of extension.
     # Match them during the normal walk so a missing/excluded file, symlink or
     # out-of-scope path can never supply a cache hit or be read by this shortcut.
-    from .app_inventory import recognized
-
     roots = settings.get("roots", []) if isinstance(settings, dict) else None
     if not isinstance(roots, list):
         return None
@@ -60,34 +58,14 @@ def fingerprint(
     for directory, dirs, names in base.walk(on_error=raise_io):
         directories.discard(directory)
         uncovered.discard(directory)
-        dirs[:] = [d for d in dirs if d not in _EXCLUDED]
+        dirs[:] = [d for d in dirs if d.lower() not in EXCLUDED_DIRS]
         if any((directory / d).is_symlink() or (directory / d).is_junction() for d in dirs):
             return None
         for name in names:
             f = directory / name
-            if (
-                f.suffix.lower()
-                not in {
-                    ".tf",
-                    ".tfvars",
-                    ".yaml",
-                    ".yml",
-                    ".json",
-                    ".ts",
-                    ".js",
-                    ".py",
-                    ".php",
-                    ".toml",
-                    ".ini",
-                    ".sql",
-                    ".ps1",
-                    ".sh",
-                }
-                and not recognized(f)
-                and f not in required
-            ):
+            if f not in required and name != OMISSIONS and not analysis_file(f):
                 continue
-            if f.is_symlink() or not f.is_file() or f.stat().st_size > 4194304:
+            if f.is_symlink() or not f.is_file() or f.stat().st_size > MAX_FILE_BYTES:
                 return None
             files.append(f)
             required.discard(f)

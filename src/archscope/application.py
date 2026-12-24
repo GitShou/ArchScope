@@ -8,6 +8,7 @@ from pathlib import PurePosixPath
 from .app_deployment import forward
 from .client_analysis import sanitize_path
 from .integration_sources import token
+from .table_access import table_step
 
 _PARAM = re.compile(r"^(?::\w+|\{\w+\}|\[\w+\])$")
 _TARGETS = {
@@ -51,6 +52,10 @@ def _identity(repo, row):
 
 def _sourced(repo, row):
     return {**row, "repository": repo}
+
+
+def _same_app(a, b):
+    return a["repository"] == b["repository"] and a.get("app_root", "") == b.get("app_root", "")
 
 
 class Assembly:
@@ -138,7 +143,11 @@ class Assembly:
                 subkey = ""
             else:
                 display = "nginx 転送" if kind == "proxy" else label
+                if kind in {"page", "route", "spec"} and row.get("app_root"):
+                    display = f"[{row['app_root']}] {label}"
                 subkey = str(line) if kind == "proxy" else (label, line)
+                if kind == "database" and "column" in row:
+                    subkey = (label, line, row["column"])
             if not node:
                 node = "app-" + token(repr((repo, file, category, subkey)))[:24]
             if node not in self.nodes:
@@ -306,6 +315,10 @@ class Assembly:
             if (key == target and not explicit)
             or (explicit and self.facts.get(key, {}).get("physical_token") == explicit)
         ]
+        if row.get("table") and not matches:
+            step = table_step(self, repo, row)
+            self.link(caller, step, "STORAGE")
+            return [step]
         step = self.step(repo, row)
         kind = "SDK" if row["kind"] == "sdk" else "STORAGE"
         self.link(caller, step, kind)
@@ -339,9 +352,13 @@ class Assembly:
             first["status"] = "conditional"
         steps = [*prefix, first]
         spec_ids = self.spec_index[r["method"], _shape(r["path"])]
-        local = [j for j in spec_ids if self.specs[j]["repository"] == repo]
+        local = [j for j in spec_ids if _same_app(self.specs[j], r)]
         if local:
             spec_ids = local
+        else:
+            # Repository-level specifications may describe one app, never prefer
+            # a same-named definition under a different app.
+            spec_ids = [j for j in spec_ids if not self.specs[j].get("app_root")]
         status = "implementation_only"
         reason = None
         if len(spec_ids) == 1:
@@ -351,7 +368,7 @@ class Assembly:
                 k
                 for k in self.api_index[r["method"], len(_shape(r["path"]))]
                 if _shape(self.routes[k]["path"]) == _shape(r["path"])
-                and (not local or self.routes[k]["repository"] == repo)
+                and (not local or _same_app(self.routes[k], r))
             ]
             if len(others) == 1:
                 self.matched_specs.add(j)
@@ -462,6 +479,12 @@ class Assembly:
             )
             for i in indexes:
                 r = self.routes[i]
+                if (
+                    not host
+                    and (r.get("next") or r.get("app_root") or call.get("app_root"))
+                    and not _same_app(call, r)
+                ):
+                    continue
                 if _fits(path, r["path"], uncertain=True) and (
                     host == "dynamic" or self.accepts(r, host, port)
                 ):
@@ -496,6 +519,34 @@ class Assembly:
             reason,
         )
 
+    def php_flow(self, repo, flow):
+        steps = []
+        for row in flow:
+            storage = row["kind"] == "database"
+            step = (
+                table_step(self, repo, row)
+                if storage
+                else self.step(repo, row, status="conditional")
+            )
+            if row["caller"] is not None:
+                step["caller"] = row["caller"]
+                source = steps[row["caller"]]
+                if row.get("call_line"):
+                    source = {**source, "line": row["call_line"]}
+                self.link(source, step, "STORAGE" if storage else "CALL")
+            steps.append(step)
+        root = flow[0]
+        if root["kind"] == "page":
+            self.add("—", root["file"], "operation", steps)
+        else:
+            self.add(
+                "—",
+                root["label"],
+                "operation",
+                steps,
+                "呼び出し元を特定できないためメソッドから表示しています",
+            )
+
     def finish(self, units):
         for call in self.calls:
             if self.limited:
@@ -526,13 +577,22 @@ class Assembly:
                 or (self.template(repo, row["file"]), row["operation"]) in bound
             ):
                 continue
+            label = PurePosixPath(row["file"]).name
+            if row.get("cli_line"):
+                label = "別プロセス候補 ・ " + label
             src = self.step(
                 repo,
-                {"file": row["file"], "line": row["line"]},
+                {"file": row["file"], "line": row.get("cli_line", row["line"])},
                 "function",
-                PurePosixPath(row["file"]).name,
+                label,
             )
-            self.add("—", row["label"], "operation", [src, *self.operation(repo, row, src)])
+            title = f"{label} ・ {row['label']}" if row.get("cli_line") else row["label"]
+            self.add("—", title, "operation", [src, *self.operation(repo, row, src)])
+        for unit in units:
+            for flow in unit.get("php_flows", ()):
+                if self.limited:
+                    break
+                self.php_flow(unit["report"]["id"], flow)
         if self.limited:
             self.graph["diagnostics"].append({"code": "APPLICATION_LIMIT", "severity": "warning"})
             self.graph["metadata"]["partial"] = True

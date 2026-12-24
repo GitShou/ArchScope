@@ -13,6 +13,7 @@ from template_diagram_generator.models import RootInput
 from template_diagram_generator.resolver import ResolveError
 
 from .cfn import evaluate, local_template
+from .input_files import EXCLUDED_DIRS, MAX_FILE_BYTES
 
 
 def _module_sources(text: str) -> Iterator[str]:
@@ -115,17 +116,6 @@ def _nested_templates(base: Path, stacks: list[RootInput], inputs: dict) -> set[
 
 def discover(base: Path, *, scope=("local", "main", "dev"), cfn_inputs=None) -> dict:
     candidates = set()
-    exclude = {
-        ".git",
-        ".aws",
-        ".venv",
-        ".terraform",
-        "dist",
-        "node_modules",
-        "diagram-output",
-        "build",
-        "__pycache__",
-    }
     modules = set()
     parents = set()
     exporters = set()
@@ -133,7 +123,7 @@ def discover(base: Path, *, scope=("local", "main", "dev"), cfn_inputs=None) -> 
         dirs[:] = [
             d
             for d in dirs
-            if d not in exclude
+            if d.lower() not in EXCLUDED_DIRS
             and not (directory / d).is_symlink()
             and not (directory / d).is_junction()
         ]
@@ -142,7 +132,7 @@ def discover(base: Path, *, scope=("local", "main", "dev"), cfn_inputs=None) -> 
             if (
                 path.suffix.lower() not in (".tf", ".yaml", ".yml", ".json")
                 or path.is_symlink()
-                or path.stat().st_size > 4194304
+                or path.stat().st_size > MAX_FILE_BYTES
             ):
                 continue
             try:

@@ -3,6 +3,7 @@
 import posixpath
 import re
 from collections import defaultdict
+from functools import partial
 from urllib.parse import urlsplit
 
 from .integration_sources import token
@@ -58,24 +59,52 @@ def _destination(raw):
         return "", "unknown", None
 
 
-def _route(file):
-    """Return the Next route, including its dynamic segments, or None for ordinary components."""
-    short = re.sub(r"^(?:src/)?", "", posixpath.splitext(file)[0])
+def app_root(file, files):
+    """Use the nearest package boundary, including conventional workspace layouts."""
+    folder = posixpath.dirname(file)
+    while folder and not posixpath.isabs(folder):
+        if folder + "/package.json" in files or re.fullmatch(
+            r"(?:apps|services|packages)/[^/]+", folder
+        ):
+            return folder
+        folder = posixpath.dirname(folder)
+    return ""
+
+
+def module_factory(cls, files):
+    roots = {file: app_root(file, files) for file in files}
+    directories = {
+        (root, file.removeprefix(root + "/").partition("/")[0]) for file, root in roots.items()
+    }
+    return partial(cls, roots=roots, directories=directories)
+
+
+def _entry(file, root, directories):
+    short = posixpath.splitext(file.removeprefix(root + "/"))[0]
+    if short.startswith("src/"):
+        short = short.removeprefix("src/")
+        # Next ignores src/app (or src/pages) if the corresponding top-level
+        # directory exists in this package, even for non-overlapping paths.
+        if (root, short.partition("/")[0]) in directories:
+            return "", ""
     if short.startswith("app/") and short.endswith(("/page", "/route")):
         parts = short.split("/")[1:-1]
-        return "/" + "/".join(p for p in parts if not p.startswith(("(", "@")))
+        if not any(p.startswith("_") for p in parts):
+            path = "/" + "/".join(
+                p for p in parts if not p.startswith("@") and not re.fullmatch(r"\([^/]+\)", p)
+            )
+            return short.rsplit("/", 1)[1], sanitize_path(path)
     if short.startswith("pages/") and not short.startswith(("pages/_", "pages/api/")):
-        return "/" + short[6:].removesuffix("/index") if short != "pages/index" else "/"
-    return None
+        return "pages", sanitize_path(
+            "/" + short[6:].removesuffix("/index") if short != "pages/index" else "/"
+        )
+    return "", ""
 
 
-def _local(file, module, files):
-    if module.startswith("@/"):
-        bases = [module[2:], "src/" + module[2:]]
-    elif module.startswith("."):
-        bases = [posixpath.normpath(posixpath.join(posixpath.dirname(file), module))]
-    else:
+def _local(module, files, root):
+    if any(part in {"", ".", ".."} for part in module[2:].split("/")) or "\\" in module:
         return None
+    bases = [posixpath.join(root, base, module[2:]) for base in ("", "src")]
     paths = set()
     for base in bases:
         if base in files:
@@ -124,13 +153,65 @@ def _option(module, node, key, default):
     return default
 
 
-class _ClientModule(Module):
-    def __init__(self, file, tree, modules):
+class AppModule(Module):
+    """Shared package boundary and static Next entry points for both JS passes."""
+
+    def __init__(self, file, tree, modules, *, roots, directories):
+        self.app_root = roots[file]
+        self.entry_kind, self.entry_path = _entry(file, self.app_root, directories)
+        self.methods = {}
+        super().__init__(file, tree, modules)
+
+    def _import(self, path, key, depth):
+        if path and path.startswith("@/"):
+            local = _local(path, self.modules, self.app_root)
+            if not local:
+                return UNKNOWN
+            path = "./" + posixpath.relpath(local, posixpath.dirname(self.file) or ".")
+        return super()._import(path, key, depth)
+
+    def _exports(self, node):
+        super()._exports(node)
+        if (
+            self.entry_kind != "route"
+            or not self.entry_path
+            or any(c.type in {"type", "default"} for c in node.children)
+        ):
+            return
+        # A named re-export or a wrapper still declares an HTTP method. Its actual
+        # implementation may be unavailable; keep that distinction in the trace.
+        declaration = field(node, "declaration")
+        names = []
+        if declaration:
+            if declaration.type == "function_declaration":
+                names.append(field(declaration, "name"))
+            elif declaration.type in {"lexical_declaration", "variable_declaration"}:
+                names.extend(
+                    field(c, "name")
+                    for c in declaration.named_children
+                    if c.type == "variable_declarator"
+                )
+        else:
+            for group in node.named_children:
+                if group.type == "export_clause":
+                    names.extend(
+                        field(s, "alias") or field(s, "name")
+                        for s in group.named_children
+                        if s.type == "export_specifier"
+                        and not any(c.type == "type" for c in s.children)
+                    )
+        for name in names:
+            if text(name) in METHODS:
+                self.methods[text(name)] = name
+
+
+class _ClientModule(AppModule):
+    def __init__(self, file, tree, modules, *, roots, directories):
         self.functions = {}
         self.jsx = []
         self.callbacks = []
         self.react = False
-        super().__init__(file, tree, modules)
+        super().__init__(file, tree, modules, roots=roots, directories=directories)
 
     def mark_mutations(self):
         super().mark_mutations()
@@ -161,14 +242,6 @@ class _ClientModule(Module):
         elif node.type == "import_statement" and text(field(node, "source"))[1:-1] == "react":
             self.react = True
         super()._visit(node, scope, owner, branch, depth)
-
-    def _import(self, path, key, depth):
-        if path and path.startswith("@/"):
-            local = _local(self.file, path, self.modules)
-            if not local:
-                return UNKNOWN
-            path = "./" + posixpath.relpath(local, posixpath.dirname(self.file) or ".")
-        return super()._import(path, key, depth)
 
     def _value(self, node, depth):
         if node.type == "identifier" and text(node) == "fetch" and not self._find(node, "fetch"):
@@ -297,17 +370,24 @@ class _Client:
 
     def _page(self, module):
         file = module.file
-        page = _route(file)
-        if page is None:
+        page = module.entry_path
+        if not page:
             return
         self.tech.add("Next.js")
+        if module.entry_kind == "route":
+            for method, site in module.methods.items():
+                fn = module._exported(method, 0)
+                if fn.kind == "function":
+                    row = _row(file, site.start_point.row + 1, "route", method + " " + page)
+                    row["app_root"] = module.app_root
+                    self.entries[_reference(fn)].append(row)
+            return
         row = _row(file, 1, "page", page)
+        row["app_root"] = module.app_root
         self.pages.append(row)
         self.entries[file, 0].append(row)
         exports = ["default"]
-        if posixpath.splitext(file)[0].endswith("/route") and re.match(r"^(?:src/)?app/", file):
-            exports = sorted(METHODS)
-        elif re.match(r"^(?:src/)?pages/", file):
+        if module.entry_kind == "pages":
             exports.extend(("getServerSideProps", "getStaticProps"))
         for key in exports:
             fn = module._exported(key, 0)
@@ -441,7 +521,7 @@ def analyze(files):
     """Resolve calls through lexical bindings and unique imports. Never execute the project."""
     client = _Client()
     errors = set()
-    modules = parse_modules(files, errors, _ClientModule, _WEB)
+    modules = parse_modules(files, errors, module_factory(_ClientModule, files), _WEB)
     for file, module in modules.items():
         if module is not None:
             try:
@@ -453,6 +533,7 @@ def analyze(files):
         if len(calls) >= _MAX_CALLS:
             client.issues.append({"file": call["file"], "reason": "通信経路の出力上限"})
             break
+        call["app_root"] = call["steps"][0].get("app_root", modules[call["file"]].app_root)
         calls.append(call)
     return {
         "pages": client.pages,

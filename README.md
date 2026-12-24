@@ -352,3 +352,7 @@ Web画面で解析結果を選び、「出力」→「通常・ローカル用�
 | AWS の取得・照合、AI の送信範囲と費用 | [優先度Sの実装範囲](docs/08-priority-s.md) · [AI接続先](docs/09-providers.md) |
 | 品質の基準と確認結果 | [非機能要件](docs/06-quality.md) · [検証記録](docs/10-benchmarks.md) · [24観点のレビューと修正](docs/12-review.md) |
 | 開発・保守の進め方 | [再利用の判断](docs/01-reuse.md) · [開発規約](docs/07-development.md) |
+
+### モノレポ・旧式のアプリを確認する
+
+再解析後に「ソース解析」で Next.js の画面と HTTP ルート、Compose の依存、PHP や Node.js の呼び出しと論理表を確認できます。保存済み Git の取得範囲を広げるには対象を明示的に更新してください。旧スナップショットは自動で置き換えません。[固定入力と検証範囲](docs/10-benchmarks.md#checks-p9)も参照してください。

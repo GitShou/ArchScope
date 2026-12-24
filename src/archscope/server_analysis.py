@@ -1,4 +1,4 @@
-"""Extract local Express endpoints and the order of statically bound Node calls."""
+"""Extract Express and Next.js endpoints and the order of statically bound Node calls."""
 
 import json
 import re
@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from .client_analysis import AppModule, app_root, module_factory
 from .server_operations import environment, operation
 from .server_symbols import ROUTES, Value, arguments, field, parse_modules, property_name
 
@@ -338,6 +339,23 @@ class _Program:
         return results
 
 
+def _next_routes(program, module):
+    for method, site in module.methods.items():
+        handler = module._exported(method, 0)
+        if handler.kind in {"object", "literal"}:
+            continue
+        yield {
+            **_at(module, site),
+            "method": method,
+            "path": module.entry_path,
+            "entry": module.file,
+            "port": None,
+            "next": True,
+            "handler": _label(handler) if handler.kind == "function" else "未解決",
+            "steps": program.trace([(module, site, handler)], ""),
+        }
+
+
 def analyze(files: dict[str, str]) -> dict:
     program = _Program()
     specs: list = []
@@ -347,9 +365,17 @@ def analyze(files: dict[str, str]) -> dict:
         try:
             if ext in (".yaml", ".yml", ".json"):
                 specs.extend(_specs(file, source))
-        except (ValueError, RecursionError, yaml.YAMLError):
+        except (ValueError, RecursionError, yaml.YAMLError) as exc:
             errors.add(file)
-    modules = parse_modules(files, errors)
+            # Never retain YAML exception text, document excerpts or input values.
+            mark = getattr(exc, "problem_mark", None)
+            line = mark.line + 1 if mark else getattr(exc, "lineno", None)
+            where = f"（{line}行目）" if line else ""
+            if len(program.issues) < 100:
+                program.issues.append(
+                    {"file": file, "reason": "OpenAPI 定義を解析できません" + where}
+                )
+    modules = parse_modules(files, errors, module_factory(AppModule, files))
     for file, module in modules.items():
         if module is None:
             continue
@@ -362,6 +388,19 @@ def analyze(files: dict[str, str]) -> dict:
     except (ValueError, RecursionError):
         routes = []
         errors.update(app.module.file for app in program.apps)
+    for file, module in modules.items():
+        if module is None or file in errors or not module.methods:
+            continue
+        if len(routes) + len(module.methods) > _MAX_ROUTES:
+            program.issues.append({"file": file, "reason": "APIの出力上限"})
+            break
+        try:
+            routes.extend(list(_next_routes(program, module)))
+        except (ValueError, RecursionError):
+            errors.add(file)
+    for row in (*routes, *specs):
+        if root := app_root(row.get("entry") or row["file"], files):
+            row["app_root"] = root
     return {
         "routes": routes,
         "specs": specs,

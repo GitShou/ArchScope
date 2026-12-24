@@ -78,6 +78,8 @@ def _analyze_single(base, settings, *, preview=False):
         any(unit["server"].get(k) for k in ("routes", "operations", "specs"))
         or any(unit["client"].get(k) for k in ("pages", "calls"))
         or unit["deploy"].get("proxies")
+        or unit["deploy"].get("errors")
+        or unit["deploy"].get("issues")
         or unit["report"]["languages"]
     )
     if not items and not ci and not has_app:

@@ -6,6 +6,7 @@ import re
 import yaml
 
 from . import endpoints
+from .input_files import EXCLUDED_DIRS
 from .integration_sources import application_signals, docker_builds
 from .operations import scan
 
@@ -51,7 +52,7 @@ def extract(
                 "target_id": b,
                 "kind": kind,
                 "status": "conditional"
-                if kind in {"SELECTOR", "HTTP", "DB", "SQL"}
+                if kind in {"SELECTOR", "HTTP", "DB", "SQL", "COMPOSE_BUILD", "COMPOSE_DEPENDS_ON"}
                 else "confirmed",
                 "origin": "automatic",
                 "rule_id": "ci." + kind,
@@ -75,22 +76,7 @@ def extract(
         dirs[:] = sorted(
             d
             for d in dirs
-            if d
-            not in {
-                ".git",
-                ".codex",
-                ".next",
-                ".yarn",
-                "coverage",
-                ".aws",
-                ".venv",
-                "node_modules",
-                ".terraform",
-                "build",
-                "dist",
-                "diagram-output",
-                "__pycache__",
-            }
+            if d.lower() not in EXCLUDED_DIRS
             and not (folder / d).is_symlink()
             and not (folder / d).is_junction()
         )
@@ -102,6 +88,7 @@ def extract(
                 continue
             if (
                 inventory is None
+                and not name.startswith("Dockerfile.")
                 and name != "Dockerfile"
                 and path.suffix.lower()
                 not in (
@@ -133,7 +120,7 @@ def extract(
                 if path.suffix.lower() in {".sh", ".ps1"} and "docker" in text:
                     for target, build in docker_builds(rel, text):
                         images.setdefault(target, []).append(build)
-                if name == "Dockerfile":
+                if name == "Dockerfile" or name.startswith("Dockerfile."):
                     stages: dict = {}
                     stage_index = 0
                     current = None
@@ -221,6 +208,10 @@ def extract(
     for file, stage in stages_by_file.items():
         if file in images:
             nodes[stage]["_app_hints"] = {"builds": images[file]}
+    if inventory is not None:
+        inventory.omissions(base)
+        for rel in inventory.compose.documents:
+            inventory.compose.graph(rel, stages_by_file, vertex, connect)
     for sid, ns, selector in services:
         for wid, namespace, labels in workloads:
             if ns == namespace and selector <= labels:
