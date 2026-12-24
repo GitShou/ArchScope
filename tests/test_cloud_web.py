@@ -121,6 +121,8 @@ def test_aws_and_ai(ui, monkeypatch):
     assert any(row["status"] == "changed" for row in data["comparison"])
     assert data["inferred"][0]["operation"] == "PutItem"
     assert data["ai_usage"]["mode"] == "private"
+    assert data["ai_usage"]["input_estimation"] == "local"
+    api.count_tokens.assert_not_called()
     assert session.return_value.client.call_args.kwargs["endpoint_url"] == vpce
     assert vpce not in str(data)
     assert "SECRET_TEST_123" not in str(api.converse.call_args)
@@ -189,7 +191,10 @@ def test_bedrock_check_error(ui, monkeypatch, code, hint):
         {"Error": {"Code": code, "Message": "SECRET"}, "ResponseMetadata": {"HTTPStatusCode": 502}},
         "CountTokens",
     )
-    result = ui.post("/api/provider-check", json={**ai, "bedrock_profile": "company"})
+    result = ui.post(
+        "/api/provider-check",
+        json={**ai, "bedrock_profile": "company", "bedrock_count_tokens": True},
+    )
     assert result.status_code == 502 and hint in result.json()["detail"]
     assert "SECRET" not in result.text
     session.assert_called_once_with(profile_name="company", region_name=region)
@@ -228,6 +233,23 @@ def test_bedrock_https(ui, monkeypatch, route):
     failed = ui.post("/api/bedrock-https", json=body)
     assert failed.status_code == 502 and "HTTP 502" in failed.json()["detail"]
     assert send.call_count == 2
+
+
+def test_default_probe_without_count_tokens(ui, monkeypatch):
+    session = Mock()
+    monkeypatch.setattr("boto3.Session", session)
+    check = Mock(return_value="HTTPS OK")
+    monkeypatch.setattr("archscope.bedrock.https_check", check)
+    result = ui.post("/api/provider-check", json={**ai, "bedrock_profile": "company"})
+    assert result.status_code == 200 and "HTTPS OK" in result.json()["message"]
+    check.assert_called_once_with(vpce, region, "company")
+    session.return_value.client.assert_not_called()
+    session.return_value.get_credentials.return_value.get_frozen_credentials.assert_called_once()
+    session.return_value.get_credentials.return_value = None
+    assert "Credentials" in ui.post("/api/provider-check", json=ai).json()["detail"]
+    for value in (True, False):
+        assert ui.put("/api/preferences", json={**ai, "bedrock_count_tokens": value}).is_success
+        assert ui.get("/api/defaults").json()["saved"]["bedrock_count_tokens"] is value
 
 
 def test_bedrock_diagnostics():

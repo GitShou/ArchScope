@@ -79,7 +79,8 @@ def test_investigation(tmp_path, action, reason, monkeypatch):
     assert "DO_NOT_SEND" not in str(data)
     if reason == "complete":
         assert len(data["inferred"]) == 1
-        assert data["ai_usage"]["api_attempts"] == 4
+        assert data["ai_usage"]["api_attempts"] == 2
+        api.count_tokens.assert_not_called()
     else:
         assert not data["inferred"]
 

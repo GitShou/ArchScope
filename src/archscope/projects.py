@@ -261,6 +261,7 @@ def preferences(app, db, scope, env):
             fields.update(
                 {
                     "bedrock_model",
+                    "bedrock_count_tokens",
                     "bedrock_profile",
                     "bedrock_region",
                     "bedrock_endpoint",

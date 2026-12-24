@@ -201,6 +201,8 @@ def record(data, runtime):
         if runtime.provider == "bedrock"
         else runtime.provider,
     )
+    if runtime.provider == "bedrock":
+        usage["input_estimation"] = "CountTokens" if runtime.use_count_tokens else "local"
     if not runtime.metered:
         usage.pop("estimated_usd", None)
     elif "input_tokens" in usage:

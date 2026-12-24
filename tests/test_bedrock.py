@@ -55,13 +55,14 @@ def test_vpn_off(monkeypatch, tmp_path):
     session = Mock()
     monkeypatch.setattr(boto3, "Session", session)
     api = session.return_value.client.return_value
-    api.count_tokens.side_effect = EndpointConnectionError(endpoint_url=url)
+    api.converse.side_effect = EndpointConnectionError(endpoint_url=url)
     result = {"candidates": [{"from": "x", "to": "y", "operation": "PutItem"}], "diagnostics": []}
     enrich(result, runtime(monkeypatch))
     session.return_value.client.assert_called_once()
     assert session.return_value.client.call_args.kwargs["endpoint_url"] == url
     assert result["diagnostics"][0]["code"] == "BEDROCK_SKIPPED"
-    api.converse.assert_not_called()
+    api.converse.assert_called_once()
+    api.count_tokens.assert_not_called()
 
 
 def test_real_sdk_no_network(monkeypatch):
@@ -76,7 +77,6 @@ def test_real_sdk_no_network(monkeypatch):
     monkeypatch.setattr(boto3, "Session", session)
     session.return_value.client.return_value = client
     with Stubber(client) as stub:
-        stub.add_response("count_tokens", {"inputTokens": 30})
         stub.add_response(
             "converse",
             {
@@ -99,12 +99,53 @@ def test_budget(monkeypatch):
     session = Mock()
     monkeypatch.setattr(boto3, "Session", session)
     api = session.return_value.client.return_value
-    api.count_tokens.return_value = {"inputTokens": 200}
+    api.count_tokens.side_effect = AssertionError("CountTokens disabled")
     with pytest.raises(ValueError, match="budget"):
         runtime(monkeypatch, "0.000001").converse(
             modelId="demo", messages=[], inferenceConfig={"maxTokens": 1024}
         )
     api.converse.assert_not_called()
+
+
+def test_strict_mode(monkeypatch):
+    session = Mock()
+    monkeypatch.setattr(boto3, "Session", session)
+    api = session.return_value.client.return_value
+    api.count_tokens.side_effect = EndpointConnectionError(endpoint_url=url)
+    rt = runtime(monkeypatch)
+    rt.use_count_tokens = True
+    with pytest.raises(EndpointConnectionError):
+        rt.converse(modelId="demo", messages=[], inferenceConfig={"maxTokens": 1})
+    api.count_tokens.assert_called_once()
+    api.converse.assert_not_called()
+
+
+def test_local_reservation(monkeypatch, tmp_path):
+    from decimal import Decimal
+
+    from archscope.limits import Ledger
+
+    session = Mock()
+    monkeypatch.setattr(boto3, "Session", session)
+    api = session.return_value.client.return_value
+    ledger = Ledger(tmp_path / "db", "project")
+    rt = runtime(monkeypatch)
+    rt.monthly = ledger, Decimal("0.0001")
+    args = {
+        "modelId": "demo",
+        "messages": [{"role": "user", "content": [{"text": "確認"}]}],
+        "inferenceConfig": {"maxTokens": 10},
+    }
+    with pytest.raises(ValueError, match="budget"):
+        rt.converse(**args)
+    api.converse.assert_not_called()
+    rt = runtime(monkeypatch)
+    rt.monthly = ledger, Decimal(1)
+    api.converse.return_value = {"usage": {"inputTokens": 30, "outputTokens": 2}}
+    rt.converse(**args)
+    assert Decimal(ledger.update(0)[1]) == Decimal("0.00004")
+    api.count_tokens.assert_not_called()
+    api.converse.assert_called_once()
 
 
 def test_standard_endpoint(monkeypatch):

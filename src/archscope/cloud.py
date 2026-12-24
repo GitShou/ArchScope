@@ -55,6 +55,7 @@ class Options(Target):
     bedrock_region: str = ""
     bedrock_endpoint: str | None = None
     bedrock_model: str = ""
+    bedrock_count_tokens: bool = False
     input_rate: str = ""
     output_rate: str = ""
     budget_usd: str = ""

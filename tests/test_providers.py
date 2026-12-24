@@ -225,6 +225,7 @@ def test_probe_bedrock(tmp_path, monkeypatch):
             **API,
             "provider": "bedrock",
             "bedrock_endpoint": url,
+            "bedrock_count_tokens": True,
             "bedrock_region": "us-east-1",
             "bedrock_model": "test",
         },

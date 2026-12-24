@@ -41,6 +41,7 @@ export type Options = {
   focus: string;
   ai: boolean;
   bedrock_profile: string;
+  bedrock_count_tokens: boolean;
   bedrock_region: string;
   bedrock_endpoint: string;
   bedrock_model: string;
@@ -132,6 +133,7 @@ export function Settings({
     focus: "",
     ai: false,
     bedrock_profile: "",
+    bedrock_count_tokens: false,
     bedrock_region: "ap-northeast-1",
     bedrock_endpoint: "",
     bedrock_model: "",
@@ -601,9 +603,21 @@ export function Settings({
                   Bedrock
                   プロファイルが空欄の場合は既定の認証情報を使用します。AWS構成取得用の指定は引き継ぎません。
                 </p>
+                <label className="inline">
+                  <input
+                    type="checkbox"
+                    checked={o.bedrock_count_tokens}
+                    onChange={(e) =>
+                      patch({ bedrock_count_tokens: e.target.checked })
+                    }
+                  />
+                  CountTokens を使用する（権限がある場合のみ）
+                </label>
                 <p>
-                  HTTPS疎通確認は署名なしで応答を確認します。接続テストは固定文で
-                  CountTokens を呼びます。どちらも推論は行いません。
+                  {o.bedrock_count_tokens
+                    ? "接続テストと推論前に CountTokens を使用します。失敗時は推論を停止します。"
+                    : "接続テストでは認証情報の取得とHTTPS応答を確認します。推論権限は未確認です。解析前の費用はローカルで概算し、実行後は応答の使用量で計算します。予算は厳密な上限ではありません。"}
+                  どちらのテストも推論は行いません。
                 </p>
                 <button type="button" onClick={() => probe(true)}>
                   HTTPS疎通確認

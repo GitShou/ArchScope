@@ -337,7 +337,7 @@ def create_app(
             return {"provider": runtime.provider, "message": runtime.probe()}
         except (*ERRORS, OSError, ValueError, TypeError, KeyError) as exc:
             if runtime.provider == "bedrock":
-                raise HTTPException(502, explain(exc, "CountTokens")) from exc
+                raise HTTPException(502, explain(exc, runtime.operation)) from exc
             from .codex_cli import LoginRequired, MissingCLI
 
             codex_error = "Codex CLI を実行できません。実行権限を確認してください"

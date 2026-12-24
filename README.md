@@ -34,17 +34,17 @@ uv run archscope generate --repo examples/orders --preview
 uv run archscope generate --repo examples/orders --ai assist --bedrock-region ap-northeast-1 --bedrock-model $env:BEDROCK_MODEL_ID --input-rate $env:INPUT_USD_PER_M --output-rate $env:OUTPUT_USD_PER_M --budget-usd 1
 ```
 
---bedrock-endpoint が環境変数より優先です。--bedrock-profile は構成収集用の --profile と独立しています。明示指定ではリージョン一致のHTTPSのvpce専用DNS名と標準URLを受け付けます。標準の自動選択に戻す場合はCLI指定を省略し、PowerShellで $env:AWS_ENDPOINT_URL_BEDROCK_RUNTIME = $null とします。独自CNAMEと通常の公開ホスト名は対象外です。TLS証明書検証を維持し、CountTokensとConverseで同じ接続先を使います。失敗しても公開先への切替は行いません。認証情報の取得元やVPNルーティングの制御は環境側で行います。
+--bedrock-endpoint が環境変数より優先です。--bedrock-profile は構成収集用の --profile と独立しています。明示指定ではリージョン一致のHTTPSのvpce専用DNS名と標準URLを受け付けます。標準の自動選択に戻す場合はCLI指定を省略し、PowerShellで $env:AWS_ENDPOINT_URL_BEDROCK_RUNTIME = $null とします。独自CNAMEと通常の公開ホスト名は対象外です。TLS証明書検証を維持し、通常はConverseのみを使います。任意のCountTokensも同じ接続先を使います。失敗しても公開先への切替は行いません。認証情報の取得元やVPNルーティングの制御は環境側で行います。
 
---preview は外部通信なしで候補を表示します。Python・PHP・JavaScript・TypeScriptで対応するSDK操作と一意の環境参照を照合します。--review-relations で条件付きIaC参照と動的PHP接続の確認を追加できます。確定済みの例は候補0件になります。送信するのは固定指示、仮ID、操作名だけです。上限は実行ごとの入力トークン数と最大出力1024トークンに基づく推定額です。モデルがCountTokens非対応の場合も推論を行いません。推定結果はinferredに分離し、検証済み候補のキャッシュはローカルの %LOCALAPPDATA%/ArchScope/assist.sqlite に保存します。
+--preview は外部通信なしで候補を表示します。Python・PHP・JavaScript・TypeScriptで対応するSDK操作と一意の環境参照を照合します。--review-relations で条件付きIaC参照と動的PHP接続の確認を追加できます。確定済みの例は候補0件になります。送信するのは固定指示、仮ID、操作名だけです。既定ではCountTokensを呼びません。送信前にメッセージのJSONのUTF-8バイト数に512を加えた入力トークン見積もりと最大出力1024トークンで予算を確認します。予算超過が見込まれる場合は送信を止めます。概算のため、早めに停止したり、実際の費用が予算を超えたりする場合があります。Webの月額予算は応答の使用量と設定単価で精算します。使用量不明の場合は予約額を残します。推定結果はinferredに分離し、検証済み候補のキャッシュはローカルの %LOCALAPPDATA%/ArchScope/assist.sqlite に保存します。
 
 ### Bedrockの接続テストが502になる場合
 
 「AWS・AI 設定」で会社のClient VPN、Bedrockリージョン、Runtimeの接続先、Bedrock用プロファイルを確認する。構成取得用のプロファイルとは独立しており、空欄ならSDKの既定認証を使う。
 
 1. 「HTTPS疎通確認」は指定先のルートへ署名なしのHEADを1回送る。モデルID・単価は不要。403・404でもHTTP応答はあるが、Bedrockへの到達や認証成功までは保証しない。DNS、TLS、Proxy、Timeoutの表示に従って経路を確認する。
-2. 「接続テスト」は設定したモデルに固定文でCountTokensを送る。502はArchScopeが上流の失敗をまとめて返す場合がある。画面の角括弧内の分類で判断する。Credentials・SSOなら認証を更新し、AccessDeniedExceptionならbedrock:CountTokensの許可とエンドポイントポリシーを確認する。ValidationExceptionならモデルID・リージョン・[Runtimeの対応モデル](https://docs.aws.amazon.com/bedrock/latest/userguide/count-tokens.html)を確認する。
-3. どちらの確認でも推論は実行しない。CountTokens非対応時は費用上限を検証できないため推論を停止する。別の接続先への自動切替も行わない。
+2. 「接続テスト」は既定でSDKが認証情報を取得できるかと、HTTPS応答を確認する。認証情報の有効性や推論権限は確認しない。Credentials・SSOなら認証情報とログイン期限を確認する。
+3. 権限がありモデルが対応している場合だけ「CountTokens を使用する」またはCLIの `--bedrock-count-tokens` を指定できる。この場合は接続テストに固定文のCountTokensを使い、解析でも各推論前の計数に失敗すると停止する。どちらの確認でも推論や別の接続先への自動切替は行わない。
 
 ## 検証
 
