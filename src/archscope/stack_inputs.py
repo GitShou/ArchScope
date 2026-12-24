@@ -1,7 +1,11 @@
 """Read a selected stack on explicit request. Never expose the raw AWS response."""
 
 import re
+import secrets
+from collections import OrderedDict
 from contextlib import contextmanager
+from dataclasses import dataclass
+from threading import Lock
 
 import boto3
 from botocore.config import Config
@@ -109,7 +113,7 @@ class StackBatch(Connection):
     nested: bool = True
 
 
-def _reason(field, declaration, row):
+def _remote_reason(declaration, row):
     name, value = row["ParameterKey"], row.get("ParameterValue")
     if sensitive_parameter(name) or (declaration and declaration.get("NoEcho", False) is not False):
         return "NoEcho・機密項目"
@@ -121,11 +125,19 @@ def _reason(field, declaration, row):
         return "値なし"
     if "{{resolve:" in value.lower() or re.fullmatch(r"\*+", value.strip()):
         return "動的参照・マスク値"
+    if any(c in value for c in "\r\n\0") or len(value) > 1024:
+        return "許可値・形式・長さが不一致"
+    return None
+
+
+def _reason(field, declaration, row):
+    if reason := _remote_reason(declaration, row):
+        return reason
     if field is None:
         return "反映先に同名の対応項目なし"
     if field["type"] != declaration["ParameterType"]:
         return "型が不一致"
-    if any(c in value for c in "\r\n\0") or not valid_parameter(field, value):
+    if not valid_parameter(field, row["ParameterValue"]):
         return "許可値・形式・長さが不一致"
     return None
 
@@ -171,6 +183,79 @@ def _suggest(rows, declarations, templates, child_ids):
     return ""
 
 
+@dataclass
+class StackRecord:
+    name: str
+    rows: list[dict]
+    declarations: dict
+    children: list[str]
+    excluded: dict[str, int]
+
+
+def _project_record(name, rows, declarations):
+    # Retain only eligible typed inputs. Never retain AWS responses, default values,
+    # NoEcho fields, resolved SSM values or dynamic references for later matching.
+    record = StackRecord(name, [], {}, [], {})
+    for row in rows:
+        key = row["ParameterKey"]
+        definition = declarations.get(key, {})
+        kind = definition.get("ParameterType")
+        reason = _remote_reason(definition, row)
+        if reason:
+            record.excluded[reason] = record.excluded.get(reason, 0) + 1
+        else:
+            record.rows.append({"ParameterKey": key, "ParameterValue": row["ParameterValue"]})
+            record.declarations[key] = {"ParameterType": kind}
+    return record
+
+
+@dataclass
+class StackPreview:
+    account: str
+    region: str
+    records: dict[str, StackRecord]
+    parents: dict[str, tuple[str, str]]
+    warnings: list[str]
+    calls: int
+
+
+class PreviewKey(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    preview_id: str = Field(min_length=1, max_length=64)
+
+
+class Rematch(PreviewKey):
+    bindings: dict[str, str] = Field(max_length=200)
+
+
+class StackPreviews:
+    """Per-project working sets. Bound memory even if the browser exits abruptly."""
+
+    def __init__(self) -> None:
+        self.entries: OrderedDict[tuple[int, str], StackPreview] = OrderedDict()
+        self.lock = Lock()
+
+    def add(self, run_id: int, preview: StackPreview) -> str:
+        key = secrets.token_urlsafe(24)
+        with self.lock:
+            self.entries[run_id, key] = preview
+            if len(self.entries) > 8:
+                self.entries.popitem(last=False)
+        return key
+
+    def get(self, run_id: int, key: str) -> StackPreview:
+        with self.lock:
+            preview = self.entries.get((run_id, key))
+            if preview is None:
+                raise HTTPException(410, "取得データがありません。設定を再取得してください。")
+            self.entries.move_to_end((run_id, key))
+            return preview
+
+    def discard(self, run_id: int, key: str) -> None:
+        with self.lock:
+            self.entries.pop((run_id, key), None)
+
+
 def _read_tree(client, target: StackBatch, limit: int):
     # One budget per operation, including STS, all descendants and pagination.
     remaining = limit - 1
@@ -187,7 +272,7 @@ def _read_tree(client, target: StackBatch, limit: int):
     todo = list(dict.fromkeys(target.stacks))
     seen = set()
     parents: dict[str, tuple[str, str]] = {}
-    records: dict[str, tuple[str, list, dict, list[str]]] = {}
+    records: dict[str, StackRecord] = {}
     warnings = []
     for identity in todo:
         if identity in seen:
@@ -218,8 +303,7 @@ def _read_tree(client, target: StackBatch, limit: int):
                 f"{name} のテンプレート定義を取得できません。GetTemplateSummary 権限を確認してください"
             )
             declarations = {}
-        children: list[str] = []
-        records[arn] = (name, stack.get("Parameters", []), declarations, children)
+        records[arn] = _project_record(name, stack.get("Parameters", []), declarations)
         if not target.nested:
             continue
         page: dict[str, str] = {}
@@ -244,39 +328,67 @@ def _read_tree(client, target: StackBatch, limit: int):
                 if child in parents or child == arn:
                     continue
                 parents[child] = (arn, logical)
-                children.append(logical)
+                records[arn].children.append(logical)
                 if child not in seen:
                     todo.append(child)
             if not response.get("NextToken"):
                 break
             page = {"NextToken": response["NextToken"]}
-    for arn, (name, *_) in records.items():
+    for arn, record in records.items():
+        name = record.name
         if name in parents and arn != name:
             parents[arn] = parents.pop(name)
-    return records, parents, warnings, limit - remaining
+    return StackPreview(
+        target.account, target.region, records, parents, warnings, limit - remaining
+    )
 
 
-def batch_inputs(target: StackBatch, roots: dict, limit: int, refresh):
+def _extend(templates, roots, refresh, overrides):
+    # Recover locally available declarations for pre-nesting histories and newly active stacks.
+    extra = schemas(refresh(overrides))
+    for key, template in extra.items():
+        base = key.partition("/")[0]
+        if "/" in key and base in roots and extra[base]["file"] == roots[base]["file"]:
+            templates[key] = template
+
+
+def _templates(roots, bindings, refresh):
     templates = schemas(roots)
+    if any("children" not in root for root in roots.values()):
+        _extend(templates, roots, refresh, {})
+    if any(key not in templates for key in bindings.values()):
+        raise HTTPException(422, "反映先テンプレートを選び直してください")
+    return templates
+
+
+def batch_inputs(
+    target: StackBatch, roots: dict, limit: int, refresh, previews: StackPreviews, run_id: int
+):
+    templates = _templates(roots, target.bindings, refresh)
     if not templates or any(
         not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,127}", n) for n in target.stacks
     ):
         raise HTTPException(422, "スタック名と反映先を確認してください")
 
-    def extend(overrides):
-        # Recover locally available declarations for pre-nesting histories and newly active stacks.
-        extra = schemas(refresh(overrides))
-        for key, template in extra.items():
-            base = key.partition("/")[0]
-            if "/" in key and base in roots and extra[base]["file"] == roots[base]["file"]:
-                templates[key] = template
-
-    if any("children" not in root for root in roots.values()):
-        extend({})
-    if any(k not in target.stacks or v not in templates for k, v in target.bindings.items()):
+    if target.bindings.keys() - set(target.stacks):
         raise HTTPException(422, "反映先テンプレートを選び直してください")
     with cloudformation(target, limit, 3) as client:
-        records, parents, warnings, calls = _read_tree(client, target, limit)
+        preview = _read_tree(client, target, limit)
+    data = _match(preview, roots, templates, target.bindings, refresh)
+    data["preview_id"] = previews.add(run_id, preview)
+    return data
+
+
+def match_inputs(preview: StackPreview, roots: dict, bindings: dict[str, str], refresh):
+    if bindings.keys() - {record.name for record in preview.records.values()}:
+        raise HTTPException(422, "取得済みのスタックを選択してください")
+    return _match(preview, roots, _templates(roots, bindings, refresh), bindings, refresh)
+
+
+def _match(preview: StackPreview, roots, templates, bindings, refresh):
+    records, parents = preview.records, preview.parents
+    warnings = list(preview.warnings)
+
     # An explicitly selected child can precede its parent in the UI.
     pending = dict(records)
     mapped: dict[str, str] = {}
@@ -289,10 +401,16 @@ def batch_inputs(target: StackBatch, roots: dict, limit: int, refresh):
             break
         missing: list[str] = []
         for arn in level:
-            name, rows, declarations, children = pending.pop(arn)
+            record = pending.pop(arn)
+            name, rows, declarations, children = (
+                record.name,
+                record.rows,
+                record.declarations,
+                record.children,
+            )
             parent, logical = parents.get(arn, ("", ""))
             path = mapped.get(parent, "")
-            key = target.bindings.get(name, "")
+            key = bindings.get(name, "")
             if not key:
                 if parent:
                     key = path + "/" + logical if path else ""
@@ -303,6 +421,8 @@ def batch_inputs(target: StackBatch, roots: dict, limit: int, refresh):
             mapped[arn] = key
             fields = templates[key]["fields"] if key else {}
             params, reasons = _filter(rows, declarations, fields)
+            for reason, count in record.excluded.items():
+                reasons[reason] = reasons.get(reason, 0) + count
             if not key:
                 count = reasons.pop("反映先に同名の対応項目なし", 0)
                 if count:
@@ -310,7 +430,7 @@ def batch_inputs(target: StackBatch, roots: dict, limit: int, refresh):
             item = {
                 "stack_name": name,
                 "root": key,
-                "parent": records[parent][0] if parent in records else "",
+                "parent": records[parent].name if parent in records else "",
                 "logical": logical,
                 "parameters": params,
                 "reasons": reasons,
@@ -319,17 +439,17 @@ def batch_inputs(target: StackBatch, roots: dict, limit: int, refresh):
             items.append(item)
             if key:
                 overrides[key] = {
-                    "region": target.region,
-                    "account_id": target.account,
+                    "region": preview.region,
+                    "account_id": preview.account,
                     "stack_name": name,
                     "parameters": params,
                 }
                 missing.extend(key + "/" + c for c in children if key + "/" + c not in templates)
         if missing:
-            extend(overrides)
+            _extend(templates, roots, refresh, overrides)
     return {
         "items": items,
         "warnings": warnings,
-        "calls": calls,
+        "calls": preview.calls,
         "children": {k: v for k, v in templates.items() if "/" in k and k in overrides},
     }

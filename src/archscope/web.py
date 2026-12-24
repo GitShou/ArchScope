@@ -32,10 +32,14 @@ from .limits import Ledger
 from .projects import Catalog, Project, preferences
 from .providers import available, environment
 from .stack_inputs import (
+    PreviewKey,
+    Rematch,
     StackBatch,
     StackPage,
+    StackPreviews,
     StackRequest,
     batch_inputs,
+    match_inputs,
     stack_inputs,
     stack_page,
 )
@@ -484,18 +488,33 @@ def create_app(
     def list_stacks(target: StackPage):
         return stack_page(target, saved().get("limit", 1000))
 
+    stack_previews = StackPreviews()
+
+    def refresh_stack_templates(overrides):
+        try:
+            return static_inputs(Options(cfn_inputs=overrides)).get("cfn", {})
+        except (ValueError, OSError, RecursionError, yaml.YAMLError, *ANALYSIS_ERRORS):
+            # Keep the parent preview, but never guess a missing child binding.
+            return {}
+
     @app.post("/api/runs/{run_id}/cfn/batch")
     def import_stacks(run_id: int, target: StackBatch):
         roots = read(run_id).get("cfn", {})
+        return batch_inputs(
+            target, roots, saved().get("limit", 1000), refresh_stack_templates, stack_previews, run_id
+        )
 
-        def refresh(overrides):
-            try:
-                return static_inputs(Options(cfn_inputs=overrides)).get("cfn", {})
-            except (ValueError, OSError, RecursionError, yaml.YAMLError, *ANALYSIS_ERRORS):
-                # Keep the parent preview, but never guess a missing child binding.
-                return {}
+    @app.post("/api/runs/{run_id}/cfn/rematch")
+    def rematch_stacks(run_id: int, request: Rematch):
+        preview = stack_previews.get(run_id, request.preview_id)
+        roots = read(run_id).get("cfn", {})
+        result = match_inputs(preview, roots, request.bindings, refresh_stack_templates)
+        return {**result, "preview_id": request.preview_id}
 
-        return batch_inputs(target, roots, saved().get("limit", 1000), refresh)
+    @app.post("/api/runs/{run_id}/cfn/discard")
+    def discard_stacks(run_id: int, request: PreviewKey):
+        stack_previews.discard(run_id, request.preview_id)
+        return {"discarded": True}
 
     @app.post("/api/runs/{run_id}/cfn/inputs")
     def import_stack(run_id: int, target: StackRequest):

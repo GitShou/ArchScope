@@ -12,6 +12,7 @@ type Item = {
   reasons: Record<string, number>;
 };
 type Preview = {
+  preview_id: string;
   items: Item[];
   warnings: string[];
   calls: number;
@@ -38,7 +39,7 @@ export function StackImport({
   const [selected, pick] = useState<string[]>([]);
   const [nested, includeChildren] = useState(true);
   const [bindings, bind] = useState<Record<string, string>>({});
-  const [omit, exclude] = useState<string[]>([]);
+  const [checks, setChecks] = useState<Record<string, boolean>>({});
   const [options, setOptions] = useState<Connections>([]);
   const [target, setTarget] = useState({
     account: "",
@@ -49,15 +50,23 @@ export function StackImport({
   const [page, setPage] = useState<Page>();
   const [preview, show] = useState<Preview>();
   const result = useRef<HTMLDivElement>(null);
+  const previewId = preview?.preview_id;
   useEffect(() => {
-    if (preview) result.current?.scrollIntoView({ block: "center" });
-  }, [preview]);
-  const [busy, wait] = useState<"init" | "list" | "more" | "inputs" | false>(
-    "init",
-  );
+    if (!previewId) return;
+    result.current?.scrollIntoView({ block: "center" });
+    return () => {
+      void request("runs/" + runId + "/cfn/discard", "POST", {
+        preview_id: previewId,
+      }).catch(() => {});
+    };
+  }, [runId, previewId]);
+  const [busy, wait] = useState<
+    "init" | "list" | "more" | "inputs" | "match" | false
+  >("init");
   useEffect(() => {
     pending(!!preview || busy === "inputs");
   }, [preview, busy, pending]);
+  const [matchRow, setMatchRow] = useState("");
   const [error, warn] = useState("");
   const [message, notify] = useState("");
   useEffect(() => {
@@ -110,9 +119,53 @@ export function StackImport({
     return templates[id].file + " （" + id + "）";
   }
   function clear() {
+    setMatchRow("");
     warn("");
     show(undefined);
     notify("");
+  }
+  function isChecked(item: Item) {
+    if (!item.root) return false;
+    return Object.hasOwn(checks, item.stack_name)
+      ? checks[item.stack_name]
+      : !item.skipped || Object.keys(item.parameters).length > 0;
+  }
+  function bindingsFor(names: string[], values: Record<string, string>) {
+    return Object.fromEntries(
+      names
+        .filter((n) => Object.hasOwn(values, n) && values[n])
+        .map((n) => [n, values[n]]),
+    );
+  }
+  async function changeBinding(name: string, root: string, fromRow = false) {
+    setMatchRow(fromRow ? name : "");
+    const updated = { ...bindings, [name]: root };
+    warn("");
+    notify("");
+    if (!preview || !preview.items.some((item) => item.stack_name === name)) {
+      bind(updated);
+      return;
+    }
+    wait("match");
+    try {
+      const data = await request<Preview>(
+        "runs/" + runId + "/cfn/rematch",
+        "POST",
+        {
+          preview_id: preview.preview_id,
+          bindings: bindingsFor(
+            preview.items.map((item) => item.stack_name),
+            updated,
+          ),
+        },
+      );
+      bind(updated);
+      show(data);
+    } catch (e) {
+      warn(e instanceof Error ? e.message : String(e));
+    } finally {
+      wait(false);
+    }
   }
   function changeConnection(t: typeof target) {
     clear();
@@ -135,22 +188,16 @@ export function StackImport({
             ...target,
             stacks: names,
             nested,
-            bindings: Object.fromEntries(
-              names
-                .filter((n) => Object.hasOwn(bindings, n) && bindings[n])
-                .map((n) => [n, bindings[n]]),
-            ),
+            bindings: bindingsFor(names, bindings),
           },
         );
-        exclude(
-          data.items
-            .filter(
-              (item) =>
-                !item.root ||
-                (item.skipped > 0 && !Object.keys(item.parameters).length),
-            )
-            .map((item) => item.stack_name),
-        );
+        // Only explicitly requested stacks had bindings in this fresh batch.
+        const updated = { ...bindings };
+        for (const item of data.items) {
+          if (!names.includes(item.stack_name)) delete updated[item.stack_name];
+        }
+        bind(updated);
+        setChecks({});
         show(data);
       } else {
         const next = await request<Page>("cfn/stacks", "POST", {
@@ -170,10 +217,17 @@ export function StackImport({
     }
   }
   if (!roots.length) return null;
-  const chosen =
-    preview?.items.filter(
-      (item) => item.root && !omit.includes(item.stack_name),
-    ) || [];
+  const feedback = (
+    <>
+      {busy && (
+        <p role="status">
+          {busy === "match" ? "取得済みの設定で再照合中…" : "読み込み中…"}
+        </p>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </>
+  );
+  const chosen = preview?.items.filter(isChecked) || [];
   const duplicates =
     new Set(chosen.map((item) => item.root)).size !== chosen.length;
   const next: Inputs = {};
@@ -356,19 +410,14 @@ export function StackImport({
         {names.length > 0 && names.length <= 200 && (
           <details open={names.length <= 3}>
             <summary>反映先テンプレート（{names.length} 件）</summary>
-            <p>
-              自動照合で候補が決まらない場合は、反映先を選んで再取得してください。
-            </p>
+            <p>取得後も反映先を変更できます。取得済みの設定で再照合します。</p>
             {names.map((n) => (
               <label key={n}>
                 {n}
                 <select
                   aria-label={n + " の反映先"}
                   value={Object.hasOwn(bindings, n) ? bindings[n] : ""}
-                  onChange={(e) => {
-                    clear();
-                    bind({ ...bindings, [n]: e.target.value });
-                  }}
+                  onChange={(e) => changeBinding(n, e.target.value)}
                 >
                   <option value="">自動照合</option>
                   {roots.map((id) => (
@@ -415,13 +464,12 @@ export function StackImport({
                     <input
                       type="checkbox"
                       disabled={!item.root}
-                      checked={!!item.root && !omit.includes(item.stack_name)}
+                      checked={isChecked(item)}
                       onChange={(e) =>
-                        exclude(
-                          e.target.checked
-                            ? omit.filter((n) => n !== item.stack_name)
-                            : [...omit, item.stack_name],
-                        )
+                        setChecks({
+                          ...checks,
+                          [item.stack_name]: e.target.checked,
+                        })
                       }
                     />
                     <b>{item.stack_name}</b>
@@ -438,27 +486,23 @@ export function StackImport({
                     <br />
                     取込可能 {entries.length} 件　除外 {item.skipped} 件
                   </p>
-                  {(!item.root || (!entries.length && item.skipped > 0)) && (
+                  {(!item.root ||
+                    (!entries.length && item.skipped > 0) ||
+                    Object.hasOwn(bindings, item.stack_name)) && (
                     <label>
-                      反映先を指定して再取得
+                      反映先テンプレート
                       <select
-                        value=""
+                        value={
+                          Object.hasOwn(bindings, item.stack_name)
+                            ? bindings[item.stack_name]
+                            : ""
+                        }
                         aria-label={item.stack_name + " の反映先を変更"}
-                        onChange={(e) => {
-                          if (!e.target.value) return;
-                          if (!names.includes(item.stack_name))
-                            pick([...selected, item.stack_name]);
-                          bind({
-                            ...bindings,
-                            [item.stack_name]: e.target.value,
-                          });
-                          clear();
-                          notify(
-                            "反映先を変更しました。「設定を取得」で再照合してください。",
-                          );
-                        }}
+                        onChange={(e) =>
+                          changeBinding(item.stack_name, e.target.value, true)
+                        }
                       >
-                        <option value="">テンプレートを選択</option>
+                        <option value="">自動照合</option>
                         {roots.map((id) => (
                           <option key={id} value={id}>
                             {label(id)}
@@ -467,6 +511,7 @@ export function StackImport({
                       </select>
                     </label>
                   )}
+                  {matchRow === item.stack_name && feedback}
                   {item.skipped > 0 && (
                     <p className="stack-reasons">
                       {Object.entries(item.reasons)
@@ -517,17 +562,17 @@ export function StackImport({
               </p>
             )}
             <div className="stack-actions">
-              <button onClick={() => show(undefined)}>取り消す</button>
+              <button onClick={clear}>取り消す</button>
               <button
                 disabled={!chosen.length || duplicates || overflow}
                 className="primary"
                 onClick={() => {
+                  clear();
                   apply(next, preview.children);
                   notify(
                     chosen.length +
                       " 件を反映しました。入力内容を確認し「ローカル再解析」を押してください。",
                   );
-                  show(undefined);
                 }}
               >
                 解析条件に反映（{chosen.length} 件）
@@ -536,8 +581,7 @@ export function StackImport({
           </div>
         )}
       </fieldset>
-      {busy && <p role="status">読み込み中…</p>}
-      {error && <p role="alert">{error}</p>}
+      {!matchRow && feedback}
       {message && <p role="status">{message}</p>}
     </details>
   );

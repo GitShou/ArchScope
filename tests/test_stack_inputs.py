@@ -264,6 +264,12 @@ Resources:
     assert response.status_code == 200
     result = response.json()
     assert result["calls"] == 14 and cfn.describe_stacks.call_count == 4
+    rematched = client.post(
+        url.replace("/batch", "/rematch"),
+        json={"preview_id": result["preview_id"], "bindings": {"parent": root}},
+    )
+    assert rematched.json() == result
+    assert cfn.list_stack_resources.call_count == 5
     items = {item["root"]: item for item in result["items"]}
     assert set(items) == {root, root + "/First", root + "/Second", root + "/First/Inner"}
     assert items[root + "/First"]["parameters"] == {"Stage": "live"}
@@ -330,3 +336,72 @@ def test_batch_exclusion_reasons_and_per_operation_limit(workspace):
     cfn.list_stack_resources.assert_not_called()
     assert client.post(url, json={**payload, "bindings": {"site": "missing"}}).status_code == 422
     assert client.post(url, json={**payload, "stacks": []}).status_code == 422
+
+
+def test_rematch_ambiguous_stacks_without_aws(workspace, tmp_path):
+    client, factory, sts, cfn, _, original = workspace
+    (tmp_path / "other.yaml").write_text("""Parameters:
+  Mode: {Type: String}
+  RemoteHidden: {Type: String}
+Resources:
+  Store: {Type: 'AWS::S3::Bucket'}
+""")
+    run = client.post("/api/runs").json()["id"]
+    url = f"/api/runs/{run}/cfn"
+    templates = client.get(f"/api/runs/{run}").json()["cfn"]
+    app, other = sorted(templates, key=lambda k: templates[k]["file"])
+    cfn.describe_stacks.side_effect = lambda StackName: {
+        "Stacks": [
+            {
+                "StackName": StackName,
+                "StackId": "id-" + StackName,
+                "StackStatus": "CREATE_COMPLETE",
+                "Parameters": [
+                    {
+                        "ParameterKey": "Mode",
+                        "ParameterValue": "prod" if StackName == "one" else "dev",
+                    },
+                    {"ParameterKey": "RemoteHidden", "ParameterValue": "private-remote"},
+                ],
+            }
+        ]
+    }
+    cfn.get_template_summary.return_value = {
+        "Parameters": [
+            {"ParameterKey": "Mode", "ParameterType": "String", "DefaultValue": "private-default"},
+            {"ParameterKey": "RemoteHidden", "ParameterType": "String", "NoEcho": True},
+        ]
+    }
+    data = client.post(
+        url + "/batch", json={**TARGET, "stacks": ["one", "two"], "nested": False}
+    ).json()
+    assert all(not item["root"] and not item["parameters"] for item in data["items"])
+    key = {"preview_id": data["preview_id"]}
+
+    def rematch(bindings):
+        response = client.post(url + "/rematch", json={**key, "bindings": bindings})
+        assert "private" not in response.text
+        return response
+
+    first = rematch({"one": app}).json()
+    assert first["items"][0]["parameters"] == {"Mode": "prod"}
+    assert first["items"][1] == data["items"][1]
+    assert rematch({"missing": other}).status_code == 422
+    assert rematch({"one": "unknown"}).status_code == 422
+    assert (
+        client.post(
+            original.replace("/inputs", "/rematch"), json={**key, "bindings": {}}
+        ).status_code
+        == 410
+    )
+    second = rematch({"one": app, "two": other}).json()
+    assert second["items"][0] == first["items"][0]
+    assert second["items"][1]["root"] == other
+    assert second["items"][1]["parameters"] == {"Mode": "dev"}
+    assert second["items"][1]["reasons"] == {"NoEcho・機密項目": 1}
+    assert rematch({}).json() == data
+    assert client.post(url + "/discard", json=key).status_code == 200
+    assert rematch({}).status_code == 410
+    factory.assert_called_once()
+    sts.get_caller_identity.assert_called_once()
+    assert cfn.describe_stacks.call_count == cfn.get_template_summary.call_count == 2
