@@ -4,10 +4,12 @@ import type { PrimaryAws } from "./projectForm";
 export function PrimaryAwsFields({
   value,
   visible = false,
+  requireProfile = false,
   onChange,
 }: {
   value: PrimaryAws;
   visible?: boolean;
+  requireProfile?: boolean;
   onChange: (next: PrimaryAws) => void;
 }) {
   const [show, setShow] = useState(false);
@@ -21,10 +23,7 @@ export function PrimaryAwsFields({
         />
         解析時に AWS と照合する
       </label>
-      <p>
-        現在は設定の保存のみです。自動照合は行いません。照合する場合は「AWS・AI
-        設定」で取得方法を選んでください。
-      </p>
+      <p>現在は設定の保存のみです。自動照合は行いません。</p>
       {!visible && !value.enabled && (
         <button
           type="button"
@@ -73,9 +72,9 @@ export function PrimaryAwsFields({
                 type="text"
                 autoComplete="off"
                 spellCheck={false}
-                required={value.enabled}
+                required={value.enabled || requireProfile}
                 placeholder={
-                  value.enabled ? "プロファイル名" : "既定の認証情報"
+                  value.enabled || requireProfile ? "プロファイル名" : "任意"
                 }
                 value={value.profile}
                 onChange={(e) =>

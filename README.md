@@ -34,27 +34,27 @@ uv run archscope generate --repo examples/orders --preview
 
 ## AWS照合
 
-CLIからの実環境への照会は --aws-account と --region の両方を指定した場合のみ。必要に応じて --profile と --max-api-calls を使用します。アカウント確認後に指定リージョンの[台帳](src/archscope/services.yaml)にある53型を取得します。Bedrock専用URLはこれらには適用しません。
+CLI で AWS を照会する場合は --aws-account、--region、--profile を指定します。必要に応じて --max-api-calls を使用します。アカウント確認後に指定リージョンの[台帳](src/archscope/services.yaml)にある53型を取得します。Bedrock専用URLはこれらには適用しません。
 
 --snapshot は保存済みJSONのinventoryまたはサンプル形式でのオフライン照合です。--mapping は生成済みnodesのキーから物理IDへの対応表。取得範囲が不完全または未対応なら不在と断定しません。比較対象は台帳とIaC側の両方で取得できた設定項目です。異なるアカウントや環境の対応表を混在させないでください。
 
 ## Bedrock Runtime と Client VPN
 
-既定は --ai off。接続先を指定しなければリージョン標準のBedrock Runtimeを使います。社内環境では先にClient VPNに接続し、Bedrock Runtimeのインターフェイスエンドポイントに表示されるDNS名を使います。以下のURLは架空の例です。モデルIDと100万トークンあたりの入出力単価（USD）は環境に合わせて設定してください。
+既定は --ai off。標準接続を使う場合は --bedrock-endpoint standard を指定してください。社内環境では先にClient VPNに接続し、Bedrock Runtimeのインターフェイスエンドポイントに表示されるDNS名を使います。以下のURLは架空の例です。モデルIDと100万トークンあたりの入出力単価（USD）は環境に合わせて設定してください。
 
 ```powershell
 $env:AWS_ENDPOINT_URL_BEDROCK_RUNTIME = "https://vpce-0123456789abcdef0-example.bedrock-runtime.ap-northeast-1.vpce.amazonaws.com"
 uv run archscope generate --repo examples/orders --preview
-uv run archscope generate --repo examples/orders --ai assist --bedrock-region ap-northeast-1 --bedrock-model $env:BEDROCK_MODEL_ID --input-rate $env:INPUT_USD_PER_M --output-rate $env:OUTPUT_USD_PER_M --budget-usd 1
+uv run archscope generate --repo examples/orders --ai assist --provider bedrock --bedrock-profile archscope --bedrock-endpoint $env:AWS_ENDPOINT_URL_BEDROCK_RUNTIME --bedrock-region ap-northeast-1 --bedrock-model $env:BEDROCK_MODEL_ID --input-rate $env:INPUT_USD_PER_M --output-rate $env:OUTPUT_USD_PER_M --budget-usd 1
 ```
 
---bedrock-endpoint が環境変数より優先です。--bedrock-profile は構成収集用の --profile と独立しています。明示指定ではリージョン一致のHTTPSのvpce専用DNS名と標準URLを受け付けます。標準の自動選択に戻す場合はCLI指定を省略し、PowerShellで $env:AWS_ENDPOINT_URL_BEDROCK_RUNTIME = $null とします。独自CNAMEと通常の公開ホスト名は対象外です。TLS証明書検証を維持し、通常はConverseのみを使います。任意のCountTokensも同じ接続先を使います。失敗しても公開先への切替は行いません。認証情報の取得元やVPNルーティングの制御は環境側で行います。
+構成取得用の --profile と --bedrock-profile は独立しています。VPC 接続先は --bedrock-endpoint に直接指定します。独自CNAMEと通常の公開ホスト名は対象外です。TLS証明書検証を維持し、通常はConverseのみを使います。任意のCountTokensも同じ接続先を使います。失敗しても公開先への切替は行いません。認証情報の取得元やVPNルーティングの制御は環境側で行います。
 
 --preview は外部通信なしで候補を表示します。Python・PHP・JavaScript・TypeScriptで対応するSDK操作と一意の環境参照を照合します。--review-relations で条件付きIaC参照と動的PHP接続の確認を追加できます。確定済みの例は候補0件になります。通常の補助解析では固定指示に加え、送信元と宛先の仮ID、操作名、根拠ID、指定があれば追加指示の分類を送ります。自律調査で使う要約情報は[送信範囲](docs/09-providers.md)を参照してください。既定ではCountTokensを呼びません。送信前にメッセージのJSONのUTF-8バイト数に512を加えた入力トークン見積もりと最大出力1024トークンで予算を確認します。予算超過が見込まれる場合は送信を止めます。概算のため、早めに停止したり、実際の費用が予算を超えたりする場合があります。Webの月額予算は応答の使用量と設定単価で精算します。使用量不明の場合は予約額を残します。推定結果はinferredに分離し、検証済み候補のキャッシュはローカルの %LOCALAPPDATA%/ArchScope/assist.sqlite に保存します。
 
 ### Bedrockの接続テストが502になる場合
 
-「AWS・AI 設定」で会社のClient VPN、Bedrockリージョン、Runtimeの接続先、Bedrock用プロファイルを確認する。構成取得用のプロファイルとは独立しており、空欄ならSDKの既定認証を使う。
+「AWS・AI 設定」で Bedrock のリージョン、Runtime 接続先、専用プロファイルを指定します。
 
 1. 「HTTPS疎通確認」は指定先のルートへ署名なしのHEADを1回送る。モデルID・単価は不要。403・404でもHTTP応答はあるが、Bedrockへの到達や認証成功までは保証しない。DNS、TLS、Proxy、Timeoutの表示に従って経路を確認する。
 2. 「接続テスト」は既定でSDKが認証情報を取得できるかと、HTTPS応答を確認する。認証情報の有効性や推論権限は確認しない。Credentials・SSOなら認証情報とログイン期限を確認する。
@@ -71,7 +71,7 @@ uv run archscope generate --repo examples/orders --ai assist --bedrock-region ap
 
 1. Git、uv、Node.js 24（npm同梱）をPATHに登録する。Python 3.12がない場合、uvの設定で許可されていれば初回に取得される。社内環境では事前導入を推奨する。
 2. 初回と依存関係の更新後は **Setup.bat** をダブルクリックする。GitHub、Pythonとnpmのパッケージ取得先への通信が必要。完了表示を確認する。
-3. **Start.bat** で会社モードを起動する。ブラウザーが開かない場合は [選択画面](http://127.0.0.1:8765/) を開く。起動中は黒いウィンドウを残し、停止時は Ctrl+C を押す。
+3. **Start.bat** でローカルサーバーを起動する。ブラウザーが開かない場合は [選択画面](http://127.0.0.1:8765/) を開く。起動中は黒いウィンドウを残し、停止時は Ctrl+C を押す。
 4. 「フォルダーを選択」で解析対象を選ぶか、ローカルフォルダー欄に絶対パス（例 `C:\project\MySystem`）または相対パスを入力する。エクスプローラーの「パスのコピー」で付いた二重引用符もそのまま貼り付けられる。プロジェクトIDは英字で始まる英数字・ハイフン・下線の60文字以内。入力例は `orders`。リポジトリIDは1件なら `main` のままでよい。「保存して開く」→「最初の解析を開始」を選ぶ。
 5. 次回は **Start.bat** だけで登録済みプロジェクトを開ける。初回確認には相対パス `examples/orders` も使える。通常の解析ではAWS・AIへの接続は行わない。
 
@@ -89,7 +89,7 @@ uv run archscope generate --repo examples/orders --ai assist --bedrock-region ap
 
 起動中のArchScopeをCtrl+Cで停止し、同じフォルダーで `git pull --ff-only origin main` を実行後、Start.batで再起動する。ソース版は起動時に画面のソースとビルド済みファイルを確認し、初回・変更時・欠損時にnpmで再ビルドする。ビルドに失敗した場合は起動を中止するので、Setup.batを再実行する。
 
-ブラウザーをCtrl+F5で再読み込みする。会社モードで新規プロジェクトを開き、ローカル入力が空の状態で「ローカルフォルダー（絶対パス・相対パス）」と「Git の接続先」が表示されることを確認する。「ローカル相対パス」のままなら、別フォルダーの旧サーバーが同じポートを使用していないかを確認する。GitLabのURLを公開GitHubの設定で送ると422になるため「社内 GitLab」を選択する。
+ブラウザーをCtrl+F5で再読み込みする。新規プロジェクトを開き、ローカル入力が空の状態で「ローカルフォルダー（絶対パス・相対パス）」と「Git の接続先」が表示されることを確認する。「ローカル相対パス」のままなら、別フォルダーの旧サーバーが同じポートを使用していないかを確認する。GitLabのURLを公開GitHubの設定で送ると422になるため「社内 GitLab」を選択する。
 
 ### デモと手動セットアップ
 
@@ -113,18 +113,18 @@ uv run archscope generate --repo examples/orders --ai assist --bedrock-region ap
 
 プロジェクトの新規作成・「編集・更新」と「AWS・AI 設定」は、AWS の主対象を共通で使います。「解析時に AWS と照合する」を有効にする場合は、12桁のアカウント ID、リージョン、プロファイル名を入力します。**現在は設定の保存のみです。** 通常の解析はローカルで行います。AWS と照合する場合は「取得方法」で「AWS と設計を照合」を選んでください。
 
-起動環境の既定は会社用（Bedrock）です。個人用は以下のように起動します。
+通常起動では全プロジェクトを一つの一覧で扱います。[旧登録と履歴の移行・復旧方法](docs/05-detail.md#connection-migration)を確認してください。
 
-    uv run archscope-web --environment personal --repo examples/ai-demo --port 8767
+    uv run archscope-web --repo examples/ai-demo --port 8767
 
-[個人用デモ](http://127.0.0.1:8767/)ではCodex CLI、OpenAI API、モックを選べます。[プロバイダー設定と送信制限](docs/09-providers.md)を参照してください。
+[デモ](http://127.0.0.1:8767/)でも接続を明示して利用できます。[プロバイダー設定と送信制限](docs/09-providers.md)を参照してください。
 
-#### 会社環境の手順
+#### AWS 接続の手順
 
 1. 接続前に利用するAWSプロファイルを準備してください。会社のVPCエンドポイントを使う場合はClient VPNに接続します。画面ではプロファイル名だけを入力します。
 2. ヘッダーの「AWS・AI 設定」を開きます。構成の取得とAI補助は独立に選べます。「設定を保存」で接続設定をプロジェクトごとに保存できます。再読み込み後は外部実行を無効に戻します。
 3. 「取得方法」で「AWS から一覧取得」または「AWS と設計を照合」を選び、対象アカウント・リージョン・プロファイル・呼び出し上限を入力します。照合時はプレビュー後にスタック名やPlan JSONを指定できます。個別の物理IDやARNが自動照合より優先です。起動時のサンプル用マッピングは実AWSに適用しません。デプロイ済みのパラメータでローカル解析をやり直す場合は、[実スタックからの取り込み](#cfn-import)を使います。
-4. Bedrockを有効にする場合は、モデルID、入力と出力の単価、今回の予算、リージョンを指定します。接続先は画面指定 → サーバーの AWS_ENDPOINT_URL_BEDROCK_RUNTIME → SDK標準の順です。会社では実行前に表示されたVPC接続先を確認してください。指定先が失敗しても別の宛先へ再送しません。
+4. Bedrock を使う場合はモデル ID、単価、予算、リージョン、プロファイルと接続先を指定してください。失敗時に別の宛先へ再送しません。
 5. 「プレビュー（通信なし）」で対象と匿名化された候補を確認します。AWS から構成を取得する場合は「AWS を利用して実行」、Bedrock のみの場合は「Amazon Bedrock で実行」を選びます。通常のローカル補助解析で候補が0件なら「AIなしで解析を実行」と表示されます。実行前に照合対象、AI候補と根拠、Gitの取得版、接続先や予算などを再確認し、変更があれば処理を止めます。再度プレビューして確認してください。通常補助は候補0件またはキャッシュ利用時に推論しません。結果は「AWS 照合」、構成図の推定線、診断欄で確認できます。
 6. 表示名とコメントは別テーブルに保存し同じ対象の過去・将来の表示に反映します。空欄を保存すると解除します。通常モードの図には表示名、通常JSONにはAWS取得結果や物理IDが含まれます。
 
@@ -279,9 +279,9 @@ uv run --frozen python tools/verify_applications.py
 uv run --frozen python tools/mock_inventory.py
 uv run --frozen python tools/application_demo.py wordpress-core "$env:TEMP\archscope-wp-demo"
 uv run --frozen python tools/application_demo.py moodle-core "$env:TEMP\archscope-md-demo"
-uv run --frozen archscope-web --environment personal --repo "$env:TEMP\archscope-wp-demo" --port 8773
+uv run --frozen archscope-web --repo "$env:TEMP\archscope-wp-demo" --port 8773
 # 別の端末で起動する
-uv run --frozen archscope-web --environment personal --repo "$env:TEMP\archscope-md-demo" --port 8774
+uv run --frozen archscope-web --repo "$env:TEMP\archscope-md-demo" --port 8774
 ```
 
 個人環境で実際にCodexへ匿名化した候補を送る場合のみ、verify_applications.py に `--live` を付ける。[検証記録](docs/10-benchmarks.md) と [AIの利用条件](docs/09-providers.md) を参照。
@@ -309,7 +309,7 @@ uv pip check --python .venv-check/Scripts/python.exe
    git ls-remote --symref "https://gitlab.example.co.jp:8443/group/team/orders.git" HEAD
    ```
 
-3. **Start.bat** で会社モードを起動し、プロジェクト ID を入力する。「Git の接続先」から「社内 GitLab（セルフホスト）」を選択する。
+3. **Start.bat** でローカルサーバーを起動し、プロジェクト ID を入力する。「Git の接続先」から「社内 GitLab（セルフホスト）」を選択する。
 4. HTTPSクローンURLと対象ブランチを入力する。初期値は `main`。必要ならコミットを固定し、「Git 取得・保存して開く」で登録してから解析を開始する。再取得は「編集・更新」から保存する。既存プロジェクトを開くだけでは更新しない。
 
 接続先を限定する場合は起動前にPowerShellで以下を実行する。GitLabをサブパスに設置した場合はそのパスまで指定する。未設定時は画面で指定したHTTPS接続先を使用する。

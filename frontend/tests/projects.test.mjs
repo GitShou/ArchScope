@@ -261,7 +261,7 @@ function components(overrides = {}) {
   const bundle = buildSync({
     stdin: {
       contents:
-        'export { ProjectDashboard } from "./ProjectDashboard";export { PrimaryAwsFields } from "./PrimaryAwsFields";export { RepositoryEditor } from "./RepositoryEditor";export { request } from "./settings";',
+        'export { ProjectDashboard, MigrationSummary } from "./ProjectDashboard";export { PrimaryAwsFields } from "./PrimaryAwsFields";export { RepositoryEditor } from "./RepositoryEditor";export { request } from "./settings";',
       resolveDir: fileURLToPath(new URL("../src/", import.meta.url)),
       loader: "tsx",
     },
@@ -337,6 +337,41 @@ test("dashboard rendering omits AWS account and remote addresses, distinguishes 
   assert.match(html, /履歴 2 件/);
   assert.match(html, /href="\/p\/Store\/"/);
   assert.doesNotMatch(html, /123456789012|github.com|NEVER_SEND/);
+});
+
+test("migration details stay collapsed and distinguish same-named records without secrets", () => {
+  const { MigrationSummary } = components();
+  assert.equal(renderToStaticMarkup(createElement(MigrationSummary)), "");
+  const row = {
+    id: "orders",
+    original_id: "orders",
+    environment: "company",
+    runs: 2,
+    layouts: 1,
+    conflict: true,
+  };
+  const migration = {
+    version: 1,
+    backup: true,
+    projects: [
+      row,
+      {
+        ...row,
+        id: "orders-2",
+        environment: "personal",
+        profile: "NEVER_SEND",
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(
+    createElement(MigrationSummary, { migration }),
+  );
+  assert.match(html, /旧会社/);
+  assert.match(html, /旧個人/);
+  assert.match(html, /orders-2/);
+  assert.match(html, /同名登録/);
+  assert.match(html, /復旧用コピーあり/);
+  assert.doesNotMatch(html, /NEVER_SEND|<details[^>]* open/);
 });
 
 test("source and AWS controls clearly separate remote updates from local history viewing", () => {

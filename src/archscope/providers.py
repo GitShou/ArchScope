@@ -7,7 +7,7 @@ import re
 from decimal import Decimal
 
 from .bedrock import Runtime
-from .connections import NAMES, available, environment, provider_name
+from .connections import NAMES, available, environment, provider_name, valid_profile
 from .limits import Usage, metered, prices, request_cost
 
 # Retain the existing policy imports for callers of this module.
@@ -26,7 +26,16 @@ __all__ = [
 
 def select(args, env):
     provider = provider_name(args.provider, env)
+    if not provider:
+        raise ValueError("provider")
     if provider == "bedrock":
+        if env == "unified":
+            if not valid_profile(args.bedrock_profile):
+                raise ValueError("profile")
+            if not args.bedrock_endpoint:
+                raise ValueError("endpoint")
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,2047}", args.bedrock_model or ""):
+                raise ValueError("model")
         return Runtime(args)
     return Adapter(provider, args)
 

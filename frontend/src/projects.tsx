@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { request } from "./settings";
 import { PrimaryAwsFields } from "./PrimaryAwsFields";
-import { ProjectDashboard, type ProjectAction } from "./ProjectDashboard";
+import {
+  ProjectDashboard,
+  MigrationSummary,
+  type ProjectAction,
+} from "./ProjectDashboard";
 import { RepositoryEditor } from "./RepositoryEditor";
 import {
   folderName,
@@ -266,6 +270,9 @@ export function Projects({ close }: { close?: () => void }) {
               </a>
             )}
           </p>
+          {(page === "dashboard" || !catalog.projects.length) && (
+            <MigrationSummary migration={catalog.migration} />
+          )}
           {page === "dashboard" && (
             <ProjectDashboard
               projects={catalog.projects}
@@ -356,7 +363,8 @@ export function Projects({ close }: { close?: () => void }) {
               />
               {remote && (
                 <p>
-                  保存時に指定したリモートリポジトリを取得・更新します。作業中のファイルは変更しません。
+                  保存時にリモートリポジトリを取得・更新します。通常の解析では取得済みの版を使い、Git
+                  には接続しません。
                 </p>
               )}
             </>

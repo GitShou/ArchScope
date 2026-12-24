@@ -11,7 +11,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from .assist import prepare
 from .aws import ERRORS, collect, compare
 from .bedrock import enrich
-from .connections import ACCOUNT, MAX_API_CALLS, bedrock_defaults, valid_target
+from .connections import (
+    ACCOUNT,
+    MAX_API_CALLS,
+    bedrock_defaults,
+    standard_bedrock_endpoint,
+    valid_profile,
+    valid_target,
+)
 from .investigate import Progress, intent, investigate
 from .investigation_models import configure_switch, model_schedule
 from .limits import inventory
@@ -44,6 +51,10 @@ class CfnInput(BaseModel):
 
 
 class Options(Target):
+    use_saved: bool = Field(default=False, strict=True)
+    settings_revision: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
+    ai_enabled: bool | None = Field(default=None, strict=True)
+    mcp_enabled: bool | None = Field(default=None, strict=True)
     verify_on_run: bool | None = Field(default=None, strict=True)
     preview_digest: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
     cfn_inputs: dict[str, CfnInput] = Field(default_factory=dict, max_length=200)
@@ -101,6 +112,12 @@ class Options(Target):
 
     def check(self, env="company"):
         self.validate_aws()
+        if (
+            env == "unified"
+            and self.mode in ("inventory", "verify")
+            and not all(valid_profile(t.profile) for t in (self, *self.additional))
+        ):
+            raise HTTPException(422, "各照合先に AWS プロファイルを指定してください")
         if self.investigation and (not self.ai or self.additional):
             raise HTTPException(422, "自律調査ではAIを有効にして単一対象を指定してください")
         if self.switch_round and (
@@ -117,10 +134,15 @@ class Options(Target):
                     if "summary" in intent(self.instruction)
                     else self.sonnet
                 )
+            endpoint = self.bedrock_endpoint
+            if env != "unified":
+                endpoint = endpoint or bedrock_defaults().endpoint
+            elif self.provider == "bedrock":
+                endpoint = self.explicit_bedrock_endpoint()
             effective = self.model_copy(
                 update={
                     "bedrock_model": model,
-                    "bedrock_endpoint": self.bedrock_endpoint or bedrock_defaults().endpoint,
+                    "bedrock_endpoint": endpoint,
                     "bedrock_profile": self.bedrock_profile or None,
                 }
             )
@@ -134,6 +156,14 @@ class Options(Target):
                     422, "この環境で許可されたAI接続先・モデル・単価・予算を確認してください"
                 ) from exc
         return None
+
+    def explicit_bedrock_endpoint(self) -> str:
+        if not valid_profile(self.bedrock_profile) or self.bedrock_endpoint is None:
+            raise HTTPException(422, "Bedrock のプロファイルと接続先を指定してください")
+        try:
+            return self.bedrock_endpoint or standard_bedrock_endpoint(self.bedrock_region)
+        except ValueError as exc:
+            raise HTTPException(422, "Bedrock のリージョンを確認してください") from exc
 
 
 def preview(data, opts, runtime):
@@ -189,7 +219,7 @@ def preview(data, opts, runtime):
     return result
 
 
-def execute(data, opts, runtime, repo=None, progress=None):
+def execute(data, opts, runtime, repo=None, progress=None, *, keep_partial=False):
     progress = progress or Progress()
     progress.stage = "AWS 構成取得"
     if opts.focus and opts.investigation and opts.focus not in data["nodes"]:
@@ -215,8 +245,8 @@ def execute(data, opts, runtime, repo=None, progress=None):
                 snap = inventory(collect, opts, target, allowance, progress)
             except InterruptedError:
                 raise
-            except (ValueError, *ERRORS) as exc:
-                if len(targets) == 1:
+            except (ValueError, OSError, *ERRORS) as exc:
+                if len(targets) == 1 and not keep_partial:
                     if isinstance(exc, ValueError):
                         raise HTTPException(
                             422, "AWSアカウントが認証先と一致しません。照会を中止しました"
@@ -224,6 +254,12 @@ def execute(data, opts, runtime, repo=None, progress=None):
                     raise HTTPException(
                         502, "AWSの認証先、プロファイルまたは接続を確認してください"
                     ) from exc
+                if keep_partial:
+                    data["metadata"]["partial"] = True
+                    reason = (
+                        "アカウント不一致" if isinstance(exc, ValueError) else "認証または接続失敗"
+                    )
+                    scope += f"（未取得・{reason}）"
                 data["diagnostics"].append(
                     {"severity": "warning", "code": "AWS_TARGET_FAILED", "scope": scope}
                 )
@@ -244,7 +280,7 @@ def execute(data, opts, runtime, repo=None, progress=None):
                 )
             record_coverage(data, snap, scope + " ")
             results.append(item)
-        if opts.additional:
+        if opts.additional or "error" in results[0]:
             data["targets"] = results
         else:
             data["inventory"] = results[0]["inventory"]

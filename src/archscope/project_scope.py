@@ -35,3 +35,8 @@ def direct(
 
 def view_key(scope: str) -> str:
     return hashlib.sha256(scope.encode()).hexdigest()
+
+
+def project_uid(scope: str) -> str:
+    """One immutable ID per registration generation, including pre-unification projects."""
+    return hashlib.sha256(("project:" + scope).encode()).hexdigest()

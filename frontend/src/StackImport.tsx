@@ -100,7 +100,9 @@ export function StackImport({
       t.region === target.region &&
       t.profile === target.profile,
   );
+  const requireProfile = options[0]?.requireProfile ?? true;
   const valid =
+    (!requireProfile || !!target.profile.trim()) &&
     /^[0-9]{12}$/.test(target.account) &&
     /^[a-z]{2}(-[a-z]+)+-[0-9]+$/.test(target.region);
   const names = [
@@ -272,7 +274,8 @@ export function StackImport({
               </option>
               {options.map((t, i) => (
                 <option key={i} value={i}>
-                  {t.account || "未設定"} / {t.region} / {t.profile || "既定"}
+                  {t.account || "未設定"} / {t.region} /{" "}
+                  {t.profile || (requireProfile ? "未設定" : "既定")}
                 </option>
               ))}
             </select>
@@ -306,7 +309,10 @@ export function StackImport({
           AWS プロファイル
           <input
             value={target.profile}
-            placeholder="既定の認証情報"
+            required={requireProfile}
+            placeholder={
+              requireProfile ? "プロファイル名（必須）" : "既定の認証情報"
+            }
             autoComplete="off"
             onChange={(e) =>
               changeConnection({ ...target, profile: e.target.value })

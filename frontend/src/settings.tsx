@@ -2,9 +2,14 @@ import { planIds } from "./plan";
 import { PrimaryAwsFields } from "./PrimaryAwsFields";
 import { scopeError } from "./projectForm";
 import {
+  providers,
+  changeProvider,
+  connectionError,
   currentDraft,
   settingsOptions,
   preferencesPath,
+  type ActiveSettings,
+  type Provider,
   type SettingsDraft,
 } from "./settingsDraft";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -30,17 +35,12 @@ type Target = {
   plan?: Record<string, string>;
   mapping: Record<string, string>;
 };
-const providers = {
-  codex: "Codex CLI",
-  openai: "OpenAI API",
-  bedrock: "Amazon Bedrock",
-  mock: "モック",
-};
-type Provider = keyof typeof providers;
 export type Options = {
   verify_on_run?: boolean;
   preview_digest?: string;
-  provider: Provider;
+  provider: Provider | "";
+  ai_enabled: boolean;
+  mcp_enabled: boolean;
   codex_model: string;
   openai_model: string;
   ai_timeout: number;
@@ -72,7 +72,7 @@ export type Options = {
   bedrock_profile: string;
   bedrock_count_tokens: boolean;
   bedrock_region: string;
-  bedrock_endpoint: string;
+  bedrock_endpoint?: string;
   bedrock_model: string;
   input_rate: string;
   output_rate: string;
@@ -94,7 +94,7 @@ export type Defaults = {
   settings_revision: string;
   month_total?: string;
   saved?: Partial<Options>;
-  environment: "company" | "personal";
+  environment: "unified" | "company" | "personal";
   providers: Provider[];
   region: string;
   model: string;
@@ -140,6 +140,7 @@ export async function stackConnections() {
     region: t?.region || defaults.region,
     profile: t?.profile || "",
     stacks: t?.stacks || {},
+    requireProfile: defaults.environment === "unified",
   }));
 }
 
@@ -147,17 +148,21 @@ export function Settings({
   cfn,
   busy,
   start,
+  onSaved,
   close,
 }: {
   cfn: import("./cloudformation").Inputs;
   busy: boolean;
   start: (o: Options) => Promise<void>;
+  onSaved: (settings: ActiveSettings) => void;
   close: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [defaults, setDefaults] = useState<Defaults>();
   const [o, set] = useState<Options>({
-    provider: "bedrock",
+    provider: "",
+    ai_enabled: false,
+    mcp_enabled: false,
     codex_model: "",
     openai_model: "",
     ai_timeout: 300,
@@ -165,7 +170,7 @@ export function Settings({
     verify_on_run: false,
     additional: [],
     account: "",
-    region: "ap-northeast-1",
+    region: "",
     profile: "",
     monthly_usd: "",
     cache_minutes: 0,
@@ -183,8 +188,7 @@ export function Settings({
     ai: false,
     bedrock_profile: "",
     bedrock_count_tokens: false,
-    bedrock_region: "ap-northeast-1",
-    bedrock_endpoint: "",
+    bedrock_region: "",
     bedrock_model: "",
     input_rate: "",
     output_rate: "",
@@ -199,7 +203,7 @@ export function Settings({
   };
   async function saveSettings() {
     if (!defaults) return;
-    const issue = scopeError(primary);
+    const issue = scopeError(primary) || connectionError(o, defaults, "save");
     if (issue) {
       alert(issue);
       return;
@@ -213,7 +217,17 @@ export function Settings({
         o,
       );
       setDefaults({ ...defaults, settings_revision: result.settings_revision });
-      savedMessage("このプロジェクトに保存しました");
+      onSaved({
+        settings_revision: result.settings_revision,
+        active_provider: o.ai_enabled ? o.provider : "",
+      });
+      savedMessage(
+        o.ai_enabled
+          ? "設定を保存しました。通常の解析では " +
+              providers[o.provider] +
+              " を使います。"
+          : "設定を保存しました。通常の解析では AI を使いません。",
+      );
     } catch (e) {
       alert(String(e));
     } finally {
@@ -277,6 +291,12 @@ export function Settings({
   const [check, checked] = useState("");
   const [checkError, setCheckError] = useState("");
   async function probe(httpsOnly = false) {
+    if (!defaults) return;
+    const issue = connectionError(o, defaults, "probe");
+    if (issue) {
+      setCheckError(issue);
+      return;
+    }
     wait(true);
     alert("");
     checked("");
@@ -293,7 +313,7 @@ export function Settings({
               bedrock_endpoint: o.bedrock_endpoint,
               bedrock_region: o.bedrock_region,
             }
-          : { ...o, mode: "offline", additional: [] },
+          : { ...o, ai: true, mode: "offline", additional: [] },
       );
       checked(result.message);
     } catch (e) {
@@ -371,7 +391,13 @@ export function Settings({
     }
   }, [preview, error, busy]);
   async function inspect() {
+    if (!defaults) return;
     show(undefined);
+    const issue = connectionError(o, defaults, "preview");
+    if (issue) {
+      alert(issue);
+      return;
+    }
     wait(true);
     alert("");
     try {
@@ -407,19 +433,15 @@ export function Settings({
       }}
     >
       <div className="heading">
-        <h2>
-          解析設定　
-          <small>
-            {defaults?.environment === "personal" ? "個人環境" : "会社環境"}
-          </small>
-        </h2>
+        <h2>解析設定</h2>
         <button disabled={busy || waiting} onClick={close}>
           閉じる
         </button>
       </div>
       <fieldset disabled={!defaults || busy || waiting}>
         <p>
-          接続先と照合オプションはプロジェクトごとに保存できます。今回の取得方法、AIの有効化、調査指示、照合用IDは保存しません。
+          接続先と通常の解析で使う設定は「設定を保存」で登録します。
+          今回の取得方法・調査指示・照合用 ID は保存しません。
         </p>
         <h3>AWS 構成の取得</h3>
         <label>
@@ -441,6 +463,7 @@ export function Settings({
         <PrimaryAwsFields
           value={primary}
           visible={live}
+          requireProfile={defaults?.environment === "unified" && live}
           onChange={(next) => {
             const changed =
               next.account !== o.account ||
@@ -475,6 +498,9 @@ export function Settings({
                       {["アカウント ID", "リージョン", "AWS プロファイル"][j]}
                       <input
                         value={t[k]}
+                        required={
+                          k !== "profile" || defaults?.environment === "unified"
+                        }
                         onChange={(e) => changeTarget(i, k, e.target.value)}
                       />
                     </label>
@@ -520,39 +546,53 @@ export function Settings({
             物理IDの手入力を優先します。空欄の項目はスタック、Plan、明示名から照合します。タグは候補表示のみです。
           </p>
         )}
-        <h3>
-          <label className="inline">
-            <input
-              type="checkbox"
-              checked={o.ai}
-              onChange={(e) =>
-                patch({ ai: e.target.checked, investigation: false, focus: "" })
-              }
-            />{" "}
-            AI による補助解析
-          </label>
-        </h3>
-        {o.ai && (
+        <h3>AI による補助解析</h3>
+        <label>
+          AIプロバイダー
+          <select
+            value={o.provider}
+            onChange={(e) =>
+              patch(changeProvider(e.target.value as Options["provider"]))
+            }
+          >
+            <option value="">未登録</option>
+            {defaults?.providers.map((k) => (
+              <option key={k} value={k}>
+                {providers[k]}
+              </option>
+            ))}
+          </select>
+        </label>
+        {defaults?.saved?.provider &&
+          !defaults.providers.includes(defaults.saved.provider) && (
+            <p role="alert">
+              以前の接続先はこの環境で許可されていません。別の接続先への自動切替は行いません。
+            </p>
+          )}
+        {o.provider && (
           <>
-            <label>
-              AIプロバイダー
-              <select
-                value={o.provider}
-                onChange={(e) =>
-                  patch({
-                    provider: e.target.value as Provider,
-                    input_rate: "",
-                    output_rate: "",
-                  })
-                }
-              >
-                {defaults?.providers.map((k) => (
-                  <option key={k} value={k}>
-                    {providers[k]}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="connection-choice">
+              <label className="inline">
+                <input
+                  type="checkbox"
+                  checked={o.ai_enabled}
+                  onChange={(e) =>
+                    patch({
+                      ai_enabled: e.target.checked,
+                      ai: e.target.checked,
+                      investigation: false,
+                      focus: "",
+                    })
+                  }
+                />{" "}
+                通常の解析で {providers[o.provider]} を使う
+              </label>
+              <p>
+                {o.ai_enabled
+                  ? "保存後は「解析を実行」で毎回この接続先を使います。自律調査は含みません。"
+                  : "保存しても通常の解析では AI を使いません。"}
+              </p>
+            </div>
             {o.provider === "bedrock" && (
               <>
                 {" "}
@@ -560,20 +600,49 @@ export function Settings({
                   {field(
                     "bedrock_profile",
                     "Bedrock プロファイル",
-                    "既定の認証情報",
+                    defaults?.environment === "unified"
+                      ? "プロファイル名"
+                      : "既定の認証情報",
                   )}
                   {field("bedrock_region", "Bedrock リージョン")}
                 </div>
-                {field(
-                  "bedrock_endpoint",
-                  "Runtime エンドポイント（任意）",
-                  defaults?.endpoint || "https://vpce-…",
+                {defaults?.environment === "unified" && (
+                  <label className="inline">
+                    <input
+                      type="checkbox"
+                      checked={o.bedrock_endpoint === ""}
+                      onChange={(e) =>
+                        patch({
+                          bedrock_endpoint: e.target.checked ? "" : undefined,
+                        })
+                      }
+                    />{" "}
+                    Bedrock のリージョン標準エンドポイントを使う
+                  </label>
+                )}
+                {(defaults?.environment !== "unified" ||
+                  o.bedrock_endpoint !== "") && (
+                  <label>
+                    Runtime エンドポイント
+                    {defaults?.environment !== "unified" && "（任意）"}
+                    <input
+                      autoComplete="off"
+                      placeholder={defaults?.endpoint || "https://vpce-…"}
+                      value={o.bedrock_endpoint ?? ""}
+                      onChange={(e) =>
+                        patch({ bedrock_endpoint: e.target.value || undefined })
+                      }
+                    />
+                  </label>
                 )}
                 <p>
                   接続先　
-                  {o.bedrock_endpoint.trim() ||
+                  {o.bedrock_endpoint?.trim() ||
                     defaults?.endpoint ||
-                    "リージョン標準"}
+                    (defaults?.environment === "unified" &&
+                    o.bedrock_endpoint !== ""
+                      ? "未指定"
+                      : "リージョン標準")}
                   。指定先で失敗しても自動で切り替えません。
                 </p>
               </>
@@ -607,90 +676,111 @@ export function Settings({
             <label className="inline">
               <input
                 type="checkbox"
-                checked={!!o.review_relations}
-                onChange={(e) => patch({ review_relations: e.target.checked })}
-              />
-              条件付きIaC参照とPHPの動的接続も確認
-              {o.investigation && "（アプリの配置・接続候補を含む）"}
-            </label>
-            <label className="inline">
-              <input
-                type="checkbox"
-                checked={o.investigation}
+                checked={o.ai}
                 onChange={(e) =>
-                  patch({ investigation: e.target.checked, focus: "" })
+                  patch({
+                    ai: e.target.checked,
+                    investigation: false,
+                    focus: "",
+                  })
                 }
-              />
-              自律調査（単一対象）
+              />{" "}
+              今回の実行で AI を使う
             </label>
-            {field(
-              "instruction",
-              "追加指示（例　DBの接続経路を調べる、SDKの呼び出しを要約）",
-            )}
-            {o.investigation && (
+            {o.ai && (
               <>
-                {field("rounds", "最大ラウンド数（1〜10）", "", true)}
-                {o.rounds === 1 && (
-                  <p>
-                    推定には根拠を確認した後のラウンドが必要です。1
-                    ラウンドでは調査だけを行います。
-                  </p>
-                )}
-                <label>
-                  調査中のモデル切替（任意）
-                  <select
-                    value={o.switch_round}
+                <label className="inline">
+                  <input
+                    type="checkbox"
+                    checked={!!o.review_relations}
                     onChange={(e) =>
-                      patch({ switch_round: Number(e.target.value) })
+                      patch({ review_relations: e.target.checked })
                     }
-                  >
-                    <option value={0}>切り替えない</option>
-                    {Array.from(
-                      { length: Math.min(10, o.rounds) - 1 },
-                      (_, i) => (
-                        <option key={i} value={i + 2}>
-                          第{i + 2}ラウンドから切り替える
-                        </option>
-                      ),
-                    )}
-                  </select>
+                  />
+                  条件付きIaC参照とPHPの動的接続も確認
+                  {o.investigation && "（アプリの配置・接続候補を含む）"}
                 </label>
-                {o.switch_round > 0 && (
+                <label className="inline">
+                  <input
+                    type="checkbox"
+                    checked={o.investigation}
+                    onChange={(e) =>
+                      patch({ investigation: e.target.checked, focus: "" })
+                    }
+                  />
+                  自律調査（単一対象）
+                </label>
+                {field(
+                  "instruction",
+                  "追加指示（例　DBの接続経路を調べる、SDKの呼び出しを要約）",
+                )}
+                {o.investigation && (
                   <>
-                    <p>
-                      切替設定は今回の調査に使います。プロジェクトの保存対象には含まれません。
-                    </p>
-                    {field(
-                      "switch_model",
-                      "切替先モデル ID（" + providers[o.provider] + "）",
-                      "初回とは異なるモデル ID",
+                    {field("rounds", "最大ラウンド数（1〜10）", "", true)}
+                    {o.rounds === 1 && (
+                      <p>
+                        推定には根拠を確認した後のラウンドが必要です。1
+                        ラウンドでは調査だけを行います。
+                      </p>
                     )}
-                    {(o.provider === "bedrock" || o.provider === "openai") && (
+                    <label>
+                      調査中のモデル切替（任意）
+                      <select
+                        value={o.switch_round}
+                        onChange={(e) =>
+                          patch({ switch_round: Number(e.target.value) })
+                        }
+                      >
+                        <option value={0}>切り替えない</option>
+                        {Array.from(
+                          { length: Math.min(10, o.rounds) - 1 },
+                          (_, i) => (
+                            <option key={i} value={i + 2}>
+                              第{i + 2}ラウンドから切り替える
+                            </option>
+                          ),
+                        )}
+                      </select>
+                    </label>
+                    {o.switch_round > 0 && (
                       <>
-                        <div className="pairs">
-                          {field(
-                            "switch_input_rate",
-                            "切替後の入力 USD / 100万トークン",
-                            "",
-                            true,
-                          )}
-                          {field(
-                            "switch_output_rate",
-                            "切替後の出力 USD / 100万トークン",
-                            "",
-                            true,
-                          )}
-                        </div>
                         <p>
-                          切替前後のモデルで実行予算と月額予算を共有します。切替後の単価も指定してください。
+                          切替設定は今回の調査に使います。プロジェクトの保存対象には含まれません。
                         </p>
+                        {field(
+                          "switch_model",
+                          "切替先モデル ID（" + providers[o.provider] + "）",
+                          "初回とは異なるモデル ID",
+                        )}
+                        {(o.provider === "bedrock" ||
+                          o.provider === "openai") && (
+                          <>
+                            <div className="pairs">
+                              {field(
+                                "switch_input_rate",
+                                "切替後の入力 USD / 100万トークン",
+                                "",
+                                true,
+                              )}
+                              {field(
+                                "switch_output_rate",
+                                "切替後の出力 USD / 100万トークン",
+                                "",
+                                true,
+                              )}
+                            </div>
+                            <p>
+                              切替前後のモデルで実行予算と月額予算を共有します。切替後の単価も指定してください。
+                            </p>
+                          </>
+                        )}
                       </>
                     )}
+                    <p>
+                      コードや設定の候補は最大32件です。指示は端末内で分類し、指示の原文、ファイル名や入力本文は送信しません。
+                    </p>
                   </>
                 )}
-                <p>
-                  コードや設定の候補は最大32件です。指示は端末内で分類し、指示の原文、ファイル名や入力本文は送信しません。
-                </p>
               </>
             )}
             {o.provider === "bedrock" && (
@@ -739,8 +829,10 @@ export function Settings({
             {o.provider === "bedrock" && (
               <>
                 <p>
-                  Bedrock
-                  プロファイルが空欄の場合は既定の認証情報を使用します。AWS構成取得用の指定は引き継ぎません。
+                  {defaults?.environment === "unified"
+                    ? "Bedrock 用プロファイルを指定してください。"
+                    : "Bedrock プロファイルが空欄の場合は既定の認証情報を使用します。"}
+                  AWS 構成取得用の指定は引き継ぎません。
                 </p>
                 <label className="inline">
                   <input
@@ -775,6 +867,20 @@ export function Settings({
             </p>
           </>
         )}
+        <details className="mcp-settings">
+          <summary>図の共有（MCP）{o.mcp_enabled && " ・ 設定あり"}</summary>
+          <label className="inline">
+            <input
+              type="checkbox"
+              checked={o.mcp_enabled}
+              onChange={(e) => patch({ mcp_enabled: e.target.checked })}
+            />{" "}
+            このプロジェクトで MCP を使う設定を保存する
+          </label>
+          <p>
+            現在は設定の保存のみです。エージェントへの接続や図の共有は行いません。
+          </p>
+        </details>
         {preview && (
           <section className="summary">
             <b>送信前の確認</b>

@@ -106,9 +106,9 @@ def test_invalid_inventory_request_is_local(project, account, region, limit):
 
 
 def test_bedrock_defaults_do_not_supply_a_cli_region(project, monkeypatch):
-    def parse():
+    def parse(env="company"):
         parser = argparse.ArgumentParser()
-        options(parser)
+        options(parser, env=env)
         return parser.parse_args([])
 
     for name in (
@@ -141,3 +141,5 @@ def test_bedrock_defaults_do_not_supply_a_cli_region(project, monkeypatch):
         "example",
     )
     assert ui.get("/api/defaults").json()["region"] == "eu-west-1"
+    unified = parse("unified")
+    assert unified.bedrock_region is unified.bedrock_endpoint is unified.bedrock_model is None

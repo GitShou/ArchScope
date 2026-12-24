@@ -2,17 +2,9 @@
 
 ## 起動と利用
 
-以下は現行版の手順。[第8優先](03-plan.md#unified-connections)で起動区分の廃止と接続設定の統合を予定している。[第11優先の MCP 接続](03-plan.md#diagram-mcp)は図の調整用で、AI 解析の設定から独立して有効化する計画。
+通常起動では AI は無効。保存した接続先を通常解析に使うにはプロジェクト設定で AI を有効にする。解析開始時に設定の版と送信条件、上限を照合する。AWS の自動照合は第13優先で扱う。起動や閲覧、未設定機能のための疎通確認は行わない。
 
-Web の初期状態では AI は無効。ヘッダーで起動環境を確認し、「AWS・AI 設定」で「AI による補助解析」を有効にして接続先を選ぶ。AWS の構成取得は別に指定する。プロジェクトの主対象と照合オプションは作成・編集と設定画面で共有する。現時点では保存だけで、自動照合は行わない。プロジェクト設定の JSON には AI の接続設定や追加の照合先を含めない。ローカル解析、プレビュー、履歴閲覧、再描画では AI プロバイダーに接続しない。
-
-|起動環境|既定のAI|他の選択肢|確認方法|
-|---|---|---|---|
-|company（省略時）|Amazon Bedrock|モック|HTTPS疎通とSDKの認証情報取得。明示した場合のみ固定文のCountTokensで接続テスト|
-|personal|Codex CLI|OpenAI API、モック|CLIはChatGPTログイン種別、APIは指定モデルの取得|
-|両環境のモック|推定なし。モデル切替時はローカルの確認のみ|なし|AI通信なし。AWS取得の選択は独立|
-
-起動環境は Web サーバーまたは CLI の `--environment` で指定する。環境変数 `ARCHSCOPE_ENVIRONMENT` を設定した場合は矛盾する引数を拒否する。Web リクエスト、テンプレート、対象リポジトリの設定では変更できない。会社の管理端末では管理側で `company` を指定し、端末のアクセス制御と送信ポリシーも適用する。
+CLI の AI 実行と接続確認では `--provider` を明示する。Bedrock、Codex CLI、OpenAI API、モックを選べる。移行期間の旧 `--environment` と管理側の `ARCHSCOPE_ENVIRONMENT` は従来の利用範囲を保つために扱い、矛盾する指定を拒否する。
 
 ### 送信前の確認
 
@@ -22,12 +14,12 @@ Web の初期状態では AI は無効。ヘッダーで起動環境を確認し
 
 既存 API では照合値を省略できる。省略した場合や CLI の `--preview` と別の実行では、前回のプレビューとの一致を検査しない。
 
-### 個人用
+### Codex CLI と OpenAI API
 
 ```powershell
-uv run archscope-web --environment personal --repo examples/ai-demo --port 8767
-uv run archscope generate --environment personal --check-provider
-uv run archscope generate --environment personal --repo examples/ai-demo --preview
+uv run archscope-web --repo examples/ai-demo --port 8767
+uv run archscope generate --provider codex --check-provider
+uv run archscope generate --repo examples/ai-demo --preview
 ```
 
 ブラウザーで [ローカル画面](http://127.0.0.1:8767/) を開く。サンプルには PutItem の候補が1件ある。「ログイン確認」はローカル CLI の状態だけを確認する。モックを選ぶと AI への送信なしで試せる。実推論は Web の実行ボタンまたは CLI の `--ai assist` で要求する。
@@ -37,13 +29,13 @@ uv run archscope generate --environment personal --repo examples/ai-demo --previ
 - OpenAI API はサーバー側の `OPENAI_API_KEY` と、画面または CLI の `--openai-model` で指定したモデルを使う。送信先は `api.openai.com` に固定し、入力トークン計数と予算確認後に Responses API に構造化応答を要求する。`store` は `false`。API キーは画面や起動引数に入力しない。ChatGPT のログインとは別に課金される。
 - どちらも Web の自律調査に対応する。タイムアウトは既定300秒、指定範囲は5〜900秒で、CLI は `--ai-timeout` で指定する。個人環境に会社のリポジトリや AWS プロファイルを指定しない。
 
-### 会社用
+### Bedrock
 
 ```powershell
-uv run archscope-web --environment company --repo examples/priority-s --port 8766
+uv run archscope-web --repo examples/priority-s --port 8766
 ```
 
-CLI では `--bedrock-profile`、`--bedrock-region`、`--bedrock-model`、`--bedrock-endpoint` を使う。接続先は個別指定、`AWS_ENDPOINT_URL_BEDROCK_RUNTIME`、リージョン標準の順に選ぶ。VPC Endpoint を利用する場合は社内の接続手順に従い、必要に応じて Client VPN に接続する。失敗時に公開先や別プロバイダーへ自動で切り替えない。
+CLI では `--bedrock-profile`、`--bedrock-region`、`--bedrock-model`、`--bedrock-endpoint` を使う。標準接続では `--bedrock-endpoint standard`、専用接続では URL を指定する。VPC Endpoint を利用する場合は社内の接続手順に従い、必要に応じて Client VPN に接続する。失敗時に公開先や別プロバイダーへ自動で切り替えない。
 
 ## 費用と送信範囲
 
@@ -86,7 +78,7 @@ uv run --frozen python tools/verify_codex.py --matrix --live
 
 合計6回、入力54,447、出力299。初回のCLI試験分を含む。キャッシュとモデルの選択によって結果は変わる。モデルに渡すのは仮ID、操作名、調査の分類と許可した要約値で、ソース本文・生応答を渡さない。候補が一意でないS3バケット2個のケースは送信前に除外した。通常の推定は候補の妥当性確認に限定し、実通信の確定に使用しない。出力の件数や停止理由は実行ログで確認する。
 
-### 個人用Codexの比較試験
+### Codex CLI と OpenAI APICodexの比較試験
 
 `tools/verify_applications.py` は、端末の一時領域にある `archscope-public` の保存済みアーカイブを使う。必要なファイルがなければ取得せずに停止する。公開版の PHP 4ファイルと合成例を一時領域で解析し、AWS セッション生成を禁止する。通常はモックを使い、`--live` 指定時のみ個人用 Codex を呼び出す。実行前後で静的な辺と診断を比較し、動的接続の宛先や稼働状況は未確定のまま残す。
 

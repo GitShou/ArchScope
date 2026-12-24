@@ -18,6 +18,8 @@ from .connections import (
     NAMES,
     environment,
     provider_name,
+    standard_bedrock_endpoint,
+    valid_profile,
     valid_target,
 )
 from .providers import record, select
@@ -45,6 +47,15 @@ def main(argv=None):
         from .benchmark import main as benchmark
 
         return benchmark(argv[1:])
+    # Only old invocations may inherit Bedrock settings from the environment.
+    legacy = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    legacy.add_argument("--environment", choices=ENVIRONMENTS)
+    policy, argv = legacy.parse_known_args(argv)
+    try:
+        env = environment(policy.environment)
+    except ValueError:
+        print("管理側の接続制限と起動設定を確認してください", file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(
         prog="archscope", epilog="Static evaluation: archscope benchmark --help"
     )
@@ -58,7 +69,7 @@ def main(argv=None):
     parser.add_argument("--dot", type=Path)
     parser.add_argument("--aws-account")
     parser.add_argument("--region")
-    parser.add_argument("--profile")
+    parser.add_argument("--profile", help="AWS profile for live inventory (required)")
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--plan-json", type=Path)
     parser.add_argument("--stack", action="append", default=[], help="internalStackId=deployedName")
@@ -71,28 +82,39 @@ def main(argv=None):
         action="store_true",
         help="Verify AI authentication without analysing the repository",
     )
-    parser.add_argument("--environment", choices=ENVIRONMENTS)
-    parser.add_argument("--provider", choices=NAMES)
+    parser.add_argument(
+        "--provider", choices=NAMES, help="Required for AI use or connection checks"
+    )
     parser.add_argument("--codex-model", default="")
     parser.add_argument("--openai-model", default="")
     parser.add_argument("--ai-timeout", type=int, default=300)
-    options(parser)
+    options(parser, env=env)
     args = parser.parse_args(argv)
-    try:
-        env = environment(args.environment)
-    except ValueError:
-        print("環境設定を確認してください", file=sys.stderr)
-        return 2
     try:
         provider = provider_name(args.provider, env)
     except ValueError:
         print("この環境では指定されたAIを利用できません", file=sys.stderr)
         return 2
+    runtime = None
+    if args.check_provider or (args.ai == "assist" and not args.preview):
+        if not provider:
+            print("AIの接続先を --provider で指定してください", file=sys.stderr)
+            return 2
+        try:
+            if env == "unified" and provider == "bedrock" and args.bedrock_endpoint == "standard":
+                args.bedrock_endpoint = standard_bedrock_endpoint(args.bedrock_region)
+            runtime = select(args, env)
+        except ValueError:
+            print(
+                f"{provider} の接続先、プロファイル、リージョン、モデル、単価、予算を確認してください",
+                file=sys.stderr,
+            )
+            return 1 if args.check_provider and env != "unified" else 2
     if args.check_provider:
         try:
-            print(select(args, env).probe())
+            print(runtime.probe())
         except (*ERRORS, ValueError, KeyError, TypeError, OSError) as error:
-            print("AI接続確認に失敗しました", type(error).__name__, file=sys.stderr)
+            print(f"{provider} の接続確認に失敗しました", type(error).__name__, file=sys.stderr)
             return 1
         return 0
     if bool(args.aws_account) != bool(args.region) or (
@@ -101,6 +123,7 @@ def main(argv=None):
         or ((args.mapping or args.plan_json) and not (args.aws_account or args.snapshot))
         or (args.snapshot and args.aws_account)
     ):
+        print("AWS照合の対象、リージョン、入力の組み合わせを確認してください", file=sys.stderr)
         return 2
     if args.dot and not args.dot.is_absolute():
         return 2
@@ -139,7 +162,11 @@ def main(argv=None):
         )
         return 0
     # Validate local files and destinations before any billable request.
-    if args.aws_account and not valid_target(args.aws_account, args.region, args.max_api_calls):
+    if args.aws_account and (
+        not valid_target(args.aws_account, args.region, args.max_api_calls)
+        or (env == "unified" and not valid_profile(args.profile))
+    ):
+        print("AWSのアカウント、リージョン、--profile、API上限を確認してください", file=sys.stderr)
         return 2
     try:
         if args.dot and not args.dot.is_file():
@@ -164,18 +191,14 @@ def main(argv=None):
         except (OSError, TypeError, ValueError, KeyError, AttributeError, RecursionError):
             print("照合設定、対応表、Plan、スナップショットを確認してください。", file=sys.stderr)
             return 2
-    if args.ai == "assist":
-        try:
-            runtime = select(args, env)
-        except ValueError as exc:
-            print(
-                "AIの接続先、リージョン、モデル、単価、予算を確認してください:",
-                exc,
-                file=sys.stderr,
-            )
-            return 2
+    if runtime is not None:
+        before = len(result["diagnostics"])
         enrich(result, runtime)
         record(result, runtime)
+        for warning in result["diagnostics"][before:]:
+            if warning["code"] == provider.upper() + "_SKIPPED":
+                print(f"{provider} の推論をスキップしました", warning["scope"], file=sys.stderr)
+    aws_failed = False
     if args.aws_account or args.snapshot:
         try:
             if snap is None:
@@ -190,8 +213,20 @@ def main(argv=None):
             result["comparison"] = compare(result["nodes"], snap, mapping, bindings, hints)
             record_coverage(result, snap)
         except (ValueError, TypeError, OSError, KeyError, AttributeError, *ERRORS) as exc:
-            print("AWS照合失敗:", type(exc).__name__, file=sys.stderr)
-            return 1
+            if env != "unified" or args.snapshot:
+                print("AWS照合失敗:", type(exc).__name__, file=sys.stderr)
+                return 1
+            reason = (
+                "AWSアカウントが認証先と一致しません"
+                if isinstance(exc, ValueError) and exc.args == ("account mismatch",)
+                else type(exc).__name__
+            )
+            scope = f"****{args.aws_account[-4:]}/{args.region} {reason}"
+            print("AWS照合失敗", scope, file=sys.stderr)
+            result["diagnostics"].append(
+                {"severity": "warning", "code": "AWS_TARGET_FAILED", "scope": scope}
+            )
+            aws_failed = True
     dest = args.output / "architecture.json"
     try:
         if not output_allowed(args.output, bool(args.dot)):
@@ -213,6 +248,8 @@ def main(argv=None):
         print("出力失敗", file=sys.stderr)
         return 1
     print(f"{len(result['nodes'])} resources, {len(result['edges'])} edges -> {dest}")
+    if aws_failed:
+        return 1
     return (
         3
         if args.fail_on_warning and any(d["severity"] == "warning" for d in result["diagnostics"])

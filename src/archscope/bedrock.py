@@ -12,7 +12,7 @@ from botocore.exceptions import NoCredentialsError
 from .assist import assist
 from .aws import ERRORS
 from .bedrock_check import explain, https_check
-from .connections import bedrock_defaults
+from .connections import BedrockDefaults, bedrock_defaults
 from .connections import bedrock_endpoint as endpoint
 from .limits import Usage, metered, prices, request_cost
 
@@ -103,9 +103,13 @@ class Runtime:
         )
 
 
-def options(parser):
-    defaults = bedrock_defaults()
-    parser.add_argument("--bedrock-endpoint", default=defaults.endpoint)
+def options(parser, *, env: str = "unified"):
+    defaults = BedrockDefaults(None, None, None) if env == "unified" else bedrock_defaults()
+    parser.add_argument(
+        "--bedrock-endpoint",
+        default=defaults.endpoint,
+        help="Explicit Bedrock Runtime HTTPS URL, or 'standard' for the selected region",
+    )
     parser.add_argument("--bedrock-region", default=defaults.region)
     parser.add_argument("--bedrock-model", default=defaults.model)
     parser.add_argument("--bedrock-profile")
@@ -138,13 +142,19 @@ def enrich(result, runtime, intent=()):
     except InterruptedError:
         raise
     except (*ERRORS, ValueError, TypeError, KeyError, IndexError, OSError, sqlite3.Error) as error:
+        reason = type(error).__name__
+        if runtime.provider == "bedrock":
+            reason = explain(error, runtime.operation)
+        elif runtime.provider == "openai" and isinstance(error, ValueError):
+            if error.args == ("budget",):
+                reason = "予算上限のため推論を停止しました。"
+            elif error.args == ("credentials",):
+                reason = "OpenAI API の認証情報を確認してください。"
         result["diagnostics"].append(
             {
                 "severity": "warning",
                 "code": runtime.provider.upper() + "_SKIPPED",
-                "scope": explain(error, runtime.operation)
-                if runtime.provider == "bedrock"
-                else type(error).__name__,
+                "scope": reason,
             }
         )
         result["ai_usage"] = {"api_attempts": runtime.calls}

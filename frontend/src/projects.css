@@ -66,6 +66,31 @@
 .project-filters {
   grid-template-columns: minmax(0, 1fr) minmax(155px, 28%);
 }
+.project-migration {
+  padding: 12px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.project-migration summary {
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 600;
+}
+.project-migration table {
+  width: 100%;
+  font-size: 13px;
+  border-collapse: collapse;
+}
+.project-migration :is(th, td) {
+  text-align: left;
+  padding: 8px 6px;
+  border-top: 1px solid var(--line);
+}
+.project-migration :is(th, td):nth-child(n + 3) {
+  text-align: right;
+  white-space: nowrap;
+}
 .project-filters input {
   box-sizing: border-box;
 }

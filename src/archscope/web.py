@@ -27,7 +27,14 @@ from .aws import ERRORS
 from .aws import compare as compare_inventory
 from .bedrock_check import explain, https_check
 from .cloud import Options, execute, preview
-from .connections import ENVIRONMENTS, MAX_API_CALLS, available, bedrock_defaults, environment
+from .connections import (
+    ENVIRONMENTS,
+    MAX_API_CALLS,
+    available,
+    bedrock_defaults,
+    environment,
+    valid_profile,
+)
 from .frontend import ensure_ui
 from .investigate import Progress
 from .limits import Ledger, monthly_limit
@@ -91,6 +98,24 @@ def compare(before, after):
     ]
 
 
+def direct_history_scope(db: Path, original: str) -> str:
+    """Reuse a sole personal archive. Keep both keys distinct on a collision."""
+    if not db.is_file():
+        return original
+    personal = "personal:" + original
+    with closing(sqlite3.connect(db)) as conn:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        keys = {
+            row[0]
+            for table in ("runs", "preferences", "monthly", "reviews", "annotations")
+            if table in tables
+            for row in conn.execute(
+                f"SELECT DISTINCT scope FROM {table} WHERE scope IN (?,?)", (original, personal)
+            )
+        }
+    return personal if keys == {personal} else original
+
+
 def create_app(
     repo: Path,
     config: Path | None,
@@ -132,9 +157,10 @@ def create_app(
 
     db.parent.mkdir(parents=True, exist_ok=True)
     if project_id:
-        budget_scope = project_scope.registered_budget(catalog.key, project_id)
+        budget_scope = catalog.budget_scope(project_id)
         with closing(sqlite3.connect(db)) as conn:
             scope = catalog.scope(conn, project_id)
+            analysis_id = catalog.analysis_id(conn, project_id)
         app.state.gate = Lock()
         app.state.analysis = lock
         app.state.scope = scope
@@ -142,6 +168,8 @@ def create_app(
         app.state.removed = False
     else:
         scope = project_scope.direct(repo, config, snapshot, mapping, env)
+        if env == "unified" and not launcher:
+            scope = direct_history_scope(db, scope)
         budget_scope = scope
     view_key = project_scope.view_key(scope)
 
@@ -199,10 +227,10 @@ def create_app(
         from .workspace import workspace
 
         items = catalog.sources(project_id, scope)
-        paths = catalog.resolve(items)
+        paths = catalog.resolve(items, project=project_id)
         settings = {
             "cfn_inputs": cfn,
-            "project": project_id,
+            "project": analysis_id,
             "repositories": [{"id": k, "path": k} for k in paths],
         }
         graph = workspace(repo, settings, analyze_single, opts.ai, registered=paths)
@@ -314,6 +342,7 @@ def create_app(
 
     @app.get("/api/runs")
     def runs():
+        settings = saved()
         with closing(sqlite3.connect(db)) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
@@ -322,6 +351,10 @@ def create_app(
             return {
                 "view_key": view_key,
                 "server_edits": bool(project_id),
+                "settings_revision": projects.settings_revision(scope, settings),
+                "active_provider": settings.get("provider", "")
+                if settings.get("ai_enabled") and settings.get("provider") in available(env)
+                else "",
                 "repo": project_id or repo.name,
                 "environment": env,
                 "config": config.name if config else None,
@@ -331,27 +364,29 @@ def create_app(
     @app.get("/api/defaults")
     def defaults():
         data = saved()
-        bedrock = bedrock_defaults()
+        bedrock = None if env == "unified" else bedrock_defaults()
         return {
             "environment": env,
             "providers": available(env),
             "saved": data,
             "settings_revision": projects.settings_revision(scope, data),
             "month_total": ledger.update(0)[1],
-            "endpoint": (bedrock.endpoint or "") if env == "company" else "",
-            "region": bedrock.region or "ap-northeast-1",
-            "model": (bedrock.model or "") if env == "company" else "",
+            "endpoint": (bedrock.endpoint or "") if bedrock and env == "company" else "",
+            "region": (bedrock.region or "ap-northeast-1") if bedrock else "",
+            "model": (bedrock.model or "") if bedrock and env == "company" else "",
             "snapshot": bool(snapshot),
         }
 
     @app.post("/api/bedrock-https")
     def bedrock_https(opts: Options):
-        if env != "company" or not opts.ai or opts.provider != "bedrock":
-            raise HTTPException(422, "会社モードでBedrockを選択してください")
+        if "bedrock" not in available(env) or not opts.ai or opts.provider != "bedrock":
+            raise HTTPException(422, "Bedrockを選択してください")
         try:
             return {
                 "message": https_check(
-                    opts.bedrock_endpoint or bedrock_defaults().endpoint,
+                    opts.explicit_bedrock_endpoint()
+                    if env == "unified"
+                    else opts.bedrock_endpoint or bedrock_defaults().endpoint,
                     opts.bedrock_region,
                     opts.bedrock_profile,
                 )
@@ -403,9 +438,47 @@ def create_app(
             raise HTTPException(422, "解析対象のファイルを確認してください") from exc
         return preview(data, opts, runtime)
 
+    def saved_options(request: Options) -> Options:
+        if request.model_fields_set - {"use_saved", "settings_revision", "cfn_inputs"}:
+            raise HTTPException(422, "保存済み設定と個別の実行条件は併用できません")
+        values = saved()
+        if request.settings_revision != projects.settings_revision(scope, values):
+            raise HTTPException(409, "設定が変更されました。画面を更新してください")
+        # Only the explicit AI switch starts a connection. AWS auto-verification is not active.
+        if values.get("ai_enabled") is not True:
+            return Options(cfn_inputs=request.cfn_inputs)
+        return Options.model_validate(
+            {
+                **values,
+                "ai": True,
+                "mode": "local",
+                "cfn_inputs": request.cfn_inputs,
+                "investigation": False,
+                "use_saved": False,
+            }
+        )
+
     def start(opts):
         nonlocal progress
-        runtime = opts.check(env)
+        request = opts
+        invalid_provider = None
+        if request.use_saved:
+            try:
+                opts = saved_options(request)
+                if opts.ai and not opts.provider:
+                    raise ValueError("provider")
+                runtime = opts.check(env)
+            except (ValueError, HTTPException) as exc:
+                if isinstance(exc, HTTPException) and exc.status_code == 409:
+                    raise
+                if request.model_fields_set - {"use_saved", "settings_revision", "cfn_inputs"}:
+                    raise
+                # A stale or incomplete registration must never choose a fallback provider.
+                invalid_provider = opts.provider or "AI"
+                opts = Options(cfn_inputs=request.cfn_inputs)
+                runtime = None
+        else:
+            runtime = opts.check(env)
         if runtime and runtime.metered:
             runtime.monthly = (ledger, monthly_limit(opts.monthly_usd, saved().get("monthly_usd")))
         if not lock.acquire(blocking=False):
@@ -413,6 +486,9 @@ def create_app(
         progress = Progress()
         progress.stage = "静的解析"
         progress.inventory = inventory_cache
+        progress.resumable = (
+            not opts.ai and opts.mode in ("local", "offline") and not invalid_provider
+        )
 
         if runtime:
             runtime.check_cancel = progress.check
@@ -431,7 +507,21 @@ def create_app(
                 local_snapshot = snapshot and mapping and opts.mode == "local"
                 if local_snapshot:
                     ids, snap = read_inputs(data["nodes"], mapping, snapshot, {})
-                execute(data, opts, runtime, source_base, progress)
+                if request.use_saved and runtime:
+                    saved_options(request)  # settings may have changed during local analysis
+                if invalid_provider:
+                    data["diagnostics"].append(
+                        {
+                            "severity": "warning",
+                            "code": "AI_SETTINGS_INVALID",
+                            "scope": invalid_provider + " の設定が不完全なため未実行",
+                        }
+                    )
+                    data["metadata"]["partial"] = True
+                if env == "unified":
+                    execute(data, opts, runtime, source_base, progress, keep_partial=True)
+                else:
+                    execute(data, opts, runtime, source_base, progress)
                 if local_snapshot:
                     data["comparison"] = compare_inventory(data["nodes"], snap, ids)
                     record_coverage(data, snap)
@@ -498,9 +588,14 @@ def create_app(
     def read(run_id: int):
         return history.load(db, scope, run_id, details=True)
 
+    def stack_limit(target):
+        if env == "unified" and not valid_profile(target.profile):
+            raise HTTPException(422, "AWS プロファイルを指定してください")
+        return saved().get("limit", MAX_API_CALLS)
+
     @app.post("/api/cfn/stacks")
     def list_stacks(target: StackPage):
-        return stack_page(target, saved().get("limit", MAX_API_CALLS))
+        return stack_page(target, stack_limit(target))
 
     stack_previews = StackPreviews()
 
@@ -518,7 +613,7 @@ def create_app(
         return batch_inputs(
             target,
             roots,
-            saved().get("limit", MAX_API_CALLS),
+            stack_limit(target),
             refresh_stack_templates,
             stack_previews,
             run_id,
@@ -541,7 +636,7 @@ def create_app(
         root = read(run_id).get("cfn", {}).get(target.root)
         if not root:
             raise HTTPException(404, "対象テンプレートを選び直してください")
-        return stack_inputs(target, root["fields"], saved().get("limit", MAX_API_CALLS))
+        return stack_inputs(target, root["fields"], stack_limit(target))
 
     @app.put("/api/runs/{run_id}/review/{index}")
     def review(run_id: int, index: int, body: Review):
@@ -601,7 +696,7 @@ def main():
     parser.add_argument("--repo", type=Path)
     parser.add_argument("--open-browser", action="store_true")
     parser.add_argument("--config", type=Path)
-    parser.add_argument("--environment", choices=ENVIRONMENTS)
+    parser.add_argument("--environment", choices=ENVIRONMENTS, help=argparse.SUPPRESS)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument(
         "--db",

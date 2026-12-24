@@ -46,7 +46,6 @@ if __name__ == "__main__":
                 repo / "runs.db",
                 port,
                 Path("src/archscope/static").resolve(),
-                deployment="personal",
                 workspace_root=repo,
                 launcher=True,
             )

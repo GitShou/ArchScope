@@ -10,14 +10,14 @@ from botocore.session import Session
 from botocore.utils import get_environ_proxies
 
 from .connections import bedrock_endpoint as endpoint
+from .connections import standard_bedrock_endpoint
 
 
 def https_check(url, region, profile):
     # One unsigned request. Do not fetch credentials, follow redirects or retry.
     target = endpoint(url, region)
     if target is None:
-        suffix = "amazonaws.com.cn" if region.startswith("cn-") else "amazonaws.com"
-        target = endpoint(f"https://bedrock-runtime.{region}.{suffix}", region)
+        target = standard_bedrock_endpoint(region)
     ca = Session(profile=profile or None).get_config_variable("ca_bundle")
     proxies = get_environ_proxies(target)
     route = "プロキシ設定あり" if proxies.get("https") else "プロキシ指定なし"
@@ -88,7 +88,7 @@ def explain(exc, operation):
     if isinstance(
         exc, (aws.NoCredentialsError, aws.PartialCredentialsError, aws.CredentialRetrievalError)
     ):
-        return "AWS認証 [Credentials] Bedrockプロファイルと認証期限を確認してください。空欄時は既定の認証情報を使います。"
+        return "AWS認証 [Credentials] Bedrockプロファイルと認証期限を確認してください。"
     if isinstance(exc, aws.ProxyConnectionError):
         return (
             f"{operation} [Proxy] 社内プロキシの接続と、VPN宛てのプロキシ設定を確認してください。"

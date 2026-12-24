@@ -51,7 +51,9 @@ def ui(tmp_path, monkeypatch):
     monkeypatch.delenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", raising=False)
     monkeypatch.setattr("boto3.Session", Mock(side_effect=AssertionError("unexpected connection")))
     client = TestClient(
-        create_app(tmp_path, None, tmp_path / "history.sqlite", 8765, tmp_path),
+        create_app(
+            tmp_path, None, tmp_path / "history.sqlite", 8765, tmp_path, deployment="company"
+        ),
         base_url="http://127.0.0.1:8765",
     )
     token = re.search('name="session" content="(.*?)"', client.get("/").text)[1]

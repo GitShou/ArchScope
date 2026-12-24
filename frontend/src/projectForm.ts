@@ -42,6 +42,18 @@ export type Catalog = {
   launcher: boolean;
   picker: boolean;
   gitlab: boolean;
+  migration?: {
+    version: 1;
+    backup: boolean;
+    projects: {
+      id: string;
+      original_id: string;
+      environment: "company" | "personal";
+      runs: number;
+      layouts: number;
+      conflict: boolean;
+    }[];
+  };
 };
 export type ProjectSettings = { version: 1; project: SavedProject };
 export type ProjectForm = {

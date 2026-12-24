@@ -24,6 +24,7 @@ import {
 } from "./layout";
 import "./style.css";
 import { Settings, request as api, type Options } from "./settings";
+import { ordinaryRun, providers, type ActiveSettings } from "./settingsDraft";
 import "./settings.css";
 import {
   ResourceTools,
@@ -73,10 +74,9 @@ type Job = {
 };
 
 type Run = { id: number; stamp: string; count: number; partial: number };
-type History = {
+type History = ActiveSettings & {
   view_key?: string;
   server_edits?: boolean;
-  environment?: string;
   repo: string;
   config: string | null;
   runs: Run[];
@@ -731,7 +731,7 @@ function App() {
             resume
               ? undefined
               : {
-                  ...opts,
+                  ...(opts ?? ordinaryRun(h)),
                   cfn_inputs: Object.keys(inputs).length ? inputs : undefined,
                 },
           )
@@ -801,9 +801,32 @@ function App() {
       .filter(Boolean)
       .join(" / ");
   }
-  const skippedApi = g?.diagnostics.some((d) =>
+  const skippedApi = g?.diagnostics.find((d) =>
     ["BEDROCK_SKIPPED", "OPENAI_SKIPPED"].includes(d.code),
   );
+  const invalidAI = g?.diagnostics.find(
+    (d) => d.code === "AI_SETTINGS_INVALID",
+  );
+  const failedTargets = g?.diagnostics.filter(
+    (d) => d.code === "AWS_TARGET_FAILED",
+  );
+  const hasAWS = !!(
+    g?.inventory ||
+    g?.comparison ||
+    raw?.targets?.length ||
+    failedTargets?.length
+  );
+  const hasAI = !!(
+    h.active_provider ||
+    g?.ai_usage ||
+    g?.inferred?.length ||
+    g?.investigation ||
+    invalidAI
+  );
+  useEffect(() => {
+    if (!snapshot && g && ((tab === 4 && !hasAWS) || (tab === 5 && !hasAI)))
+      view(0);
+  }, [g, tab, hasAWS, hasAI]);
   const [mode, changeMode] = useState(initial?.mode ?? 0);
   const [choice, setDepth] = useState<number | undefined>(initial?.depth);
   const resourceCount = useMemo(
@@ -1105,6 +1128,9 @@ function App() {
           cfn={cfn}
           busy={busy}
           start={run}
+          onSaved={(settings) =>
+            setH((history) => ({ ...history, ...settings }))
+          }
           close={() => configure(false)}
         />
       )}
@@ -1120,8 +1146,12 @@ function App() {
           </button>
           <span>{h.repo}</span>
           <small>
-            {h.environment === "personal" ? "個人環境" : "会社環境"}　 /　
             {h.config || "自動探索"}
+            {h.active_provider && (
+              <span className="active-provider">
+                通常の解析　{providers[h.active_provider]}
+              </span>
+            )}
           </small>
           <button disabled={busy} onClick={() => manage(true)}>
             プロジェクト
@@ -1134,7 +1164,7 @@ function App() {
           <button disabled={busy} onClick={() => configure(true)}>
             AWS・AI 設定
           </button>
-          <button disabled={busy} onClick={() => run()}>
+          <button disabled={busy || !h.repo} onClick={() => run()}>
             {busy ? "解析中…" : "▷　解析を実行"}
           </button>
         </header>
@@ -1180,7 +1210,11 @@ function App() {
           "AI 推定",
           "ソース解析",
         ].map((t, i) =>
-          snapshot && (i === 2 || i === 6 || (shared && i > 1)) ? null : (
+          (
+            snapshot
+              ? i === 2 || i === 6 || (shared && i > 1)
+              : (i === 4 && !hasAWS) || (i === 5 && !hasAI)
+          ) ? null : (
             <button
               key={t}
               onClick={() => {
@@ -1285,14 +1319,21 @@ function App() {
       {g && editor.status}
       {!id ? (
         <article>
-          <small>ARCHSCOPE　 /　 LOCAL</small>
+          <small>ARCHSCOPE</small>
           <h1>{h.repo} の構成を確認</h1>
           <p>
-            CloudFormation・Terraform と Lambda のコードを読み取ります。
+            登録したソースと構成ファイルを読み取ります。
             <br />
-            AWS や AI への送信はありません。
+            {h.active_provider && h.active_provider !== "mock"
+              ? providers[h.active_provider] +
+                " で匿名化した候補を補助解析します。"
+              : "AWS や AI への送信はありません。"}
           </p>
-          <button className="primary" onClick={() => run()} disabled={busy}>
+          <button
+            className="primary"
+            onClick={() => run()}
+            disabled={busy || !h.repo}
+          >
             {busy ? "解析中…" : "最初の解析を開始 →"}
           </button>
         </article>
@@ -1305,6 +1346,21 @@ function App() {
                 data={g.investigation}
                 label={resourceLabel}
               />
+            )}
+            {invalidAI && (
+              <div role="alert" className="usage">
+                {invalidAI.scope ||
+                  "AI の設定に不足があるため、補助解析を行いませんでした。"}
+                「AWS・AI 設定」を確認してください。
+              </div>
+            )}
+            {!!failedTargets?.length && (
+              <div role="alert" className="usage">
+                AWS の取得に失敗した対象が {failedTargets.length} 件あります。
+                {failedTargets.map((item, i) => (
+                  <div key={i}>{item.scope}</div>
+                ))}
+              </div>
             )}
             {g.ai_usage && (
               <div
@@ -1356,8 +1412,12 @@ function App() {
                 {g.ai_usage.api_attempts} 回 ・ 推定 {g.inferred?.length || 0}{" "}
                 件　
                 {usageText(g.ai_usage)}{" "}
-                {skippedApi &&
-                  "補助解析を停止しました。診断を確認してください。"}
+                {skippedApi && (
+                  <strong>
+                    補助解析を停止しました。
+                    {skippedApi.scope || "診断を確認してください。"}
+                  </strong>
+                )}
                 {g.ai_usage.models && <ModelUsage models={g.ai_usage.models} />}
               </div>
             )}
@@ -2175,7 +2235,7 @@ function App() {
                   ) : snapshot ? (
                     "このファイルにAWS照合結果はありません。"
                   ) : (
-                    "AWS・AI 設定から取得・照合できます。"
+                    "この解析結果に AWS の取得・照合結果はありません。"
                   )
                 ) : tab === 2 ? (
                   !base ? (

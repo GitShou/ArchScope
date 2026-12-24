@@ -15,7 +15,7 @@ from threading import Lock
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import git_source, project_scope
+from . import git_source, migration, project_scope
 from .cloud import Options
 from .connections import ACCOUNT, REGION, bedrock_endpoint, provider_name
 
@@ -139,12 +139,20 @@ try {
 
 class Catalog:
     def __init__(self, db, base, env, *, allow_external=False) -> None:
-        self.company = env == "company"
+        self.company = env in {"company", "unified"}
         self.external = allow_external
         self.picker = Lock()
         self.db = db
         self.base = base.resolve(strict=True)
         self.key = project_scope.workspace_key(self.base, env, allow_external=allow_external)
+        self.origins = (
+            {
+                project_scope.workspace_key(self.base, mode, allow_external=allow_external): mode
+                for mode in ("company", "personal")
+            }
+            if env == "unified"
+            else {}
+        )
         self.remote = db.parent / "sources" / self.key
         self.lock = Lock()
         with closing(sqlite3.connect(db)) as c, c:
@@ -157,21 +165,42 @@ class Catalog:
                 "workspace TEXT,name TEXT,generation INTEGER,PRIMARY KEY(workspace,name))"
             )
             c.execute("CREATE TABLE IF NOT EXISTS preferences(scope TEXT PRIMARY KEY,content TEXT)")
+        if self.origins:
+            migration.initialize(db, self.key, self.origins)
+
+    def _storage(self, c, name):
+        return migration.lookup(c, self.key, name, self.origins)
 
     def scope(self, c, name):
-        row = c.execute(
-            "SELECT generation FROM project_epochs WHERE workspace=? AND name=?", (self.key, name)
-        ).fetchone()
-        # A stored NULL historically had a suffix; only a missing row uses the original key.
-        return project_scope.registered(self.key, name, str(row[0]) if row else None)
+        return self._storage(c, name).scope(c)
+
+    def analysis_id(self, c, name):
+        """A display alias must not change IDs referenced by earlier edits."""
+        return self._storage(c, name).name
+
+    def budget_scope(self, name):
+        with closing(sqlite3.connect(self.db)) as c:
+            return self._storage(c, name).budget
+
+    def migration_report(self):
+        return migration.report(self.db, self.key, self.origins) if self.origins else None
+
+    def _visible(self, items):
+        # Unified settings can add GitLab to a previously personal registration.
+        return self.company or not any(i.get("gitlab") for i in items)
 
     def active(self, name, scope):
         with closing(sqlite3.connect(self.db)) as c:
             c.execute("BEGIN")
-            return self.scope(c, name) == scope and bool(
-                c.execute(
-                    "SELECT 1 FROM projects WHERE workspace=? AND name=?", (self.key, name)
-                ).fetchone()
+            storage = self._storage(c, name)
+            row = c.execute(
+                "SELECT content FROM projects WHERE workspace=? AND name=?",
+                (storage.workspace, storage.name),
+            ).fetchone()
+            return bool(
+                row
+                and storage.scope(c) == scope
+                and (self.company or self._visible(json.loads(row[0])))
             )
 
     def sources(self, name, scope):
@@ -187,12 +216,16 @@ class Catalog:
         return hashlib.sha256(raw.encode()).hexdigest()
 
     def record(self, c, name, expected=None):
+        storage = self._storage(c, name)
         row = c.execute(
-            "SELECT content FROM projects WHERE workspace=? AND name=?", (self.key, name)
+            "SELECT content FROM projects WHERE workspace=? AND name=?",
+            (storage.workspace, storage.name),
         ).fetchone()
         if not row:
             raise HTTPException(404, "プロジェクトが見つかりません")
         items = json.loads(row[0])
+        if not self._visible(items):
+            raise HTTPException(404, "プロジェクトが見つかりません")
         if expected is not None:
             scope = self.scope(c, name)
             if expected != self.revision(scope, items, read_settings(c, scope)):
@@ -230,14 +263,15 @@ class Catalog:
         finally:
             self.picker.release()
 
+    def _records(self, c):
+        for name, raw in migration.records(c, self.key, self.origins):
+            items = json.loads(raw)
+            if self._visible(items):
+                yield name, items
+
     def rows(self):
         with closing(sqlite3.connect(self.db)) as c:
-            return {
-                k: json.loads(v)
-                for k, v in c.execute(
-                    "SELECT name,content FROM projects WHERE workspace=? ORDER BY name", (self.key,)
-                )
-            }
+            return dict(self._records(c))
 
     def local_path(self, raw, *, remote=False):
         rel = Path(raw)
@@ -254,10 +288,14 @@ class Catalog:
             raise ValueError
         return rel
 
-    def resolve(self, items):
+    def resolve(self, items, *, project=None):
         paths = {}
+        remote = self.remote
+        if project is not None and self.origins:
+            with closing(sqlite3.connect(self.db)) as c:
+                remote = self.db.parent / "sources" / self._storage(c, project).cache
         for item in items:
-            base = self.remote if item["url"] else self.base
+            base = remote if item["url"] else self.base
             rel = self.local_path(item["location"], remote=bool(item["url"]))
             absolute = rel.is_absolute()
             path = (base / rel).resolve(strict=True)
@@ -333,13 +371,21 @@ class Catalog:
         with self.changing():
             return self.update(project)
 
+    def _check_reservation(self, c, storage):
+        if not self.origins and migration.reserved(c, storage):
+            raise HTTPException(409, "このIDは統合先で使用済みです。別のIDを指定してください")
+
     def update(self, project):
         try:
             with closing(sqlite3.connect(self.db)) as c:
                 c.execute("BEGIN")
-                scope = self.scope(c, project.id)
+                storage = self._storage(c, project.id)
+                self._check_reservation(c, storage)
+                scope = storage.scope(c)
+                remote = self.db.parent / "sources" / storage.cache
                 exists = c.execute(
-                    "SELECT 1 FROM projects WHERE workspace=? AND name=?", (self.key, project.id)
+                    "SELECT 1 FROM projects WHERE workspace=? AND name=?",
+                    (storage.workspace, storage.name),
                 ).fetchone()
                 expected = getattr(project, "revision", None)
                 if not exists and expected is not None:
@@ -367,7 +413,7 @@ class Catalog:
                 if r.url:
                     try:
                         path, sha = git_source.sync(
-                            self.remote,
+                            remote,
                             r.url,
                             r.branch,
                             r.commit,
@@ -396,7 +442,7 @@ class Catalog:
                             service
                             + "の取得に失敗しました。VPN・証明書・Git Credential Managerの認証・URL・ブランチを確認してください",
                         ) from exc
-                    item.update(location=path.relative_to(self.remote).as_posix(), revision=sha)
+                    item.update(location=path.relative_to(remote).as_posix(), revision=sha)
                 else:
                     path = r.path
                     if path.startswith('"') and path.endswith('"'):
@@ -405,12 +451,13 @@ class Catalog:
                         raise HTTPException(422, "ローカルフォルダーを指定してください")
                     item.update(path=path, location=path)
                 items.append(item)
-            self.resolve(items)
+            self.resolve(items, project=project.id)
             with closing(sqlite3.connect(self.db)) as c, c:
                 c.execute("BEGIN IMMEDIATE")
+                self._check_reservation(c, storage)
                 current = c.execute(
                     "SELECT content FROM projects WHERE workspace=? AND name=?",
-                    (self.key, project.id),
+                    (storage.workspace, storage.name),
                 ).fetchone()
                 if (
                     scope != self.scope(c, project.id)
@@ -428,8 +475,10 @@ class Catalog:
                     store_settings(c, scope, data)
                 c.execute(
                     "INSERT OR REPLACE INTO projects VALUES(?,?,?)",
-                    (self.key, project.id, json.dumps(items)),
+                    (storage.workspace, storage.name, json.dumps(items)),
                 )
+                if self.origins and old is None:
+                    migration.bind(c, self.key, project.id, storage, storage.cache)
             return old is None
         except git_source.InvalidGitLab as exc:
             raise HTTPException(
@@ -450,9 +499,7 @@ class Catalog:
         result = []
         with closing(sqlite3.connect(self.db)) as c:
             c.execute("BEGIN")
-            for name, raw in c.execute(
-                "SELECT name,content FROM projects WHERE workspace=? ORDER BY name", (self.key,)
-            ):
+            for name, items in self._records(c):
                 scope = self.scope(c, name)
                 data = read_settings(c, scope)
                 latest = c.execute(
@@ -460,10 +507,14 @@ class Catalog:
                     (scope,),
                 ).fetchone()
                 count = c.execute("SELECT COUNT(*) FROM runs WHERE scope=?", (scope,)).fetchone()[0]
-                items = json.loads(raw)
                 result.append(
                     {
                         "id": name,
+                        **(
+                            {"project_uid": project_scope.project_uid(scope)}
+                            if self.origins
+                            else {}
+                        ),
                         "revision": self.revision(scope, items, data),
                         "repositories": [
                             {p: v for p, v in item.items() if p != "location"} for item in items
@@ -516,8 +567,15 @@ class Catalog:
         with closing(sqlite3.connect(self.db)) as c, c:
             c.execute("BEGIN IMMEDIATE")
             items = self.record(c, name, revision)
+            storage = self._storage(c, new)
+            self._check_reservation(c, storage)
             try:
-                c.execute("INSERT INTO projects VALUES(?,?,?)", (self.key, new, json.dumps(items)))
+                c.execute(
+                    "INSERT INTO projects VALUES(?,?,?)",
+                    (storage.workspace, storage.name, json.dumps(items)),
+                )
+                if self.origins:
+                    migration.bind(c, self.key, new, storage, self._storage(c, name).cache)
             except sqlite3.IntegrityError as exc:
                 raise HTTPException(409, "同じプロジェクトIDが登録されています") from exc
             store_settings(c, self.scope(c, new), read_settings(c, self.scope(c, name)))
@@ -526,16 +584,20 @@ class Catalog:
         with closing(sqlite3.connect(self.db)) as c, c:
             c.execute("BEGIN IMMEDIATE")
             self.record(c, name, revision)
-            scope = self.scope(c, name)
+            storage = self._storage(c, name)
+            scope = storage.scope(c)
             if expected != scope:
                 raise HTTPException(409, "プロジェクトが変更されました。再起動してください")
             for table in ("runs", "annotations", "reviews", "layouts", "preferences"):
                 c.execute(f"DELETE FROM {table} WHERE scope=?", (scope,))
-            c.execute("DELETE FROM projects WHERE workspace=? AND name=?", (self.key, name))
+            c.execute(
+                "DELETE FROM projects WHERE workspace=? AND name=?",
+                (storage.workspace, storage.name),
+            )
             c.execute(
                 "INSERT INTO project_epochs VALUES(?,?,1) ON CONFLICT(workspace,name) "
                 "DO UPDATE SET generation=generation+1",
-                (self.key, name),
+                (storage.workspace, storage.name),
             )
 
 
@@ -564,6 +626,7 @@ def register(app, catalog, build, launcher):
             "gitlab": catalog.company,
             "picker": launcher and os.name == "nt",
             "projects": catalog.overview(),
+            **({"migration": catalog.migration_report()} if catalog.origins else {}),
         }
 
     @app.post("/api/projects")
@@ -640,7 +703,8 @@ def preference_values(opts: Options, env: str) -> dict:
         "cache_minutes",
         "rounds",
     }
-    if env == "company":
+    fields.update({"ai_enabled", "mcp_enabled"})
+    if env in ("company", "unified"):
         fields.update(
             {
                 "bedrock_model",
@@ -659,6 +723,11 @@ def preference_values(opts: Options, env: str) -> dict:
         t.model_dump(include={"profile", "region", "account"}, exclude_none=True)
         for t in opts.additional
     ]
+    if opts.ai_enabled:
+        if not opts.provider:
+            raise HTTPException(422, "有効にする AI の接続方法を指定してください")
+        # Validate the exact normal-run payload, without one-off instructions or overrides.
+        Options.model_validate({**data, "ai": True, "mode": "local"}).check(env)
     return data
 
 

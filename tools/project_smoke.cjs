@@ -68,7 +68,7 @@ const root = "http://127.0.0.1:" + process.argv[2];
     assert.equal(await label("AWS プロファイル").inputValue(), "test");
     await label("AWS プロファイル").fill("changed");
     await button("設定を保存").click();
-    await page.getByText("このプロジェクトに保存しました").waitFor();
+    await page.getByText("設定を保存しました。通常の解析では AI を使いません。").waitFor();
     await button("閉じる").click();
     await first().click();
     await label("構成図の詳細度").selectOption("4");

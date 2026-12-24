@@ -45,7 +45,7 @@ def isolate(tmp_path, monkeypatch):
 """)
 
 
-def client(base, env=None):
+def client(base, env="company"):
     ui = TestClient(
         create_app(base, None, base / "db.sqlite", 8765, base, deployment=env),
         base_url="http://127.0.0.1:8765",

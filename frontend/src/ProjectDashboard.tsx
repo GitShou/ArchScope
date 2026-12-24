@@ -3,11 +3,71 @@ import {
   projectDate,
   projectRows,
   projectUrl,
+  type Catalog,
   type ProjectFilter,
   type SavedProject,
 } from "./projectForm";
 
 export type ProjectAction = "edit" | "duplicate" | "delete" | "export";
+
+export function MigrationSummary({ migration }: Pick<Catalog, "migration">) {
+  if (migration?.version !== 1 || !migration.projects.length) return null;
+  return (
+    <details className="project-migration">
+      <summary>移行結果を確認（{migration.projects.length} 件）</summary>
+      <p>
+        移行時点の一覧です。復旧用コピー{migration.backup ? "あり" : "なし"}。
+        同じ ID の登録は別々に引き継ぎます。
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>移行元</th>
+            <th>移行後の ID</th>
+            <th>履歴</th>
+            <th>図</th>
+          </tr>
+        </thead>
+        <tbody>
+          {migration.projects.map((row) => (
+            <tr key={row.id}>
+              <td>
+                {row.environment === "company" ? "旧会社" : "旧個人"} ・{" "}
+                {row.original_id}
+              </td>
+              <td>
+                {row.id}
+                {row.conflict && <small>（同名登録あり）</small>}
+              </td>
+              <td>{row.runs} 件</td>
+              <td>{row.layouts} 件</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </details>
+  );
+}
+
+function sourceSummary(project: SavedProject) {
+  const kinds = new Set(
+    project.repositories.map((repo) =>
+      repo.gitlab
+        ? "社内 GitLab"
+        : repo.github_private
+          ? "非公開 GitHub"
+          : repo.url
+            ? "公開 GitHub"
+            : "ローカル",
+    ),
+  );
+  return (
+    [...kinds].join("・") +
+    (project.repositories.some((repo) => repo.url)
+      ? "（Git は保存時に取得）"
+      : "")
+  );
+}
 
 export function ProjectDashboard({
   projects,
@@ -88,6 +148,7 @@ export function ProjectDashboard({
                   </>
                 )}
               </p>
+              <p>{sourceSummary(project)}</p>
               {latest && (
                 <small>
                   最終解析　

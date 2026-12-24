@@ -1,8 +1,12 @@
 # ArchScope 実装状況と残課題
 
+## 第8優先の実装
+
+[No.113〜118](03-plan.md#unified-connections)　Start.bat と Web・CLI の既定起動を統合した。初回は[旧登録の移行](05-detail.md#connection-migration)を行う。旧設定から AI を自動で有効にしない。[検証結果](10-benchmarks.md#checks-p8)を参照。
+
 ## 第8優先に先立つ基盤リファクタリング
 
-基準コミットは `061cfa7`。[No.140〜143](03-plan.md#foundation-refactor)の対応を完了した。Web と CLI で接続先の判定と料金計算を共通化し、[保存先を決める処理](05-detail.md#storage-identity)を整理した。会社・個人の起動方法、利用できる接続、履歴と図の保存形式は従来どおり。データ移行や設定のやり直しは不要。[変更前後の比較](10-benchmarks.md#checks-foundation)を参照。
+基準コミットは `061cfa7`。[No.140〜143](03-plan.md#foundation-refactor)の対応を完了した。Web と CLI で接続先の判定と料金計算を共通化し、[保存先を決める処理](05-detail.md#storage-identity)を整理した。この時点で起動区分と保存形式を維持した。[変更前後の比較](10-benchmarks.md#checks-foundation)を参照。
 
 ## 第7優先の実装
 
@@ -12,10 +16,8 @@
 
 ## 次の開発（計画）
 
-次は第8優先に着手する。[今後の開発順](03-plan.md#roadmap)は以下のとおり。外部エージェントによる編集は未実装。
+次の工程は[複雑な構成の解析](03-plan.md#complex-inputs)。[開発順](03-plan.md#roadmap)を参照。
 
-- [第8優先](03-plan.md#unified-connections)で起動と一覧を統合し、設定した接続先だけを使う。[第9優先](03-plan.md#complex-inputs)では旧式のモノリスを含む複雑な構成で解析の欠落と誤結合を減らす。
-- [第10優先](03-plan.md#diagram-editing)で手動編集と提案の処理を共通化し、[第11優先](03-plan.md#diagram-mcp)で MCP による調整、[第12優先](03-plan.md#named-diagrams)で用途別の図と再解析時の引き継ぎに対応する。
 - 第12優先の完了後に[全体リファクタリングと操作性の再評価](03-plan.md#system-refactor)を行う。24観点の再レビューに、MCP の共有範囲、内蔵 AI と外部エージェントの役割分担、画面をまたぐ操作の確認を加える。
 - [第13優先の AWS 実環境解析](03-plan.md#aws-live)で[初回・再解析時の自動照合と AWS コンソールリンク](03-plan.md#project-aws)を追加する。現行版は主対象と照合オプションの保存まで対応している。以降は[第14優先の設計書・出力](03-plan.md#document-output)、[第15優先の配布・運用・性能](03-plan.md#distribution)の順に進める。
 
@@ -382,7 +384,7 @@ Claude 5.5 系は利用を想定したモデル。実際のモデルID・利用�
 | Bedrock設定のプロジェクト別保存 | ✅ |
 | 複数リポジトリ解析 | ✅ |
 | 非公開GitHub | 🔷 HTTPS と Git Credential Manager。実認証は未検証 |
-| セルフホスト GitLab | 🔷 会社モードの HTTPS 接続。社内実機での確認が残る |
+| セルフホスト GitLab | 🔷 指定先への HTTPS 接続。社内実機での確認が残る |
 | Bitbucket | ⬜ |
 | ブランチ一覧からの選択 | ✅ |
 | コミット一覧からの選択 | ✅ |

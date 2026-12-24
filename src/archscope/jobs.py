@@ -211,9 +211,7 @@ def register(app, start, status) -> None:
                 else:
                     state.update(status="completed", run=result["id"])
             except InterruptedError:
-                state.update(
-                    status="cancelled", resumable=not opts.ai and opts.mode in ("local", "offline")
-                )
+                state.update(status="cancelled", resumable=progress.resumable)
             except HTTPException as exc:
                 state.update(status="failed", code=f"HTTP_{exc.status_code}", message=exc.detail)
             except sqlite3.Error:
@@ -268,6 +266,6 @@ def register(app, start, status) -> None:
         if key not in entries or entries[key][0]["status"] != "cancelled":
             raise HTTPException(409, "中断済みのジョブを選択してください")
         opts = entries[key][1]
-        if opts.ai or opts.mode in {"inventory", "verify"}:
+        if not entries[key][0].get("resumable"):
             raise HTTPException(409, "外部接続は再プレビューしてください")
         return submit(opts)

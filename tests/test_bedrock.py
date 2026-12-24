@@ -15,7 +15,7 @@ url = f"https://vpce-012345abcdef-demo.bedrock-runtime.{region}.vpce.amazonaws.c
 def runtime(monkeypatch, limit="1"):
     monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", url)
     parser = argparse.ArgumentParser()
-    options(parser)
+    options(parser, env="company")
     return Runtime(
         parser.parse_args(
             [
@@ -152,7 +152,7 @@ def test_local_reservation(monkeypatch, tmp_path):
 def test_standard_endpoint(monkeypatch):
     monkeypatch.delenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", raising=False)
     parser = argparse.ArgumentParser()
-    options(parser)
+    options(parser, env="company")
     args = parser.parse_args(
         [
             "--bedrock-region",
@@ -186,6 +186,6 @@ def test_override(monkeypatch):
     standard = f"https://bedrock-runtime.{region}.amazonaws.com"
     monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", standard)
     parser = argparse.ArgumentParser()
-    options(parser)
+    options(parser, env="company")
     assert endpoint(parser.parse_args([]).bedrock_endpoint, region) == standard
     assert endpoint(parser.parse_args(["--bedrock-endpoint", url]).bedrock_endpoint, region) == url
