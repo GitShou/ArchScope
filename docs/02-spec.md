@@ -292,7 +292,7 @@ Setup.batで依存導入とWebビルド、Start.batで会社モードのロー�
 
 ## 開発計画と機能要件
 
-[改善項目](03-plan.md#improvements)の番号に対応。現行版の利用可否は[機能別一覧](11-status.md)で確認する。
+表の順位は[開発計画](03-plan.md#roadmap)の機能別の優先順位に対応する。[第8優先に先立つ基盤リファクタリング](03-plan.md#foundation-refactor)と[第12優先完了後の全体リファクタリング](03-plan.md#system-refactor)は別工程として扱う。現行版の利用可否は[機能別一覧](11-status.md)で確認する。
 
 | 順位 | 追加要件 |
 |---|---|

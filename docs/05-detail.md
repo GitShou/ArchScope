@@ -141,6 +141,8 @@ PHP の Composer・名前空間・DI、Python の継承・デコレーター、J
 <a id="connection-migration"></a>
 ## D08 起動と接続設定の移行（第8優先の計画）
 
+[第8優先の前](03-plan.md#foundation-refactor)に手順1の試験を整備し、現行の保存形式と接続制限を維持したまま設定の検証を共通化する。第8優先ではその試験をもとに、手順2以降で既存データを移行し、起動区分を廃止する。
+
 [起動区分の廃止](03-plan.md#unified-connections)に伴い、Web と CLI で接続先・認証方式・実行条件・送信範囲・上限を共通に検証する。管理上の制限と利用者の指定が両方そろう範囲だけを許可する。保存した接続を使う条件と、今回の実行対象を区別する。実行中は対象を固定する。
 
 1. [起動処理](../Start.bat)、[プロバイダー選択](../src/archscope/providers.py)、[CLI](../src/archscope/cli.py)、[Web](../src/archscope/web.py)、[プロジェクト台帳](../src/archscope/projects.py)のモード分岐を洗い出し、現行の許可・拒否と保存範囲を回帰試験にする。現在の Start.bat は会社モードを固定指定している。
