@@ -1,0 +1,300 @@
+import { useEffect, useRef, useState } from "react";
+import { icon } from "./layout";
+import { icons } from "./icons";
+import {
+  matchesResource,
+  noFilter,
+  toggleChoice,
+  typeCounts,
+  type Resource,
+  type ResourceFilter,
+} from "./resourceFilter";
+import "./resourceList.css";
+
+const paths = {
+  list: "M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1",
+  filter: "M3 4h18l-7 8v7l-4 2v-9Z",
+  search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6",
+  cube: "M12 2l9 5v10l-9 5-9-5V7Zm-9 5 9 5 9-5M12 12v10",
+  file: "M5 2h9l5 5v15H5ZM14 2v6h5M9 12h6M9 16h6",
+  links: "M9 8h6v6H9zM2 17h6v5H2zM16 17h6v5h-6zM9 11H5v6m10-6h4v6M12 8V2",
+  close: "M6 6l12 12M6 18 18 6",
+  down: "M6 9l6 6 6-6",
+  shield: "M12 2l9 4v5q0 7-9 11-9-4-9-11V6ZM8 11l3 3 5-5",
+  code: "m7 6-6 6 6 6m10-12 6 6-6 6M14 3l-4 18",
+};
+export function ListIcon({ name }: { name: keyof typeof paths }) {
+  return (
+    <svg
+      className="list-icon"
+      width="17"
+      height="17"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d={paths[name]} />
+    </svg>
+  );
+}
+
+export function ResourceIcon({ type }: { type: string }) {
+  const src =
+    icon(type) || (Object.hasOwn(icons, type) ? icons[type] : undefined);
+  if (/^AWS::EC2::SecurityGroup/.test(type))
+    return (
+      <i className="resource-symbol security">
+        <ListIcon name="shield" />
+      </i>
+    );
+  return typeof src === "string" ? (
+    <img className="resource-symbol" src={src} loading="lazy" alt="" />
+  ) : (
+    <i className="resource-symbol">
+      <ListIcon name={type.startsWith("CI::") ? "code" : "cube"} />
+    </i>
+  );
+}
+
+type Props = {
+  nodes: Resource[];
+  filter: ResourceFilter;
+  change: (next: ResourceFilter) => void;
+};
+
+function ResourceName({ node }: { node: Resource }) {
+  return (
+    <span className="resource-name" title={node.id}>
+      {node.annotation?.label || node.logical_id}
+      <small>
+        {[
+          node.repository,
+          node.stack_id?.split("__").pop(),
+          node.annotation?.label && node.logical_id,
+        ]
+          .filter(Boolean)
+          .join(" / ")}
+      </small>
+    </span>
+  );
+}
+
+function Choices({ nodes, filter, change }: Props) {
+  const [key, setKey] = useState<"types" | "ids">("types");
+  const [text, search] = useState("");
+  const [limit, show] = useState(100);
+  const term = text.trim().toLowerCase();
+  const selected = new Set(filter[key]);
+  const choices =
+    key === "types"
+      ? typeCounts(nodes)
+          .filter(([type]) => type.toLowerCase().includes(term))
+          .map(([type, count]) => ({
+            value: type,
+            type,
+            description: String(count),
+            node: undefined,
+          }))
+      : nodes
+          .filter((n) => matchesResource(n, term))
+          .map((node) => ({
+            value: node.id,
+            type: node.type,
+            description: node.type,
+            node,
+          }));
+  return (
+    <div className="resource-choices" role="group" aria-label="絞り込み条件">
+      <div className="choice-mode">
+        {(["types", "ids"] as const).map((k) => (
+          <button
+            key={k}
+            aria-pressed={key === k}
+            onClick={() => {
+              setKey(k);
+              search("");
+              show(100);
+            }}
+          >
+            {k === "types" ? "リソース種別" : "リソース名"}
+            {filter[k].length > 0 && " (" + filter[k].length + ")"}
+          </button>
+        ))}
+      </div>
+      <input
+        type="search"
+        aria-label="候補を検索"
+        placeholder="候補を検索"
+        value={text}
+        onChange={(e) => {
+          search(e.target.value);
+          show(100);
+        }}
+      />
+      <div className="choice-items" key={key + text}>
+        {choices.slice(0, limit).map(({ value, type, node, description }) => (
+          <label key={value}>
+            <input
+              type="checkbox"
+              checked={selected.has(value)}
+              onChange={() => change(toggleChoice(filter, key, value))}
+            />
+            <ResourceIcon type={type} />
+            <span>
+              {node ? <ResourceName node={node} /> : type}
+              {node && <small>{description}</small>}
+            </span>
+            {!node && <small>{description} 件</small>}
+          </label>
+        ))}
+        {!choices.length && <p>一致する候補はありません</p>}
+        {choices.length > limit && (
+          <button onClick={() => show(limit + 100)}>
+            さらに表示（残り {choices.length - limit} 件）
+          </button>
+        )}
+      </div>
+      <button
+        disabled={!selected.size}
+        onClick={() => change({ ...filter, [key]: [] })}
+      >
+        {key === "types" ? "種別" : "リソース名"}の選択を解除
+      </button>
+    </div>
+  );
+}
+
+export function ResourceTools(props: Props) {
+  const { filter, change } = props;
+  const [open, setOpen] = useState(false);
+  const picker = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const count = filter.types.length + filter.ids.length;
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: Event) => {
+      if (!picker.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("focusin", close);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("focusin", close);
+    };
+  }, [open]);
+  return (
+    <>
+      <div className="resource-search">
+        <ListIcon name="search" />
+        <input
+          type="search"
+          aria-label="名前・種類で検索"
+          placeholder="名前・種類で検索"
+          value={filter.query}
+          onChange={(e) => change({ ...filter, query: e.target.value })}
+        />
+      </div>
+      <div
+        className="resource-picker"
+        ref={picker}
+        onKeyDown={(e) => {
+          if (open && e.key === "Escape") {
+            e.preventDefault();
+            setOpen(false);
+            trigger.current?.focus();
+          }
+        }}
+      >
+        <button
+          ref={trigger}
+          aria-expanded={open}
+          className={count ? "active" : ""}
+          onClick={() => setOpen(!open)}
+        >
+          <ListIcon name="filter" />
+          絞り込み{count > 0 && " (" + count + ")"}
+          <ListIcon name="down" />
+        </button>
+        {open && <Choices {...props} />}
+      </div>
+    </>
+  );
+}
+
+export function ResourceTable({
+  nodes,
+  filter,
+  change,
+  selected,
+  pick,
+  rows,
+}: Props & { selected: string; pick: (id: string) => void; rows: Resource[] }) {
+  const byId = filter.ids.length
+    ? new Map(nodes.map((n) => [n.id, n]))
+    : undefined;
+  const choices = [
+    ...filter.types.map((value) => ({ key: "types" as const, value })),
+    ...filter.ids.map((value) => ({ key: "ids" as const, value })),
+  ];
+  return (
+    <section className="resource-table">
+      {(choices.length > 0 || filter.query) && (
+        <div className="resource-tags">
+          <button onClick={() => change(noFilter)}>すべて解除</button>
+          {choices.map(({ key, value }) => {
+            const node = key === "ids" ? byId?.get(value) : undefined;
+            const label = node?.annotation?.label || node?.logical_id || value;
+            return (
+              <button
+                key={key + value}
+                aria-label={label + " を解除"}
+                title={node?.id || label}
+                onClick={() => change(toggleChoice(filter, key, value))}
+              >
+                <ResourceIcon type={node?.type || value} />
+                {label}
+                <ListIcon name="close" />
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {rows.length ? (
+        <table>
+          <thead>
+            <tr>
+              <th>リソース名</th>
+              <th>リソース種別</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((n) => (
+              <tr
+                key={n.id}
+                className={selected === n.id ? "chosen" : ""}
+                onClick={() => pick(n.id)}
+              >
+                <td>
+                  <button aria-current={selected === n.id}>
+                    <ResourceIcon type={n.type} />
+                    <ResourceName node={n} />
+                  </button>
+                </td>
+                <td>{n.type}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <div className="resource-empty">
+          <ListIcon name="search" />
+          <p>条件に一致するリソースはありません。</p>
+        </div>
+      )}
+    </section>
+  );
+}

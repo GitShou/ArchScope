@@ -1,0 +1,260 @@
+.resource-tools,
+.resource-table,
+.resource-detail {
+  --panel: #fff;
+  --line: #dce6ef;
+  --tint: #f4f8fc;
+  --accent: #08786f;
+  --highlight: #e4f7f3;
+}
+.night :is(.resource-tools, .resource-table, .resource-detail) {
+  --panel: #162536;
+  --line: #334c66;
+  --tint: #1c3047;
+  --accent: #63e9cd;
+  --highlight: #114b4c;
+}
+.list-icon,
+.resource-symbol {
+  flex: none;
+  vertical-align: middle;
+}
+.resource-symbol {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  background: var(--tint);
+  color: var(--accent);
+}
+.resource-symbol.security {
+  background: #e8edff;
+  color: #4149a9;
+}
+.resource-tools h2,
+.resource-detail :is(h2, h3),
+.resource-picker > button,
+.resource-table button,
+.choice-items label,
+.choice-mode,
+.resource-tags {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+:is(.resource-tools, .resource-detail) :is(h2, h3) .list-icon,
+.resource-table .chosen button,
+.resource-tools [aria-pressed="true"] {
+  color: var(--accent);
+}
+.resource-tools .resource-picker button.active,
+.night .resource-tools .choice-mode [aria-pressed="true"] {
+  background: var(--highlight);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.resource-tools h2 {
+  margin: 0;
+}
+.resource-tools select {
+  max-width: min(280px, 100%);
+}
+.resource-tools {
+  justify-content: flex-end;
+}
+.resource-search {
+  position: relative;
+  margin-left: auto;
+  max-width: 100%;
+}
+.resource-search .list-icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.resource-search input[type="search"] {
+  padding-left: 34px;
+  width: 235px;
+  max-width: 100%;
+}
+.resource-tools {
+  position: relative;
+}
+.resource-choices {
+  position: absolute;
+  right: 24px;
+  top: 100%;
+  z-index: 5;
+  width: min(400px, calc(100vw - 32px));
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 10px 32px #12263c28;
+}
+.choice-mode button {
+  flex: 1;
+  padding-inline: 4px;
+  font-size: 13px;
+}
+.resource-choices [aria-pressed="true"] {
+  background: var(--highlight);
+  border-color: var(--accent);
+}
+.resource-choices input[type="search"] {
+  width: 100%;
+}
+.choice-items {
+  max-height: min(36vh, 320px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.choice-items label {
+  cursor: pointer;
+  padding: 8px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.choice-items label:hover,
+.resource-table tr:hover {
+  background: var(--tint);
+}
+.choice-items label:has(:checked),
+.resource-table tbody tr.chosen,
+.night .resource-table tr.chosen {
+  background: var(--highlight);
+}
+.choice-items input {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.resource-tools .choice-items label > span,
+.resource-tools .choice-items .resource-name {
+  font-size: 13px;
+  color: inherit;
+}
+.choice-items label > small {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.choice-items .resource-symbol {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+}
+.resource-choices button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.resource-table table {
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.resource-table tr {
+  cursor: pointer;
+}
+.resource-table th {
+  position: sticky;
+  top: 0;
+  background: var(--tint);
+  font-size: 13px;
+  cursor: default;
+  z-index: 1;
+}
+.resource-table :is(th, td) {
+  padding: 12px 20px;
+  overflow-wrap: anywhere;
+  border-color: var(--line);
+}
+.resource-table .chosen td:first-child {
+  box-shadow: inset 4px 0 var(--accent);
+}
+.resource-table tbody td button,
+.night .resource-table tbody td button {
+  width: 100%;
+  background: transparent;
+  text-align: left;
+  padding: 0;
+  border: 0;
+  gap: 12px;
+}
+.resource-name {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.resource-name small,
+.choice-items span small {
+  display: block;
+  font-weight: 400;
+}
+.resource-tags {
+  padding: 10px 16px;
+  flex-wrap: wrap;
+  max-height: 120px;
+  overflow: auto;
+}
+.resource-tags button {
+  font-size: 12px;
+  padding: 5px 8px;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.resource-tags button:first-child {
+  color: var(--accent);
+  border: 0;
+}
+.resource-tags .resource-symbol,
+.resource-detail .rel .resource-symbol {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+}
+.resource-detail .rel .resource-symbol {
+  margin-right: 6px;
+}
+.resource-empty {
+  text-align: center;
+  padding: 64px 10px;
+}
+.resource-empty .list-icon {
+  width: 32px;
+  height: 32px;
+  color: var(--accent);
+}
+@media (max-width: 900px) {
+  .resource-search {
+    margin-left: 0;
+    flex: 1;
+    min-width: 145px;
+  }
+  .resource-search input[type="search"] {
+    width: 100%;
+  }
+  .resource-choices {
+    right: 16px;
+  }
+  .resource-picker {
+    margin-left: auto;
+  }
+  .resource-table :is(th, td) {
+    padding: 10px;
+    font-size: 13px;
+  }
+  .resource-table td button {
+    gap: 6px;
+  }
+  .resource-table td .resource-symbol {
+    width: 25px;
+    height: 25px;
+  }
+}

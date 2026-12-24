@@ -15,6 +15,13 @@ import { arrange, groups, Frames, icon, color, type Layout } from "./layout";
 import "./style.css";
 import { Settings, request as api, type Options } from "./settings";
 import "./settings.css";
+import {
+  ResourceTools,
+  ResourceTable,
+  ListIcon,
+  ResourceIcon,
+} from "./ResourceList";
+import { filterResources, noFilter } from "./resourceFilter";
 import { visible, names, overview } from "./views";
 import { position, useEdits } from "./edit";
 import { Parameters, type Inputs, type Schema } from "./cloudformation";
@@ -717,8 +724,8 @@ function App() {
   const [id, setId] = useState(snapshot ? 1 : 0),
     [base, setBase] = useState(0);
   const [raw, setG] = useState<Graph | undefined>(snapshot?.graph),
-    [sel, pick] = useState(initial?.sel ?? ""),
-    [query, search] = useState("");
+    [selection, pick] = useState(initial?.sel ?? ""),
+    [listFilter, setListFilter] = useState(noFilter);
   const [diff, changes] = useState<Change[]>([]),
     [error, alert] = useState(""),
     [busy, setBusy] = useState(false);
@@ -749,6 +756,7 @@ function App() {
       .then((data) => {
         if (alive) {
           setG(data);
+          setListFilter(noFilter);
           pickStack("");
           if (
             Object.keys(data.nested_templates || {}).length ||
@@ -830,7 +838,6 @@ function App() {
       }
       await refresh();
       view(0);
-      search("");
     } catch (e) {
       if (opts) throw e;
       alert(String(e));
@@ -915,7 +922,7 @@ function App() {
       snapshot?.sharedLinks ??
         links(viewSource, dep).filter((x) => inferred || !x.inferred),
       tab === 0 ? mode : 0,
-      sel,
+      selection,
     );
   const edited =
     initialView && source && tab === 0
@@ -940,6 +947,11 @@ function App() {
     source && filtered ? { ...source, nodes: filtered.nodes } : source;
   const nodes = Object.values(subset?.nodes || {});
   const lines = filtered?.lines || [];
+  const rows = tab === 1 ? filterResources(nodes, listFilter) : nodes;
+  const sel =
+    tab === 1
+      ? ((rows.find((row) => row.id === selection) ?? rows[0])?.id ?? "")
+      : selection;
   const n =
     subset?.nodes[sel] ?? (depth === 1 && !narrow ? nodes[0] : undefined);
   const members =
@@ -1335,8 +1347,9 @@ function App() {
                   "補助解析を停止しました。診断を確認してください。"}
               </div>
             )}
-            <div className="tools">
+            <div className={tab === 1 ? "tools resource-tools" : "tools"}>
               <h2>
+                {tab === 1 && <ListIcon name="list" />}
                 {
                   [
                     names[mode] + "構成図",
@@ -1349,8 +1362,15 @@ function App() {
                 }
               </h2>
               <span>
-                {nodes.length} リソース　 /　 {g.code_operations.length}{" "}
-                コード操作
+                {tab === 1 ? (
+                  <b role="status">
+                    {rows.length} / {nodes.length} 件
+                  </b>
+                ) : (
+                  nodes.length + " リソース"
+                )}
+                {"　/　"}
+                {g.code_operations.length} コード操作
               </span>
               {tab < 2 && repos.length > 0 && (
                 <select
@@ -1359,6 +1379,10 @@ function App() {
                   onChange={(e) => {
                     const v = e.target.value;
                     filterRepo(v);
+                    setListFilter((current) => ({
+                      ...noFilter,
+                      query: current.query,
+                    }));
                     pick(
                       Object.values(g.nodes).find(
                         (x) => !v || x.repository === v,
@@ -1561,11 +1585,10 @@ function App() {
                 depth !== 1 &&
                 editor.tools(subset || g, lines, sel)}
               {tab === 1 && (
-                <input
-                  type="search"
-                  placeholder="名前・種類で検索"
-                  value={query}
-                  onChange={(e) => search(e.target.value)}
+                <ResourceTools
+                  nodes={nodes}
+                  filter={listFilter}
+                  change={setListFilter}
                 />
               )}
               {tab === 2 && (
@@ -1611,50 +1634,20 @@ function App() {
                     />
                   )
                 ) : (
-                  <section>
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>論理名</th>
-                          <th>種類</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {nodes
-                          .filter((x) =>
-                            (
-                              (x.repository || "") +
-                              " " +
-                              x.logical_id +
-                              " " +
-                              x.type +
-                              " " +
-                              (x.annotation?.label || "")
-                            )
-                              .toLowerCase()
-                              .includes(query.trim().toLowerCase()),
-                          )
-                          .map((x) => (
-                            <tr
-                              className={x.id === sel ? "chosen" : ""}
-                              key={x.id}
-                            >
-                              <td>
-                                <button onClick={() => pick(x.id)}>
-                                  {x.repository && (
-                                    <small>{x.repository} / </small>
-                                  )}
-                                  {x.annotation?.label || x.logical_id}
-                                </button>
-                              </td>
-                              <td>{x.type}</td>
-                            </tr>
-                          ))}
-                      </tbody>
-                    </table>
-                  </section>
+                  <ResourceTable
+                    nodes={nodes}
+                    rows={rows}
+                    selected={sel}
+                    pick={pick}
+                    filter={listFilter}
+                    change={setListFilter}
+                  />
                 )}
-                <aside hidden={!!placement && !n} key={n?.id}>
+                <aside
+                  className={tab === 1 ? "resource-detail" : undefined}
+                  hidden={!!placement && !n}
+                  key={n?.id}
+                >
                   {placement && n && (
                     <button
                       style={{ float: "right" }}
@@ -1670,7 +1663,7 @@ function App() {
                         {n.type.startsWith("Summary::")
                           ? "SUMMARY"
                           : "RESOURCE"}
-                        　{n.repository}
+                        {n.repository && " / " + n.repository}
                       </small>
                       {n.type.startsWith("Summary::") && (
                         <>
@@ -1700,7 +1693,10 @@ function App() {
                         <p>先頭250件を表示中です。名前で絞り込めます。</p>
                       )}
                       {!n.type.startsWith("Summary::") && (
-                        <h2>{n.annotation?.label || n.logical_id}</h2>
+                        <h2>
+                          {tab === 1 && <ResourceIcon type={n.type} />}
+                          {n.annotation?.label || n.logical_id}
+                        </h2>
                       )}
                       {n.annotation?.label && <code>{n.logical_id}</code>}
                       {n.annotation?.note && (
@@ -1805,7 +1801,7 @@ function App() {
                       {!n.type.startsWith("Summary::") && (
                         <>
                           {" "}
-                          <h3>定義元</h3>
+                          <h3>{tab === 1 && <ListIcon name="file" />}定義元</h3>
                           <code>
                             {n.source.template}:{n.source.line ?? "?"}
                           </code>
@@ -1882,7 +1878,9 @@ function App() {
                           ))}
                         </details>
                       )}
-                      <h3>接続と根拠</h3>
+                      <h3>
+                        {tab === 1 && <ListIcon name="links" />}接続と根拠
+                      </h3>
                       {lines
                         .filter((x) => [x.a, x.b].includes(n.id))
                         .map((x, i) => {
@@ -1891,8 +1889,18 @@ function App() {
                             <button
                               className="rel"
                               key={i}
-                              onClick={() => pick(dest)}
+                              onClick={() => {
+                                if (
+                                  tab === 1 &&
+                                  !rows.some((row) => row.id === dest)
+                                )
+                                  setListFilter(noFilter);
+                                pick(dest);
+                              }}
                             >
+                              {tab === 1 && subset?.nodes[dest] && (
+                                <ResourceIcon type={subset.nodes[dest].type} />
+                              )}
                               {x.a === n.id ? "→ 依存先" : "← 依存元"}{" "}
                               {subset?.nodes[dest]?.annotation?.label ||
                                 subset?.nodes[dest]?.logical_id ||
@@ -1905,6 +1913,8 @@ function App() {
                       {tab === 1 && (
                         <button
                           onClick={() => {
+                            pick(n.id);
+                            narrowBy("");
                             setDepth(4);
                             view(0);
                           }}
