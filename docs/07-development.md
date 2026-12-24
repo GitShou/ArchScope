@@ -1,11 +1,60 @@
 # ArchScope 開発規約 v0.4
 
-ルートの AGENTS.md と本規約に従う。機能の対応状況を変更するときは、[実装状況](11-status.md)の基準コミットと対象範囲、[検証記録](10-benchmarks.md)の試験条件、[開発計画](03-plan.md#improvements)の残作業を照合する。モック試験と実環境試験は区別する。
+[AGENTS.md](../AGENTS.md) と本規約に従う。仕様を変更するときは、同じ変更単位で[仕様書](02-spec.md)、[画面設計](04-screen-design.md)、[対応台帳](08-priority-s.md)、正解データと試験を更新する。[実装状況](11-status.md)の基準コミットと対象範囲、[検証記録](10-benchmarks.md)の試験条件、[開発計画](03-plan.md#improvements)の残作業も照合する。
 
-- src/archscope 配下で adapters、analyzers、model、investigation、views、api、cli を分離する。frontend にReact、tests/fixtures に合成入力・正解データ、docs に仕様を置く。
-- AIの担当は構造化した調査・関係候補の提案まで。描画は検証済みのモデルから行う。任意コマンド実行、対象コードの実行、AWS構成の変更は禁止する。
-- Python 3.12以上、型注釈、Ruff、mypyを採用。TypeScriptはstrict、ESLint、Prettierを使う。uv.lock と package-lock.json をコミットし、依存追加時は利用条件と配布可否を確認する。
-- main から短期の feat/、fix/、docs/ ブランチを作る。コミットは feat:、fix:、test:、docs: 等と変更目的を記載。タグは vMAJOR.MINOR.PATCH。保存形式には独立のschema_versionと移行試験を設ける。
-- CIではルートで uv sync --frozen、uv run ruff check .、uv run mypy src、uv run pytest を実行。frontend では npm ci、npm run lint、npm run typecheck、npm test、npm run build を実行できるようM1・P1で整備する。
-- 通常試験はモックと架空データのみ。実AWS試験は分離し明示した対象だけを扱う。構造化ログには実行ID、処理名、所要時間、件数、診断コードを記録し、認証情報・本文・生応答を含めない。
-- 仕様変更時は同じ変更単位で仕様書、画面設計、対応台帳、正解データと試験を更新する。変更に影響する試験結果と未検証範囲をレビューに添える。
+## 変更先を探す
+
+| 対象 | 主な実装 |
+|---|---|
+| CLI・Web の入口 | [cli.py](../src/archscope/cli.py)、[web.py](../src/archscope/web.py)。共通の解析処理は [analysis.py](../src/archscope/analysis.py) に置く |
+| 対象の探索・静的解析 | [workspace.py](../src/archscope/workspace.py)、[discover.py](../src/archscope/discover.py)、[adapters.py](../src/archscope/adapters.py) と言語別の解析処理 |
+| AWS 照合・AI 調査 | [reconciliation.py](../src/archscope/reconciliation.py)、[assist.py](../src/archscope/assist.py)、[investigate.py](../src/archscope/investigate.py) |
+| ジョブ・解析履歴 | [jobs.py](../src/archscope/jobs.py)、[history.py](../src/archscope/history.py) |
+| 画面・図の生成と編集 | [main.tsx](../frontend/src/main.tsx)、[viewModel.ts](../frontend/src/viewModel.ts)、[editModel.ts](../frontend/src/editModel.ts)、[position.ts](../frontend/src/position.ts) |
+| 共有範囲・単一 HTML | [share.ts](../frontend/src/share.ts)、[standalone.ts](../frontend/src/standalone.ts) |
+| 合成入力・回帰試験 | [Python](../tests)、[フロントエンド](../frontend/tests)、[24観点の確認箇所](12-review.md#review-551a7d7) |
+
+## 開発ルール
+
+- AI の担当は構造化した調査と関係候補の提案まで。描画と確定判定はツール側で行う。解析対象のコード、Terraform、AI が提案したコマンドを実行せず、AWS の構成を変更しない。
+- Python 3.12 以上、型注釈、Ruff、mypy を採用する。TypeScript は strict、ESLint、Prettier を使う。`uv.lock` と `frontend/package-lock.json` をコミットし、依存追加時は利用条件と配布可否を確認する。
+- `main` から短期の `feat/`、`fix/`、`docs/` ブランチを作る。コミットには `feat:`、`fix:`、`test:`、`docs:` 等と変更目的を記載する。タグは `vMAJOR.MINOR.PATCH`。保存形式には独立のスキーマ版と移行試験を設け、旧版・未知の版・破損時の挙動を確認する。
+- 構造化ログには実行 ID、処理名、所要時間、件数、診断コードを記録し、認証情報、入力本文、生応答を含めない。
+
+<a id="checks"></a>
+## 変更後の確認
+
+[CI の定義](../.github/workflows/test.yml)に沿った Windows PowerShell の実行例。通常試験では合成データとモックを使う。実 AWS の試験は分離し、明示した対象だけを扱う。初回の依存取得には通信が必要になる。
+
+リポジトリのルートで Python を検査する。
+
+```powershell
+uv sync --frozen --python 3.12
+uv run ruff check .
+uv run mypy src
+uv run pytest
+```
+
+フロントエンドの CI は Node.js 24 を使用する。次の例もルートから実行する。
+
+```powershell
+Push-Location frontend
+npm ci
+npm run lint
+npm run typecheck
+npm test
+npm run build
+Pop-Location
+```
+
+ローカル起動用のビルドと更新判定用の記録をまとめて作る場合は、依存を導入した後、ルートで `uv run --frozen python -m archscope.frontend` を実行する。[Windows のセットアップ](../README.md#windows-start)でもこの処理を行う。
+
+### ブラウザーでの動作確認
+
+Playwright を Node.js から読み込めて Edge が利用できる環境では、ビルド済みの画面で以下を実行できる。実行時に `HISTORY_PORT` は設定しない。`--smoke` で小さな合成例の操作・保存・再表示に限定する。
+
+```powershell
+node tools/ui-benchmark.cjs --smoke --assets src/archscope/static
+```
+
+レビューには、変更に関係する試験結果、実行条件と未検証範囲を添える。[検証記録の例](10-benchmarks.md#checks-551a7d7)のように、通常試験と実通信、操作確認と性能測定を区別する。
