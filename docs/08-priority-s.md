@@ -4,7 +4,9 @@
 
 Webの構成図、通常SVG・PNGに[AWS公式アイコン](https://aws.amazon.com/architecture/icons/)を同梱する。2026年7月版の抽出元URL・SHA256・再作成処理は tools/icons.py、使用する画像は frontend/src/icons.ts に置く。再作成はリポジトリ直下で `uv run python tools/icons.py <zipファイル>` を実行する。画像取得のための実行時通信はない。サービスの共通アイコンを使う型がある。
 
-Account、Region、VPC、AZ、Subnetを階層化する。アカウントやリージョンが不明なら枠には種類だけを表示する。S3とDynamoDBはVPC外、IAM・Route 53・CloudFrontはRegion外。複数サブネットの共通VPCを特定できた場合はその直下に1つだけ配置する。明示関連付けのあるIPv4デフォルトルートがIGW宛ならPublic、NAT Gateway宛ならPrivate。メインルートテーブルの継承や不明な経路は未分類。実際の外部到達性は判定しない。
+Account、Region、VPC、AZ、Subnet を階層化する。システムと AWS の Lv.3 は AWS Cloud 枠を使い、リージョンが不明なら Region 枠を省く。S3 と DynamoDB は VPC 外、Route 53 と CloudFront は Region 外。複数サブネットの共通 VPC を特定できた場合はその中の破線枠に1回だけ配置する。明示関連付けのある IPv4 デフォルトルートが IGW 宛なら Public、NAT Gateway 宛なら Private。メインルートテーブルの継承や不明な経路は未分類。実際の外部到達性は判定しない。
+
+Lv.3 では配置と主要経路を示し、SG、IAM、ルートテーブル、リスナー、ターゲットグループなどの個別設定は Lv.4 で確認する。システム図は外部システム、HTTP・DB 接続先、Kubernetes も含む。[画面での確認方法](04-screen-design.md#diagram-levels)を参照。
 
 ELKの階層・直角配線、交差削減、未接続ノードの整列を使用。通信線には解決済みのプロトコルとポートを表示する。密集図ではラベル重なりの余地がある。共有範囲を制限したSVG・PNGでは枠の固有名を除外する。CLIのGraphviz HTML、draw.ioは独自の簡易表現を維持。
 
@@ -19,7 +21,25 @@ ELKの階層・直角配線、交差削減、未接続ノードの整列を使�
 
 一覧取得は個々のサービスの内部構成やリソース間の通信関係を網羅しない。ログ本文、ユーザー属性、認証情報は保存しない。呼び出し上限・API失敗時は該当型を不完全とする。テストは tests/test_services.py でSDKのリクエスト型、レスポンス項目、ページング、親子型、エンジン振り分けを検証。
 
+<a id="stack-reads"></a>
+### CloudFormation の解析条件を取り込むときの API
+
+Web の「CFn 解析条件」ではデプロイ済みのスタックから解析用の値を読み取る。[操作手順と除外理由](04-screen-design.md#cfn-screen)を参照。以下は正常取得時の呼び出し内訳。
+
+| 操作 | 画面から要求する AWS API | 回数 |
+|---|---|---|
+| スタック一覧を取得・続きを取得 | STS GetCallerIdentity、CloudFormation ListStacks | 1ページにつき各1回 |
+| 設定を取得 | STS GetCallerIdentity、CloudFormation DescribeStacks と GetTemplateSummary | STS は操作ごとに1回、残りはスタックごとに各1回 |
+| 子スタックを再帰的に取得（既定で有効） | CloudFormation ListStackResources | 上記に加え、子のないスタックも含め各スタックのページ数分 |
+| 取得済み一覧の文字列検索、反映先変更による再照合、解析条件への反映、ローカル再解析 | なし | 0回 |
+
+「AWS・AI 設定」で保存した API 呼び出し上限（既定1,000回）を操作ごとに適用する。「設定を取得」では親子全体とページ送りで上限を共有する。例として、親1件と子2件で各スタックの一覧が1ページなら、設定取得は 1 ＋ 2 × 3 ＋ 3 ＝ 10 回。スタック名を直接入力した場合、事前の ListStacks は不要。
+
+スタック名の一覧取得に成功しても設定を読み取れない場合がある。DescribeStacks の失敗は対象スタックの警告、GetTemplateSummary の失敗は定義不足による値の除外、ListStackResources の失敗は子の列挙に関する警告として確認する。
+
 ## 3.3 自動照合
+
+ここでの照合は、設計上のリソースと AWS の取得結果を結び付けて差分を調べる操作。解析条件の取り込みとは目的と操作が異なる。
 
 Webで「AWS と設計を照合」を選び、プレビュー後に必要に応じてスタック名、Plan JSON、個別IDを設定する。CLIは `--stack 内部stack_id=デプロイ名` を繰り返し指定できる。内部stack_idは生成JSONのnodesで確認する。Planは `--plan-json plan.json` を指定する。Terraformは起動しない。Webでファイルを指定した場合はブラウザ内でplanned_valuesの非機密IDまたはARNだけを抽出する。
 
