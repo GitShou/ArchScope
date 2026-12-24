@@ -173,6 +173,7 @@ function transport(g: Graph, e: Graph["edges"][number]) {
   }
   return "";
 }
+import { bundleRoutes } from "./bundles";
 import { combine, positioner } from "./relations";
 function links(g: Graph, dep: boolean): Link[] {
   return [
@@ -281,6 +282,52 @@ function SystemIcon({ type }: { type: string }) {
   );
 }
 
+const sourceColor = "#39769e",
+  targetColor = "#9253a0";
+function DependencyBadge({
+  source,
+  target,
+}: {
+  source: boolean;
+  target: boolean;
+}) {
+  function badge(x: number, name: string, tone: string, fill: string) {
+    return (
+      <g transform={`translate(${x} -10)`}>
+        <rect width="56" height="20" rx="6" fill={fill} stroke={tone} />
+        <text
+          x="28"
+          y="14"
+          fontSize="12"
+          fontWeight="600"
+          textAnchor="middle"
+          fill={tone}
+        >
+          {name}
+        </text>
+      </g>
+    );
+  }
+  return (
+    <g pointerEvents="none">
+      {target && (
+        <rect
+          x="-4"
+          y="-4"
+          width="208"
+          height="94"
+          rx="10"
+          stroke={targetColor}
+          strokeWidth="1.5"
+          style={{ fill: "none" }}
+        />
+      )}
+      {source && badge(136, "依存元", sourceColor, "#eef7fc")}
+      {target && badge(source ? 8 : 136, "依存先", targetColor, "#fcf2ff")}
+    </g>
+  );
+}
+
 function Diagram({
   placement,
   depth,
@@ -299,8 +346,32 @@ function Diagram({
   lines: Link[];
 }) {
   const [base, set] = useState<Layout>();
-  const layout = position(base, lines, editor.pins);
-  const [drag, dragging] = useState<{ id: string; x: number; y: number }>();
+  const [drag, dragging] = useState<{
+    id: string;
+    x: number;
+    y: number;
+    origin: { x: number; y: number };
+    preview?: { x: number; y: number };
+  }>();
+  const layout = position(
+    base,
+    lines,
+    drag?.preview ? { ...editor.pins, [drag.id]: drag.preview } : editor.pins,
+  );
+  function dragPoint(e: React.PointerEvent<SVGGElement>, id: string) {
+    if (
+      !drag ||
+      drag.id !== id ||
+      !e.currentTarget.hasPointerCapture(e.pointerId)
+    )
+      return;
+    const m = e.currentTarget.ownerSVGElement?.getScreenCTM();
+    if (!m || Math.hypot(e.clientX - drag.x, e.clientY - drag.y) <= 4) return;
+    return {
+      x: drag.origin.x + (e.clientX - drag.x) / m.a,
+      y: drag.origin.y + (e.clientY - drag.y) / m.d,
+    };
+  }
 
   const [failed, fail] = useState(false);
   const indices = new Map(Object.keys(graph.nodes).map((id, i) => [id, i]));
@@ -344,6 +415,11 @@ function Diagram({
           : "配置を計算中…"}
       </p>
     );
+  const { branches, sources, targets, outlines } = bundleRoutes(
+    layout,
+    lines,
+    selected,
+  );
   const place = positioner(
     Object.values(layout.pos),
     layout.w - 20,
@@ -365,6 +441,23 @@ function Diagram({
           </marker>
         </defs>
         <Frames frames={layout.frames} physical={!!placement} />
+        {outlines.map((box, i) => (
+          <rect
+            key={i}
+            data-sources=""
+            x={box.x}
+            y={box.y}
+            width={box.w}
+            height={box.h}
+            rx="11"
+            fill="#388baf"
+            fillOpacity="0.06"
+            stroke="#5586a7"
+            strokeWidth="1.5"
+            strokeDasharray="5 4"
+            pointerEvents="none"
+          />
+        ))}
         {layout.paths.map((path, i) => {
           const line = lines[i];
           if (!line) return null;
@@ -378,21 +471,40 @@ function Diagram({
             placement && /^(転送|通信|データアクセス|イベント)$/.test(caption);
           const stroke =
             placement && line.label.includes("転送") ? "#1268bd" : color(line);
-          const { x, y } = compact ? path[0] : place(path, caption);
+          const branch = branches.get(i);
+          const trunk = branch?.trunk;
+          const hide = branch ? !trunk : compact;
+          const label = trunk
+            ? (compact ? "" : caption + " ") + "×" + trunk.count
+            : caption;
+          const { x, y } = hide ? path[0] : place(trunk?.arrow ?? path, label);
+          const draw = (points: typeof path, arrow: boolean) => (
+            <polyline
+              fill="none"
+              strokeDasharray={
+                line.conditional ? "2 4" : line.inferred ? "6 5" : undefined
+              }
+              stroke={stroke}
+              strokeWidth="2"
+              points={points.map((p) => p.x + "," + p.y).join(" ")}
+              markerEnd={arrow ? "url(#arr)" : undefined}
+            />
+          );
           return (
-            <g key={i} data-edge={i}>
-              <polyline
-                fill="none"
-                strokeDasharray={
-                  line.conditional ? "2 4" : line.inferred ? "6 5" : undefined
-                }
-                stroke={stroke}
-                strokeWidth="2"
-                points={path.map((p) => p.x + "," + p.y).join(" ")}
-                markerEnd="url(#arr)"
-              />
+            <g key={i} data-edge={i} data-count={trunk?.count}>
+              {draw(branch?.path ?? path, !branch)}
+              {trunk && draw(trunk.rail, false)}
+              {trunk && draw(trunk.arrow, true)}
+              {branch && (
+                <circle
+                  cx={branch.path[1].x}
+                  cy={branch.path[1].y}
+                  r="3"
+                  fill={stroke}
+                />
+              )}
               <text
-                display={compact ? "none" : undefined}
+                display={hide ? "none" : undefined}
                 x={x}
                 y={y}
                 stroke="white"
@@ -402,7 +514,7 @@ function Diagram({
                 fontSize="13"
                 fill={stroke}
               >
-                {caption}
+                {label}
               </text>
             </g>
           );
@@ -412,6 +524,16 @@ function Diagram({
           const n = graph.nodes[id];
           if (!n) return null;
           const service = n.type.split("::")[1] || "AWS";
+          const source = sources.has(id),
+            target = targets.has(id);
+          const border =
+            id === selected
+              ? "#05897c"
+              : target
+                ? targetColor
+                : source
+                  ? sourceColor
+                  : undefined;
           const changed = graph.comparison?.some(
             (d) =>
               d.node === id &&
@@ -432,6 +554,8 @@ function Diagram({
               key={id}
               opacity={n.state === "false" ? 0.48 : 1}
               data-index={indices.get(id)}
+              data-dependency-source={source ? "" : undefined}
+              data-dependency-target={target ? "" : undefined}
               role="button"
               aria-label={n.annotation?.label || n.logical_id}
               tabIndex={0}
@@ -444,18 +568,19 @@ function Diagram({
                 if (n.type.startsWith("Summary::")) return;
                 if (e.button !== 0) return;
                 e.currentTarget.setPointerCapture(e.pointerId);
-                dragging({ id, x: e.clientX, y: e.clientY });
+                dragging({ id, x: e.clientX, y: e.clientY, origin: p });
+              }}
+              onPointerMove={(e) => {
+                if (drag?.id !== id) return;
+                const preview = dragPoint(e, id);
+                if (preview || drag.preview) dragging({ ...drag, preview });
               }}
               onPointerCancel={() => dragging(undefined)}
+              onLostPointerCapture={() => dragging(undefined)}
               onPointerUp={(e) => {
+                const dest = dragPoint(e, id);
                 dragging(undefined);
-                if (!drag || drag.id !== id) return;
-                const m = e.currentTarget.ownerSVGElement?.getScreenCTM();
-                if (m && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4)
-                  editor.pin(id, {
-                    x: p.x + (e.clientX - drag.x) / m.a,
-                    y: p.y + (e.clientY - drag.y) / m.d,
-                  });
+                if (dest) editor.pin(id, dest);
               }}
               style={{
                 cursor: drag?.id === id ? "grabbing" : "grab",
@@ -471,11 +596,8 @@ function Diagram({
                     height="86"
                     rx="7"
                     stroke={
-                      id === selected
-                        ? "#05897c"
-                        : service === "AutoScaling"
-                          ? "#d37324"
-                          : "transparent"
+                      border ??
+                      (service === "AutoScaling" ? "#d37324" : "transparent")
                     }
                     strokeDasharray={
                       service === "AutoScaling" ? "5 4" : undefined
@@ -529,8 +651,8 @@ function Diagram({
                     width="200"
                     height="86"
                     rx="5"
-                    stroke={id === selected ? "#05897c" : "#c6d3df"}
-                    strokeWidth={id === selected ? 3 : 1}
+                    stroke={border ?? "#c6d3df"}
+                    strokeWidth={id === selected ? 3 : border ? 1.75 : 1}
                     fill={changed ? "#fff0d4" : "white"}
                   />
                   {icon(n.type) ? (
@@ -564,6 +686,9 @@ function Diagram({
                     {shortLabel(n.annotation?.label || n.logical_id)}
                   </text>
                 </>
+              )}
+              {(source || target) && (
+                <DependencyBadge source={source} target={target} />
               )}
             </g>
           );
@@ -1768,7 +1893,7 @@ function App() {
                               key={i}
                               onClick={() => pick(dest)}
                             >
-                              {x.a === n.id ? "→" : "←"}{" "}
+                              {x.a === n.id ? "→ 依存先" : "← 依存元"}{" "}
                               {subset?.nodes[dest]?.annotation?.label ||
                                 subset?.nodes[dest]?.logical_id ||
                                 short(dest)}

@@ -39,7 +39,8 @@ export async function downloadFigure(
   edges.forEach((group) => {
     if (!local)
       group.querySelector("text")!.textContent =
-        data.edges[Number(group.dataset.edge)].label;
+        data.edges[Number(group.dataset.edge)].label +
+        (group.dataset.count ? " ×" + group.dataset.count : "");
   });
   if (!local)
     svg.querySelectorAll<SVGGElement>("g[data-boundary]").forEach((group) => {
