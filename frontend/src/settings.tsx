@@ -96,6 +96,17 @@ export async function request<T>(
   return res.json();
 }
 let draft: Options | undefined;
+export async function stackConnections() {
+  const defaults = await request<Defaults>("defaults");
+  const active = draft ?? defaults.saved;
+  return [active, ...(active?.additional ?? [])].map((t) => ({
+    account: t?.account || "",
+    region: t?.region || defaults.region,
+    profile: t?.profile || "",
+    stacks: t?.stacks || {},
+  }));
+}
+
 export function Settings({
   cfn,
   busy,

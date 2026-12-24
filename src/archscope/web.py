@@ -31,6 +31,7 @@ from .investigate import Progress
 from .limits import Ledger
 from .projects import Catalog, Project, preferences
 from .providers import available, environment
+from .stack_inputs import StackPage, StackRequest, stack_inputs, stack_page
 
 
 class Review(BaseModel):
@@ -259,6 +260,11 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
+        if "/cfn/" in request.url.path:
+            return JSONResponse(
+                {"detail": "AWS接続先とスタック名の形式を確認してください"},
+                status_code=422,
+            )
         if request.url.path == "/api/projects":
             field = exc.errors()[0]["loc"]
             if field[-1] == "id":
@@ -466,6 +472,17 @@ def create_app(
                 ).fetchone()
                 item["decision"] = prior[0] if prior else "pending"
         return graph
+
+    @app.post("/api/cfn/stacks")
+    def list_stacks(target: StackPage):
+        return stack_page(target, saved().get("limit", 1000))
+
+    @app.post("/api/runs/{run_id}/cfn/inputs")
+    def import_stack(run_id: int, target: StackRequest):
+        root = read(run_id).get("cfn", {}).get(target.root)
+        if not root:
+            raise HTTPException(404, "対象テンプレートを選び直してください")
+        return stack_inputs(target, root["fields"], saved().get("limit", 1000))
 
     @app.put("/api/runs/{run_id}/review/{index}")
     def review(run_id: int, index: int, body: Review):

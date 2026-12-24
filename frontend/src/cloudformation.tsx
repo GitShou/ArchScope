@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { StackImport } from "./StackImport";
 export type Schema = Record<
   string,
   {
@@ -12,14 +13,21 @@ export type Schema = Record<
 >;
 export type Inputs = Record<
   string,
-  { region?: string; parameters: Record<string, string> }
+  {
+    region?: string;
+    stack_name?: string;
+    account_id?: string;
+    parameters: Record<string, string>;
+  }
 >;
 export function Parameters({
+  runId,
   schema,
   initial,
   close,
   apply,
 }: {
+  runId: number;
   schema: Schema;
   initial: Inputs;
   close: () => void;
@@ -27,10 +35,19 @@ export function Parameters({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [list, set] = useState<Inputs>(initial);
+  const [pending, setPending] = useState(false);
+  const [reset, resetForm] = useState(0);
   const [search, filter] = useState("");
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
+  const invalid = Object.values(list).some(
+    (item) =>
+      (item.account_id && !/^[0-9]{12}$/.test(item.account_id)) ||
+      (item.stack_name &&
+        !/^[a-zA-Z][a-zA-Z0-9-]{0,127}$/.test(item.stack_name)) ||
+      Object.keys(item.parameters).length > 200,
+  );
   return (
     <dialog className="settings" ref={dialog} onCancel={close}>
       <div className="heading">
@@ -44,6 +61,17 @@ export function Parameters({
         <p>
           機密情報は入力しないでください。指定はページ内で保持し、解決されたリソース名や設定は履歴に残ります。
         </p>
+        <StackImport
+          key={reset}
+          pending={setPending}
+          schema={schema}
+          runId={runId}
+          current={list}
+          apply={(id, next) => {
+            set((prev) => ({ ...prev, [id]: next }));
+            filter("");
+          }}
+        />
         <label>
           パラメータを検索
           <input
@@ -71,6 +99,42 @@ export function Parameters({
                   }
                 />
               </label>
+              <div className="pairs">
+                <label>
+                  解析スタック名
+                  <input
+                    placeholder="設定ファイルの指定を使用"
+                    value={item.stack_name ?? ""}
+                    onChange={(e) =>
+                      set({
+                        ...list,
+                        [id]: {
+                          ...item,
+                          stack_name: e.target.value || undefined,
+                        },
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  解析アカウントID
+                  <input
+                    placeholder="未指定"
+                    inputMode="numeric"
+                    maxLength={12}
+                    value={item.account_id ?? ""}
+                    onChange={(e) =>
+                      set({
+                        ...list,
+                        [id]: {
+                          ...item,
+                          account_id: e.target.value || undefined,
+                        },
+                      })
+                    }
+                  />
+                </label>
+              </div>
               {Object.entries(root.fields)
                 .filter(([name]) =>
                   name.toLowerCase().includes(search.toLowerCase()),
@@ -106,7 +170,9 @@ export function Parameters({
                               : "空文字を指定"}
                           </button>
                         )}
-                      {f.choices.length ? (
+                      {f.choices.length &&
+                      !f.type.startsWith("List<") &&
+                      f.type !== "CommaDelimitedList" ? (
                         <select
                           id={JSON.stringify([id, name])}
                           value={item.parameters[name] ?? ""}
@@ -143,8 +209,28 @@ export function Parameters({
         })}
       </fieldset>
       <div className="heading">
-        <button onClick={() => set({})}>指定をリセット</button>
-        <button className="primary" onClick={() => apply(list)}>
+        <button
+          onClick={() => {
+            set({});
+            setPending(false);
+            resetForm(reset + 1);
+          }}
+        >
+          指定をリセット
+        </button>
+        {pending && (
+          <small role="status">取得内容を反映するか取り消してください。</small>
+        )}
+        {invalid && (
+          <small role="alert">
+            アカウントは12桁、スタック名は英字始まりの英数字とハイフン、パラメータは200件以内です。
+          </small>
+        )}
+        <button
+          className="primary"
+          disabled={invalid || pending}
+          onClick={() => apply(list)}
+        >
           ローカル再解析
         </button>
       </div>

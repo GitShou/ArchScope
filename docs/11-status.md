@@ -120,6 +120,7 @@ S-1〜S-6 は[優先度S](08-priority-s.md)の3.1〜3.6に対応する。以下�
 
 | 機能 | 状況 |
 |---|---|
+| CloudFormation 実スタックからの解析条件取得（一覧・個別指定・除外・再解析） | 🔷 |
 | CloudFormation Stack Resources照合 | 🔷 |
 | ARN照合 | 🔷 |
 | Terraform Plan JSON連携 | ✅ |

@@ -314,3 +314,45 @@ header button:first-of-type {
 .night .download > summary {
   color: #69e0cf;
 }
+.settings .stack-import {
+  margin: 16px 0;
+  border: 1px solid #93b8c6;
+  border-radius: 10px;
+  padding: 14px;
+  overflow-wrap: anywhere;
+}
+.settings .stack-import summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.settings .stack-import fieldset {
+  background: transparent;
+  padding: 0;
+}
+.settings .stack-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 12px 0 0;
+}
+.settings .stack-preview {
+  border-top: 1px solid #93b8c6;
+  margin-top: 14px;
+}
+.settings .stack-preview dl {
+  max-height: 220px;
+  overflow: auto;
+  font-size: 13px;
+}
+.settings .stack-preview dl div {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid #93b8c655;
+}
+.settings .stack-preview dd {
+  margin: 0;
+  white-space: pre-wrap;
+}

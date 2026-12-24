@@ -36,6 +36,8 @@ class Target(BaseModel):
 class CfnInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     region: str = Field(default="", max_length=40)
+    stack_name: str | None = Field(default=None, pattern=r"^[a-zA-Z][a-zA-Z0-9-]{0,127}$")
+    account_id: str | None = Field(default=None, pattern=r"^[0-9]{12}$")
     parameters: dict[str, str] = Field(default_factory=dict, max_length=200)
 
 

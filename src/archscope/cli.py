@@ -99,7 +99,8 @@ def _analyze_single(base, settings, *, preview=False):
             ):
                 raise ValueError("root configuration")
             inputs[uid] = {
-                "stack_name": item.get("stack_name"),
+                "stack_name": custom.get("stack_name") or item.get("stack_name"),
+                "account_id": custom.get("account_id"),
                 "region": custom.get("region", item.get("region")),
                 "parameters": {**item.get("parameters", {}), **custom.get("parameters", {})},
             }

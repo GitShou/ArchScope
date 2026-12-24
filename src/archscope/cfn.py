@@ -84,22 +84,46 @@ def local_template(base, parent, url):
     return None
 
 
+def sensitive_parameter(name):
+    return bool(
+        re.search(
+            r"secret|password|passwd|token|privatekey|accesskey|apikey|credential",
+            name,
+            re.IGNORECASE,
+        )
+    )
+
+
+def supported_type(kind):
+    if not isinstance(kind, str):
+        return False
+    if kind in ("String", "Number", "CommaDelimitedList", "List<Number>"):
+        return True
+    scalar = kind[5:-1] if kind.startswith("List<") and kind.endswith(">") else kind
+    return bool(re.fullmatch(r"AWS::(?:EC2|Route53)::[A-Za-z0-9:]+", scalar))
+
+
+def valid_parameter(field, value):
+    if not isinstance(value, str) or len(value) > 1024 or not supported_type(field["type"]):
+        return False
+    is_list = field["type"] == "CommaDelimitedList" or field["type"].startswith("List<")
+    parts = [part.strip() for part in value.split(",")] if is_list else [value]
+    if field["choices"] and any(part not in field["choices"] for part in parts):
+        return False
+    if field["type"] in ("Number", "List<Number>"):
+        return all(re.fullmatch(r"-?\d+(?:\.\d+)?", part) for part in parts)
+    return True
+
+
 def descriptors(doc):
     result = {}
     for key, param in fields(fields(doc.root).get("Parameters")).items():
         d = fields(param)
-        if ("NoEcho" in d and str(d["NoEcho"].value).lower() != "false") or re.search(
-            r"secret|password|passwd|token|privatekey|accesskey|apikey|credential",
-            key,
-            re.IGNORECASE,
+        if ("NoEcho" in d and str(d["NoEcho"].value).lower() != "false") or sensitive_parameter(
+            key
         ):
             continue
-        if "Type" not in d or d["Type"].value not in (
-            "String",
-            "Number",
-            "CommaDelimitedList",
-            "List<Number>",
-        ):
+        if "Type" not in d or not supported_type(d["Type"].value):
             continue
         choices = d.get("AllowedValues")
         allowed = (
@@ -129,19 +153,26 @@ def evaluate(base, roots, inputs):
         if not isinstance(values, dict) or len(values) > 200:
             raise ValueError("parameters")
         for name, value in values.items():
-            if name not in params or not isinstance(value, str) or len(value) > 1024:
+            if name not in params or not valid_parameter(params[name], value):
                 raise ValueError("parameter")
-            if params[name]["choices"] and value not in params[name]["choices"]:
-                raise ValueError("choice")
-            if params[name]["type"] == "Number" and not re.fullmatch(r"-?\d+(?:\.\d+)?", value):
-                raise ValueError("number")
+        account = item.get("account_id")
+        if account is not None and (
+            not isinstance(account, str) or not re.fullmatch(r"[0-9]{12}", account)
+        ):
+            raise ValueError("account_id")
         name = item.get("stack_name")
         if name is not None and (
             not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,127}", name)
         ):
             raise ValueError("stack_name")
         configured.append(
-            replace(root, region=region, parameters=values, stack_name=name or root.stack_name)
+            replace(
+                root,
+                region=region,
+                account_id=account,
+                parameters=values,
+                stack_name=name or root.stack_name,
+            )
         )
         schema[root.id] = {
             "file": root.template.relative_to(base).as_posix(),

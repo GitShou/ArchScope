@@ -875,6 +875,7 @@ function App() {
       {projects && <Projects close={() => manage(false)} />}
       {dialog && g?.cfn && (
         <Parameters
+          runId={id}
           schema={g.cfn}
           initial={cfn}
           close={() => setDialog(false)}
