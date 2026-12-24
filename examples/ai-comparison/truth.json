@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "positive": [
+    [
+      "Task",
+      "Orders",
+      "PutItem"
+    ],
+    [
+      "Task",
+      "Orders",
+      "GetItem"
+    ],
+    [
+      "Task",
+      "Reports",
+      "GetObject"
+    ],
+    [
+      "Task",
+      "Events",
+      "SendMessage"
+    ]
+  ],
+  "negative": [
+    [
+      "Task",
+      "Reports",
+      "PutObject"
+    ]
+  ]
+}

@@ -1,0 +1,70 @@
+.settings .summary:has(.investigation-plan) {
+  max-height: min(62vh, 620px);
+}
+.investigation-plan,
+.investigation-history,
+.model-usage,
+.review {
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.investigation-history[open] {
+  max-height: 65vh;
+  overflow: auto;
+}
+.investigation-plan,
+.model-usage {
+  margin-block: 8px;
+}
+.plan-head,
+.review-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: center;
+}
+.plan-search {
+  display: block;
+  margin-block: 10px;
+}
+.plan-search input {
+  display: block;
+  margin-top: 4px;
+  width: min(100%, 490px);
+}
+.plan-row {
+  display: grid;
+  grid-template-columns: 6em minmax(0, 1fr);
+  gap: 10px;
+  padding-block: 8px;
+  border-top: 1px solid #8497ab60;
+}
+.plan-row strong {
+  font-weight: 600;
+}
+.investigation-plan summary,
+.model-usage summary,
+.investigation-history summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding-block: 5px;
+}
+.evidence-sites {
+  margin: 6px 0;
+  padding: 0 0 0 18px;
+  font-size: 13px;
+}
+.review h3 {
+  margin-bottom: 8px;
+}
+.review-conflict {
+  margin-block: 10px;
+  border-left: 3px solid #c9882c;
+  padding: 6px 10px;
+  background-color: #f3b44624;
+}
+.review label {
+  display: block;
+  max-width: 340px;
+}

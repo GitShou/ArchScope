@@ -99,6 +99,7 @@ def main(argv=None):
         result = analyze_project(
             args.repo.resolve(), args.config, preview=args.preview or args.ai == "assist"
         )
+        result.pop("_source_bindings", None)
         if args.review_relations and (args.preview or args.ai == "assist"):
             from .assist import with_review
 

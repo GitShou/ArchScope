@@ -4,7 +4,6 @@ import ast
 import hashlib
 import json
 import re
-from decimal import Decimal
 from threading import Event
 
 import boto3
@@ -12,6 +11,9 @@ from botocore.config import Config
 
 from .assist import prepare, validate
 from .aws import ERRORS
+from .investigation_models import InvestigationModels
+from .investigation_plan import MAX_AWS, add_inference, finish_plan, make_plan
+from .investigation_sources import inspect_related
 from .python_ops import OPS
 
 
@@ -40,6 +42,8 @@ def intent(text):
 
 
 def inspect_source(repo, row):
+    if row.get("related"):
+        return inspect_related(repo, row)
     file = row["file"]
     if isinstance(repo, dict):
         key, _, file = file.partition("/")
@@ -178,12 +182,16 @@ def observe(opts, kind, identity, progress):
 
 def investigate(data, opts, runtime, repo, progress):
     rows = data.pop("candidates", [])
+    report = data["investigation"] = make_plan(data, rows, opts.rounds, opts.focus)
+    for key in ("_source_bindings", "_issues", "_omitted"):
+        data.pop(key, None)
     proposals = prepare(rows)
     actions = {}
     for i, r in enumerate(rows):
         if not opts.focus or opts.focus in (r["from"], r["to"]):
             actions[f"e{i}"] = ("inspect_source", r)
     snap = data.get("inventory", {})
+    aws_targets = set()
     for i, row in enumerate(data.get("comparison", [])):
         kind = data["nodes"][row["node"]]["type"]
         if (
@@ -191,15 +199,53 @@ def investigate(data, opts, runtime, repo, progress):
             and row["status"] in ("present", "changed")
             and (not opts.focus or opts.focus == row["node"])
         ):
+            identity = row.get("id")
+            if not isinstance(identity, str) or not identity or (kind, identity) in aws_targets:
+                continue
+            if len(aws_targets) >= MAX_AWS:
+                report["omitted"] += 1
+                continue
+            aws_targets.add((kind, identity))
             actions[f"a{i}"] = (READS[kind][1], (kind, row["id"], row["node"]))
+            report["plan"].append(
+                {
+                    "id": f"a{i}",
+                    "action": READS[kind][1],
+                    "from": row["node"],
+                    "sites": [],
+                    "status": "planned",
+                }
+            )
     log = []
     observations = {}
-    data["investigation"] = {"history": log, "reason": "limit", "intent": intent(opts.instruction)}
+    report.update(history=log, reason="limit", intent=intent(opts.instruction))
+    plan = {step["id"]: step for step in report["plan"]}
     data["inferred"] = []
     usage = data["ai_usage"] = {"api_attempts": 0}
 
+    models = InvestigationModels(runtime)
+
+    def still_current(uid):
+        try:
+            return inspect_source(repo, actions[uid][1]) == observations[uid]
+        except (ValueError, OSError, KeyError, RecursionError, SyntaxError, TypeError, IndexError):
+            return False
+
     def finish(reason):
-        data["investigation"]["reason"] = reason
+        # Recheck accumulated observations on every exit, including a stop
+        # with no new proposals. Never revive a previously blocked item.
+        changed = set()
+        for uid in observations:
+            if uid.startswith("e") and (plan[uid]["status"] == "blocked" or not still_current(uid)):
+                plan[uid].update(status="blocked", reason="source_changed")
+                changed.add(uid)
+        if changed:
+            data["inferred"] = [x for x in data["inferred"] if x["evidence_id"] not in changed]
+            if reason in ("complete", "limit"):
+                reason = "source_changed"
+        if progress.cancel.is_set():
+            reason = "cancelled"
+        finish_plan(data, reason)
 
     try:
         if not actions:
@@ -214,8 +260,15 @@ def investigate(data, opts, runtime, repo, progress):
                 if k not in observations
                 and (k.startswith("e") or snap.get("calls", 0) + 2 <= opts.limit)
             }
+            for uid in actions:
+                if uid.startswith("a") and uid not in menu and uid not in observations:
+                    plan[uid].update(status="blocked", reason="api_limit")
             eligible = [p for p in proposals if p["evidence_ids"][0] in observations]
-            if not menu and not eligible and not observations:
+            if (
+                not menu
+                and not eligible
+                and any(s.get("reason") == "api_limit" for s in plan.values())
+            ):
                 return finish("api_limit")
             payload = {
                 "intent": intent(opts.instruction),
@@ -226,48 +279,64 @@ def investigate(data, opts, runtime, repo, progress):
             }
             prompt = (
                 'Plan the next AWS investigation step for the requested intent. Return only JSON {"action":"one available ID or stop","proposals":[]}. Choose one ID at a time, never repeat. Use only exact eligible proposals with supporting evidence. End when sufficient. '
+                + "\n"
                 + json.dumps(payload)
             )
             if len(prompt) > 24000:
                 return finish("input_limit")
-            if runtime.metered:
-                runtime.limit = Decimal(opts.budget_usd) - runtime.usage.estimated_usd
-            runtime.calls = 0
-            try:
-                reply = runtime.converse(
-                    modelId=runtime.model,
-                    plan=True,
-                    messages=[{"role": "user", "content": [{"text": prompt}]}],
-                    inferenceConfig={"maxTokens": 1024},
-                )
-            finally:
-                usage["api_attempts"] += runtime.calls
-                runtime.usage.report(usage, metered=runtime.metered)
+            reply = models.converse(
+                step + 1,
+                usage,
+                messages=[{"role": "user", "content": [{"text": prompt}]}],
+                inferenceConfig={"maxTokens": 1024},
+            )
             progress.check()
             decision = json.loads(reply["output"]["message"]["content"][0]["text"])
             if not isinstance(decision, dict) or set(decision) != {"action", "proposals"}:
                 raise ValueError
             key = decision["action"]
-            if key != "stop" and key not in menu:
+            if not isinstance(key, str) or (key != "stop" and key not in menu):
                 return finish("rejected")
             validated = validate({"proposals": decision["proposals"]}, eligible)
             for j in validated:
-                inferred = dict(rows[proposals.index(eligible[j])], assessment="inferred")
-                if inferred not in data["inferred"]:
-                    data["inferred"].append(inferred)
+                uid = eligible[j]["evidence_ids"][0]
+                row = actions[uid][1]
+                # Validation can happen several rounds after reading a file.
+                # Reject changed evidence, even when the model echoed it verbatim.
+                if not still_current(uid):
+                    plan[uid].update(status="blocked", reason="source_changed")
+                    return finish("source_changed")
+                add_inference(
+                    data, row, uid, observations[uid], models.model_for(step + 1), step + 1
+                )
             if key == "stop":
                 return finish("complete")
             method, target = actions[key]
             progress.stage = method
             if method == "inspect_source":
-                result = inspect_source(repo, target)
+                try:
+                    result = inspect_source(repo, target)
+                except (ValueError, OSError, KeyError, RecursionError, SyntaxError):
+                    plan[key].update(status="blocked", reason="source_changed")
+                    return finish("source_changed")
                 node = target["from"]
             else:
                 kind, identity, node = target
                 snap["calls"] += 2
                 result = observe(opts, kind, identity, progress)
             observations[key] = result
-            log.append({"round": step + 1, "action": method, "node": node, "result": result})
+            plan[key]["status"] = "checked"
+            log.append(
+                {
+                    "round": step + 1,
+                    "action": method,
+                    "node": node,
+                    "result": result,
+                    "model": models.model_for(step + 1),
+                    "id": key,
+                }
+            )
+        finish("limit")
 
     except InterruptedError:
         return finish("cancelled")

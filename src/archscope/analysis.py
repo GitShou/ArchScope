@@ -10,7 +10,7 @@ from .discover import discover, root_id
 
 
 def analyze_project(
-    base: Path, config: Path | None, *, preview: bool = False, cfn_inputs=None
+    base: Path, config: Path | None, *, preview: bool = False, cfn_inputs=None, source_map=None
 ) -> dict:
     settings = yaml.safe_load(config.read_text(encoding="utf-8-sig")) if config else {}
     if cfn_inputs and isinstance(settings, dict):
@@ -18,7 +18,7 @@ def analyze_project(
     if isinstance(settings, dict) and "repositories" in settings:
         from .workspace import workspace
 
-        return workspace(base, settings, analyze_single, preview)
+        return workspace(base, settings, analyze_single, preview, source_map=source_map)
     if config and isinstance(settings, dict) and "roots" not in settings:
         raise ValueError("roots")
     from .endpoints import correlate

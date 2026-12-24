@@ -113,3 +113,11 @@ WordPress・MoodleでPHPのComposer・名前空間・DI、DBラッパー、動�
 - [Terraform の静的評価](../src/archscope/tf_static.py)はブロック ID を保ち、展開先の匿名 ID と既知の接続の組を追加する。[個別表示](../frontend/src/instances.ts)だけで各カードに展開し、Plan も同じ ID の照合結果を選ぶ。
 - [アプリの照合](../src/archscope/integration.py)は、ローカルで作成した候補を結合し、根拠を持つ条件付きの辺を作る。ファイルと行はローカルで利用する。照合用の中間データは取り除く。
 - [ルール](../src/archscope/policies.py)と[経路](../src/archscope/routing.py)を分けて読み、[通信判定](../frontend/src/network.ts)で照合する。[SG](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html)では送信元の送信規則と宛先の受信規則を確認する。[ネットワーク ACL](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html)は異なるサブネット間の往復で番号順に照合する。[ルートテーブル](https://docs.aws.amazon.com/vpc/latest/userguide/subnet-route-tables.html)は明示関連を優先し、継承先が不明なら保留する。NAT、IGW、VPC エンドポイント、Transit Gateway、ピアリング、DNS は設定上の候補として一覧に載せる。
+
+## AI 自律調査の候補と履歴
+
+[候補の組み立て](../src/archscope/investigation_plan.py)では SDK 操作を優先し、同じ箇所に静的な確定結果があれば競合する推定を採用しない。ソースの候補は32件まで。照合後の AWS 読み取りは対象とするリソースを絞った後で型と物理 ID の組を重複排除し、最大32件に絞る。未解決一覧には判断できない診断も含め、表示上限と追加探索の打ち切りを区別する。
+
+[関連ファイルの調査](../src/archscope/investigation_sources.py)ではローカルの Python ハンドラーから一意にたどれる import、関数、クラスとメソッドを調べる。探索の上限は96ファイル、合計8 MiB、深さ6、候補あたり根拠20箇所。モデルには操作ごとの仮 ID と確認した件数などを渡す。APP 系の辺は条件付き関係の確認が有効な場合だけ候補に加える。各根拠は登録先と内容の同一性を再確認する。
+
+[調査の制御](../src/archscope/investigate.py)では各ラウンドで未実施の操作または停止を選び、過去に確認した候補との完全一致を検査する。モデル切替後も残りの操作・確認結果・ラウンドと予算を引き継ぐ。終了時に変更された根拠の推定を取り除く。1つの呼び出しに複数の宛先を提案した場合は競合として扱い、承認と他候補の却下を同じトランザクションに記録する。判定の再利用にラウンド番号や候補の表示順を使わない。

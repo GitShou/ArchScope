@@ -13,6 +13,7 @@ from .assist import prepare
 from .aws import ERRORS, collect, compare
 from .bedrock import enrich
 from .investigate import Progress, intent, investigate
+from .investigation_models import configure_switch, model_schedule
 from .limits import inventory
 from .providers import record, select
 from .reconciliation import record_coverage, resource_names, stack_ids, validate_bindings
@@ -70,6 +71,10 @@ class Options(Target):
     investigation: bool = False
     instruction: str = Field(default="", max_length=500)
     rounds: int = Field(default=5, ge=1, le=10)
+    switch_round: int = Field(default=0, ge=0, le=10, strict=True)
+    switch_model: str = Field(default="", max_length=2048)
+    switch_input_rate: str = Field(default="", max_length=64)
+    switch_output_rate: str = Field(default="", max_length=64)
     focus: str = ""
     auto_model: bool = False
     haiku: str = ""
@@ -95,6 +100,10 @@ class Options(Target):
                 raise HTTPException(422, "API上限を対象数以上に設定してください")
         if self.investigation and (not self.ai or self.additional):
             raise HTTPException(422, "自律調査ではAIを有効にして単一対象を指定してください")
+        if self.switch_round and (
+            not self.investigation or not 2 <= self.switch_round <= self.rounds
+        ):
+            raise HTTPException(422, "モデル切替は自律調査の2ラウンド目から最終ラウンドまでです")
         if self.ai:
             model = self.bedrock_model
             if self.auto_model:
@@ -114,7 +123,10 @@ class Options(Target):
                 }
             )
             try:
-                return select(effective, env)
+                runtime = select(effective, env)
+                if self.switch_round:
+                    configure_switch(runtime, effective, env)
+                return runtime
             except ValueError as exc:
                 raise HTTPException(
                     422, "この環境で許可されたAI接続先・モデル・単価・予算を確認してください"
@@ -133,6 +145,12 @@ def preview(data, opts, runtime):
         "requests": prepare(data.get("candidates", [])) if opts.ai else [],
         "diagnostics": len(data["diagnostics"]),
     }
+    if runtime and opts.investigation:
+        result["model_schedule"] = model_schedule(runtime)
+    if opts.investigation:
+        from .investigation_plan import make_plan
+
+        result["investigation"] = make_plan(data, data.get("candidates", []), opts.rounds)
     # Verification starts with an inventory preview. Bind every destination,
     # leaving only the later mapping, stacks, plan and focus choices out.
     execution = {

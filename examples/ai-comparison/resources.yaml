@@ -1,0 +1,17 @@
+Resources:
+  Orders:
+    Type: AWS::DynamoDB::Table
+  Reports:
+    Type: AWS::S3::Bucket
+  Events:
+    Type: AWS::SQS::Queue
+  Task:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.12
+      Handler: app.handler
+      Environment:
+        Variables:
+          TABLE: !Ref Orders
+          BUCKET: !Ref Reports
+          QUEUE: !Ref Events

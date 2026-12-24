@@ -44,6 +44,8 @@ def merge(target, part):
     ):
         if key in part:
             target[key].extend(part[key])
+    if "_source_bindings" in part:
+        target.setdefault("_source_bindings", []).extend(part["_source_bindings"])
     for group in ("cfn", "nested_templates"):
         if group in part:
             target.setdefault(group, {}).update(part[group])
@@ -66,7 +68,7 @@ def merge(target, part):
         meta["partial"] = True
 
 
-def workspace(base: Path, settings, analyze, preview, *, registered=None):
+def workspace(base: Path, settings, analyze, preview, *, registered=None, source_map=None):
     entries = settings["repositories"]
     if (
         set(settings) - {"project", "environment", "repositories", "cfn_inputs"}
@@ -96,6 +98,8 @@ def workspace(base: Path, settings, analyze, preview, *, registered=None):
             raise ValueError("external or overlapping repository")
         paths.add(directory)
         sources[name] = (directory, item)
+    if source_map is not None:
+        source_map.update({key: path for key, (path, _) in sources.items()})
     combined = None
     problems = []
     for name, (directory, item) in sorted(sources.items()):

@@ -95,12 +95,14 @@ def candidates(base, graph, operations, index=None):
 
 
 def prepare(rows):
+    from .investigation_sources import APP_OPERATIONS
+
     aliases = {}
     requests = []
     for i, row in enumerate(rows):
         for key in ("from", "to"):
             aliases.setdefault(row[key], f"n{len(aliases)}")
-        if row["operation"] not in {op[1] for op in OPS.values()} | REVIEW_OPS:
+        if row["operation"] not in {op[1] for op in OPS.values()} | REVIEW_OPS | APP_OPERATIONS:
             raise ValueError("invalid operation")
         requests.append(
             {

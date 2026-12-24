@@ -35,6 +35,7 @@ export type Link = {
   src?: string;
 };
 import type { Network } from "./network";
+import type { Investigation, ModelStats, Proposal } from "./investigation";
 export type Graph = {
   network?: Network;
   metadata?: { repository_roles?: Record<string, string[]> };
@@ -67,18 +68,10 @@ export type Graph = {
     unmanaged_candidates?: { type: string; id: string }[];
     items: { id: string; type: string; properties: Record<string, unknown> }[];
   };
-  investigation?: {
-    reason: string;
-    intent: string[];
-    history: {
-      round: number;
-      node: string;
-      action: string;
-      result: Record<string, unknown>;
-    }[];
-  };
+  investigation?: Investigation;
   operation_summary?: Record<string, number>;
   ai_usage?: {
+    models?: ModelStats[];
     provider?: string;
     model?: string;
     api_attempts: number;
@@ -90,15 +83,7 @@ export type Graph = {
     output_tokens?: number;
     mode: string;
   };
-  inferred?: {
-    review_edge?: string;
-    decision?: "approved" | "rejected" | "pending";
-    from: string;
-    to: string;
-    operation: string;
-    file: string;
-    line: number;
-  }[];
+  inferred?: Proposal[];
   comparison?: {
     via?: string;
     candidates?: string[];

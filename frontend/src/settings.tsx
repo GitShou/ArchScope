@@ -1,5 +1,19 @@
 import { planIds } from "./plan";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  actionText,
+  intentText,
+  InvestigationPlan,
+  ModelSchedule,
+} from "./InvestigationPanel";
+import {
+  previewExecution,
+  investigationTargets,
+  switchOff,
+  switchOptions,
+  type Plan,
+  type ScheduledModel,
+} from "./investigation";
 type Target = {
   account: string;
   region: string;
@@ -36,6 +50,10 @@ export type Options = {
   investigation: boolean;
   instruction: string;
   rounds: number;
+  switch_round: number;
+  switch_model: string;
+  switch_input_rate: string;
+  switch_output_rate: string;
   auto_model: boolean;
   haiku: string;
   sonnet: string;
@@ -58,7 +76,9 @@ type Preview = {
   intent: string[];
   nodes: Record<string, string>;
   endpoint: string | null;
-  requests: unknown[];
+  requests: { evidence_ids?: string[] }[];
+  investigation?: Plan;
+  model_schedule?: ScheduledModel[];
   diagnostics: number;
 };
 type Defaults = {
@@ -140,6 +160,7 @@ export function Settings({
     investigation: false,
     instruction: "",
     rounds: 5,
+    ...switchOff,
     auto_model: false,
     haiku: "",
     sonnet: "",
@@ -216,14 +237,17 @@ export function Settings({
             progress(
               p.cancelled
                 ? "中断要求済み"
-                : p.stage + (p.round ? " ・ " + p.round + " 回目" : ""),
+                : actionText(p.stage) +
+                    (p.round
+                      ? " ・ 第" + p.round + "回 / 最大" + o.rounds + "回"
+                      : ""),
             ),
           )
           .catch(() => {}),
       500,
     );
     return () => clearInterval(timer);
-  }, [busy]);
+  }, [busy, o.rounds]);
   function update(index: number, p: Partial<Target>) {
     set((prev) =>
       index === 0
@@ -269,7 +293,7 @@ export function Settings({
     checked("");
     setCheckError("");
     savedMessage("");
-    set({ ...o, ...p });
+    set({ ...o, ...p, ...switchOptions(o, p) });
     show(undefined);
     alert("");
   }
@@ -319,8 +343,14 @@ export function Settings({
     });
   }
   const needsPreview = (live || o.ai) && !preview;
-  const localOnly =
-    o.ai && o.mode === "local" && preview?.requests.length === 0;
+  const targets = useMemo(
+    () => investigationTargets(preview?.nodes ?? {}, preview?.investigation),
+    [preview],
+  );
+  const { requests, noActions, localOnly, options } = previewExecution(
+    o,
+    preview,
+  );
   useEffect(() => {
     if (preview || error || busy) {
       const panel = ref.current;
@@ -332,13 +362,22 @@ export function Settings({
     wait(true);
     alert("");
     try {
-      show(
-        await request<Preview>("preview", "POST", {
-          ...o,
-          cfn_inputs: cfn && Object.keys(cfn).length ? cfn : undefined,
-          mode: o.mode === "verify" ? "inventory" : o.mode,
-        }),
-      );
+      const next = await request<Preview>("preview", "POST", {
+        ...o,
+        cfn_inputs: cfn && Object.keys(cfn).length ? cfn : undefined,
+        mode: o.mode === "verify" ? "inventory" : o.mode,
+      });
+      if (
+        o.focus &&
+        !investigationTargets(next.nodes, next.investigation).has(o.focus)
+      ) {
+        set({ ...o, focus: "" });
+        alert(
+          "前回の調査対象が見つかりません。もう一度プレビューして対象を選び直してください。",
+        );
+        return;
+      }
+      show(next);
     } catch (e) {
       alert(String(e));
     } finally {
@@ -460,7 +499,7 @@ export function Settings({
               type="checkbox"
               checked={o.ai}
               onChange={(e) =>
-                patch({ ai: e.target.checked, investigation: false })
+                patch({ ai: e.target.checked, investigation: false, focus: "" })
               }
             />{" "}
             AI による補助解析
@@ -544,7 +583,8 @@ export function Settings({
                 checked={!!o.review_relations}
                 onChange={(e) => patch({ review_relations: e.target.checked })}
               />
-              条件付きIaC参照とPHPの動的接続も確認（SDK候補と合わせて先頭32件まで追加）
+              条件付きIaC参照とPHPの動的接続も確認
+              {o.investigation && "（アプリの配置・接続候補を含む）"}
             </label>
             <label className="inline">
               <input
@@ -563,8 +603,66 @@ export function Settings({
             {o.investigation && (
               <>
                 {field("rounds", "最大ラウンド数（1〜10）", "", true)}
+                {o.rounds === 1 && (
+                  <p>
+                    推定には根拠を確認した後のラウンドが必要です。1
+                    ラウンドでは調査だけを行います。
+                  </p>
+                )}
+                <label>
+                  調査中のモデル切替（任意）
+                  <select
+                    value={o.switch_round}
+                    onChange={(e) =>
+                      patch({ switch_round: Number(e.target.value) })
+                    }
+                  >
+                    <option value={0}>切り替えない</option>
+                    {Array.from(
+                      { length: Math.min(10, o.rounds) - 1 },
+                      (_, i) => (
+                        <option key={i} value={i + 2}>
+                          第{i + 2}ラウンドから切り替える
+                        </option>
+                      ),
+                    )}
+                  </select>
+                </label>
+                {o.switch_round > 0 && (
+                  <>
+                    <p>
+                      切替設定は今回の調査に使います。プロジェクトの保存対象には含まれません。
+                    </p>
+                    {field(
+                      "switch_model",
+                      "切替先モデル ID（" + providers[o.provider] + "）",
+                      "初回とは異なるモデル ID",
+                    )}
+                    {(o.provider === "bedrock" || o.provider === "openai") && (
+                      <>
+                        <div className="pairs">
+                          {field(
+                            "switch_input_rate",
+                            "切替後の入力 USD / 100万トークン",
+                            "",
+                            true,
+                          )}
+                          {field(
+                            "switch_output_rate",
+                            "切替後の出力 USD / 100万トークン",
+                            "",
+                            true,
+                          )}
+                        </div>
+                        <p>
+                          切替前後のモデルで実行予算と月額予算を共有します。切替後の単価も指定してください。
+                        </p>
+                      </>
+                    )}
+                  </>
+                )}
                 <p>
-                  Python・PHP・JS・TSの匿名化した操作情報と、照合済みAWSリソースの構成件数を使って再調査します。指示は端末内で分類し、原文は送信しません。
+                  コードや設定の候補は最大32件です。指示は端末内で分類し、指示の原文、ファイル名や入力本文は送信しません。
                 </p>
               </>
             )}
@@ -644,8 +742,9 @@ export function Settings({
             {check && <p role="status">{check}</p>}
             {checkError && <p role="alert">{checkError}</p>}
             <p>
-              対象は Python・PHP・JS・TS の未確定な SDK
-              操作です。候補がある場合に匿名IDと操作名を送ります。入力の全文は送信しません。
+              {o.investigation
+                ? "匿名IDと操作名、調査した箇所や構成の件数などを使います。"
+                : "Python・PHP・JS・TS の未確定な SDK 操作や、選択した関係候補の匿名IDと操作名を使います。"}
             </p>
           </>
         )}
@@ -653,7 +752,7 @@ export function Settings({
           <section className="summary">
             <b>送信前の確認</b>
             <p>
-              リソース {Object.keys(preview.nodes).length} 件 ・ 診断{" "}
+              構成リソース {Object.keys(preview.nodes).length} 件 ・ 診断{" "}
               {preview.diagnostics} 件
             </p>
             {o.mode === "verify" &&
@@ -742,10 +841,14 @@ export function Settings({
             {o.ai && (
               <>
                 <p>
-                  {providers[o.provider]}　{preview.model} ・{" "}
-                  {preview.intent.join(" / ")} ・ {preview.endpoint} ・ 候補{" "}
-                  {preview.requests.length} 件
+                  {providers[o.provider]}　
+                  {!preview.model_schedule?.length && preview.model} ・{" "}
+                  {intentText(preview.intent)} ・ {preview.endpoint} ・ 候補{" "}
+                  {requests.length} 件
                 </p>
+                {!!preview.model_schedule?.length && (
+                  <ModelSchedule rows={preview.model_schedule} />
+                )}
                 {o.investigation && (
                   <label>
                     調査対象
@@ -754,7 +857,7 @@ export function Settings({
                       onChange={(e) => set({ ...o, focus: e.target.value })}
                     >
                       <option value="">全候補</option>
-                      {Object.entries(preview.nodes).map(([id, label]) => (
+                      {Array.from(targets, ([id, label]) => (
                         <option key={id} value={id}>
                           {label} ・ {id.split("#")[0]}
                         </option>
@@ -762,11 +865,33 @@ export function Settings({
                     </select>
                   </label>
                 )}
-                {preview.requests.length ? (
-                  <pre>{JSON.stringify(preview.requests, null, 2)}</pre>
+                {o.investigation && preview.investigation && (
+                  <>
+                    {o.mode === "verify" && (
+                      <p>
+                        ここではコードと設定の計画を表示します。実行時に AWS
+                        と照合できた対象には、API
+                        上限内で追加の読み取り調査が入る場合があります。
+                      </p>
+                    )}
+                    <InvestigationPlan
+                      data={preview.investigation}
+                      target={o.focus}
+                      label={(id) => targets.get(id) || id}
+                      preview
+                    />
+                  </>
+                )}
+                {requests.length ? (
+                  <details open={!o.investigation}>
+                    <summary>
+                      匿名化した送信候補（{requests.length} 件）
+                    </summary>
+                    <pre>{JSON.stringify(requests, null, 2)}</pre>
+                  </details>
                 ) : (
                   <p>
-                    {o.investigation
+                    {o.investigation && o.mode === "verify"
                       ? "コード候補なし。照合済みの対応リソースがあれば調査します。"
                       : "候補がないため推論しません。"}
                   </p>
@@ -801,21 +926,25 @@ export function Settings({
               "確認中…"
             ) : needsPreview ? (
               "まずプレビューで対象を確認してください。外部への送信はありません。"
-            ) : localOnly ? (
+            ) : noActions || localOnly ? (
               <>
-                AI候補は0件です。ローカル解析のみ実行できます。
+                {noActions
+                  ? "調査候補は0件です。AI推論を行わず、調査対象がないことを履歴に記録します。"
+                  : "AI候補は0件です。ローカル解析のみ実行できます。"}
                 {!o.review_relations && (
                   <button
                     type="button"
                     onClick={() => patch({ review_relations: true })}
                   >
-                    条件付きIaC参照とPHPの動的接続を確認対象に追加
+                    条件付きの関係・動的接続も確認する
                   </button>
                 )}
               </>
+            ) : o.investigation && o.mode === "verify" && !requests.length ? (
+              "コード候補は0件です。AWSとの照合結果によってはAI推論を行います。"
             ) : o.ai ? (
               <>
-                AI候補 {preview?.requests.length}{" "}
+                AI候補 {requests.length}{" "}
                 件。送信内容を確認してから実行してください。
               </>
             ) : (
@@ -840,17 +969,8 @@ export function Settings({
             onClick={async () => {
               alert("");
               try {
-                await start(
-                  localOnly
-                    ? {
-                        ...o,
-                        ai: false,
-                        investigation: false,
-                        focus: "",
-                        review_relations: false,
-                      }
-                    : { ...o, preview_digest: preview?.preview_digest },
-                );
+                await start(options);
+                draft = { ...o, ...switchOff };
                 close();
               } catch (e) {
                 alert(String(e));
@@ -861,11 +981,13 @@ export function Settings({
               ? "解析中…"
               : localOnly
                 ? "AIなしで解析を実行"
-                : live || o.ai
-                  ? live
-                    ? "AWS を利用して実行"
-                    : providers[o.provider] + " で実行"
-                  : "ローカル解析を実行"}
+                : noActions && !live
+                  ? "推論せず調査結果を保存"
+                  : live || o.ai
+                    ? live
+                      ? "AWS を利用して実行"
+                      : providers[o.provider] + " で実行"
+                    : "ローカル解析を実行"}
           </button>
         )}
       </div>

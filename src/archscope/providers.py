@@ -179,7 +179,13 @@ class Adapter:
 
         schema = response_schema(plan)
         if self.provider == "mock":
-            text = json.dumps({"action": "stop", "proposals": []} if plan else {"proposals": []})
+            # Exercise explicitly configured model changes without granting
+            # mock access to AWS or manufacturing proposals in normal runs.
+            action = "stop"
+            if plan and getattr(self, "switch", None) and "\n" in prompt:
+                menu = json.loads(prompt.rsplit("\n", 1)[1]).get("available", {})
+                action = next((key for key in menu if key.startswith("e")), "stop")
+            text = json.dumps({"action": action, "proposals": []} if plan else {"proposals": []})
             tokens = {"input_tokens": 0, "output_tokens": 0}
         elif self.provider == "openai":
             text, tokens = openai_call(self, prompt, schema, inferenceConfig["maxTokens"])

@@ -18,7 +18,8 @@ def encode(graph: dict) -> str:
 
 
 def fingerprint(item: dict) -> str:
-    evidence = {key: value for key, value in item.items() if key != "decision"}
+    transient = {"decision", "conflict_resolved", "round", "evidence_id"}
+    evidence = {key: value for key, value in item.items() if key not in transient}
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
 
 
@@ -101,3 +102,26 @@ def _decorate(conn: sqlite3.Connection, scope: str, graph: dict) -> None:
         )
     for item, digest in zip(items, digests, strict=True):
         item["decision"] = decisions.get(digest, "pending")
+
+    groups: dict[str, list[dict]] = {}
+    for item in items:
+        if item.get("conflict"):
+            groups.setdefault(item["conflict"], []).append(item)
+    if not groups:
+        return
+    resolved = set()
+    for rows in groups.values():
+        done = (
+            all(row["decision"] != "pending" for row in rows)
+            and sum(row["decision"] == "approved" for row in rows) <= 1
+        )
+        for row in rows:
+            row["conflict_resolved"] = done
+            if done:
+                resolved.add(row["evidence_id"])
+    if report := graph.get("investigation"):
+        report["conflicts"] = sum(not rows[0]["conflict_resolved"] for rows in groups.values())
+        report["unresolved"] = [i for i in report["unresolved"] if i["id"] not in resolved]
+        for step in report["plan"]:
+            if step["id"] in resolved:
+                step.pop("reason", None)

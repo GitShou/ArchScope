@@ -44,6 +44,13 @@ import { bundleRoutes } from "./bundles";
 import { positioner } from "./relations";
 import { instanceGraph } from "./instances";
 import { usageText } from "./usage";
+import {
+  InvestigationHistory,
+  ModelUsage,
+  ReviewCard,
+  ReviewList,
+} from "./InvestigationPanel";
+import "./investigation.css";
 import type { Annotation, Graph, Link } from "./model";
 import { Projects } from "./projects";
 type Job = {
@@ -757,6 +764,13 @@ function App() {
     [g],
   );
   const skippedCodex = g?.diagnostics.find((d) => d.code === "CODEX_SKIPPED");
+  function resourceLabel(id: string) {
+    const node = g?.nodes[id];
+    const name = node?.logical_id || short(id);
+    return [node?.repository, node?.stack_id?.split("__").at(-1), name]
+      .filter(Boolean)
+      .join(" / ");
+  }
   const skippedApi = g?.diagnostics.some((d) =>
     ["BEDROCK_SKIPPED", "OPENAI_SKIPPED"].includes(d.code),
   );
@@ -1207,33 +1221,11 @@ function App() {
         g && (
           <>
             {g.investigation && (
-              <details className="usage">
-                <summary>
-                  AI調査履歴　{g.investigation.history.length} 操作 ・{" "}
-                  {
-                    (
-                      {
-                        complete: "完了",
-                        cancelled: "中断",
-                        limit: "ラウンド上限",
-                        rejected: "対象外または重複",
-                        error: "エラー",
-                        budget: "予算上限",
-                        no_targets: "対象なし",
-                        input_limit: "入力上限",
-                        api_limit: "AWS API 上限",
-                      } as Record<string, string>
-                    )[g.investigation.reason]
-                  }{" "}
-                  ・ {g.investigation.intent.join(" / ")}
-                </summary>
-                {g.investigation.history.map((h) => (
-                  <p key={h.round}>
-                    {h.round}　{short(h.node)}　{h.action}　
-                    {JSON.stringify(h.result)}
-                  </p>
-                ))}
-              </details>
+              <InvestigationHistory
+                key={id}
+                data={g.investigation}
+                label={resourceLabel}
+              />
             )}
             {g.ai_usage && (
               <div
@@ -1277,13 +1269,17 @@ function App() {
                   } as Record<string, string>
                 )[g.ai_usage.provider || ""] ||
                   "Bedrock " + (g.ai_usage.mode === "private" ? "VPC" : "標準")}
-                　{g.ai_usage.model} ・{" "}
-                {g.ai_usage.provider === "codex" ? "CLI" : "API"}{" "}
+                　
+                {g.ai_usage.models?.length
+                  ? g.ai_usage.models.map((m) => m.model).join(" → ")
+                  : g.ai_usage.model}{" "}
+                ・ {g.ai_usage.provider === "codex" ? "CLI" : "API"}{" "}
                 {g.ai_usage.api_attempts} 回 ・ 推定 {g.inferred?.length || 0}{" "}
                 件　
                 {usageText(g.ai_usage)}{" "}
                 {skippedApi &&
                   "補助解析を停止しました。診断を確認してください。"}
+                {g.ai_usage.models && <ModelUsage models={g.ai_usage.models} />}
               </div>
             )}
             <div
@@ -1830,34 +1826,15 @@ function App() {
                       )}
                       {g.inferred?.map((op, index) =>
                         op.from === n.id || op.to === n.id ? (
-                          <div className="review" key={index}>
-                            <h3>
-                              {op.review_edge
-                                ? "AI が確認した条件付き関係"
-                                : "AI 推定"}
-                              　{op.operation}
-                            </h3>
-                            <p>
-                              {short(op.from)} → {short(op.to)}
-                              <br />
-                              {op.file}:{op.line}
-                            </p>
-                            <label>
-                              判定　
-                              <select
-                                aria-label={"推定の判定 " + (index + 1)}
-                                value={op.decision || "pending"}
-                                disabled={saving || !!snapshot}
-                                onChange={(e) => review(index, e.target.value)}
-                              >
-                                <option value="pending">未確認</option>
-                                <option value="approved">
-                                  承認（推定のまま表示）
-                                </option>
-                                <option value="rejected">却下（非表示）</option>
-                              </select>
-                            </label>
-                          </div>
+                          <ReviewCard
+                            key={index}
+                            rows={g.inferred!}
+                            index={index}
+                            readOnly={!!snapshot}
+                            label={resourceLabel}
+                            saving={saving}
+                            review={review}
+                          />
                         ) : null,
                       )}
                       {relatedSettings.length > 0 && (
@@ -1989,23 +1966,15 @@ function App() {
                 )}
                 {tab === 5 ? (
                   g.inferred?.length ? (
-                    g.inferred.map((op, i) => (
-                      <button
-                        className="rel"
-                        key={i}
-                        onClick={() => openResource(op.from)}
-                      >
-                        <b>
-                          {op.decision === "approved"
-                            ? "承認"
-                            : op.decision === "rejected"
-                              ? "却下"
-                              : "未確認"}
-                        </b>
-                        　{short(op.from)} → {short(op.to)} ・ {op.operation}　
-                        {op.file}:{op.line}
-                      </button>
-                    ))
+                    <ReviewList
+                      key={id}
+                      rows={g.inferred}
+                      readOnly={!!snapshot}
+                      label={resourceLabel}
+                      saving={saving}
+                      review={review}
+                      openResource={openResource}
+                    />
                   ) : (
                     "この解析結果にAIの推定はありません。"
                   )

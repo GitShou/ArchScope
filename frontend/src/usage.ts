@@ -1,6 +1,7 @@
 import type { Graph } from "./model";
+import type { ModelStats } from "./investigation";
 
-export function usageText(usage: NonNullable<Graph["ai_usage"]>) {
+export function usageText(usage: NonNullable<Graph["ai_usage"]> | ModelStats) {
   const fields: string[] = [];
   const {
     usage_unknown,
@@ -18,7 +19,7 @@ export function usageText(usage: NonNullable<Graph["ai_usage"]>) {
   ) {
     fields.push(prefix + `入力 ${input_tokens} / 出力 ${output_tokens} tokens`);
   }
-  if (usage.cache_hit) fields.push("キャッシュ利用");
+  if ("cache_hit" in usage && usage.cache_hit) fields.push("キャッシュ利用");
   else if (estimated_usd && (!usage_unknown || Number(estimated_usd) > 0))
     fields.push(prefix + "推定 USD " + estimated_usd);
   if (reserved_usd && Number(reserved_usd) > 0)

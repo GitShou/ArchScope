@@ -61,6 +61,11 @@ const startupOperations = new Set([
 
 // Copy display fields explicitly. Do not serialize the input graph, settings or inventory.
 export function localGraph(g: Graph): Graph {
+  const groups = new Map<string, string>();
+  for (const row of g.inferred ?? []) {
+    if (row.conflict && !groups.has(row.conflict))
+      groups.set(row.conflict, "group-" + groups.size);
+  }
   const nodes = Object.fromEntries(
     Object.values(g.nodes).map((n) => {
       const expected = Object.fromEntries(
@@ -179,7 +184,19 @@ export function localGraph(g: Graph): Graph {
       comparison: statuses(t.comparison),
     })),
     inferred: g.inferred?.map(
-      ({ from, to, operation, file, line, decision, review_edge }) => ({
+      ({
+        from,
+        to,
+        operation,
+        file,
+        line,
+        decision,
+        review_edge,
+        confidence,
+        evidence_sites,
+        conflict,
+        conflict_resolved,
+      }) => ({
         from,
         to,
         operation,
@@ -187,6 +204,13 @@ export function localGraph(g: Graph): Graph {
         line,
         decision,
         review_edge: review_edge ? "review" : undefined,
+        confidence,
+        evidence_sites: evidence_sites?.map(({ file, line }) => ({
+          file,
+          line,
+        })),
+        conflict: conflict ? groups.get(conflict) : undefined,
+        conflict_resolved,
       }),
     ),
   };

@@ -79,7 +79,9 @@ def parse(base, roots, *, preview=False, cfn_inputs=None):
     result["code_operations"] = list(operations(base, graph, index))
     if preview:
         from .assist import candidates
+        from .investigation_sources import source_bindings
 
+        result["_source_bindings"] = source_bindings(graph, index)
         result["candidates"] = list(candidates(base, graph, result["code_operations"], index))
     return result
 
