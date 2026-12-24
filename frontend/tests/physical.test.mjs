@@ -176,8 +176,42 @@ test("shared subnets do not duplicate an ALB or place it in one AZ", async () =>
   );
   const view = await arrange(paths, [{ a: "lb", b: "web" }], true);
   assert.deepEqual(Object.keys(view.pos).sort(), ["lb", "web"]);
-  assert.ok(view.pos.lb.y < view.pos.web.y);
+  assert.ok(view.pos.lb.x + 200 < view.pos.web.x);
   assert.equal(view.paths.length, 1);
+});
+
+test("both physical views route the main path left to right across subnets", async () => {
+  const g = graph({
+    vpc: "EC2::VPC",
+    public: "EC2::Subnet",
+    app: "EC2::Subnet",
+    data: "EC2::Subnet",
+    lb: "ElasticLoadBalancingV2::LoadBalancer",
+    web: "EC2::Instance",
+    db: "RDS::DBInstance",
+    dbGroup: "RDS::DBSubnetGroup",
+  });
+  for (const id of ["public", "app", "data"]) ref(g, id, "vpc", "VpcId");
+  ref(g, "lb", "public", "Subnets/0");
+  ref(g, "web", "app", "SubnetId");
+  ref(g, "db", "dbGroup", "DBSubnetGroupName");
+  ref(g, "dbGroup", "data", "SubnetIds/0");
+  edge(g, "lb", "web");
+  edge(g, "web", "db", "DATA_ACCESS");
+  for (const scope of ["system", "aws"]) {
+    const display = physicalView(g, scope);
+    const lines = display.edges.map((e) => ({
+      a: e.source_id,
+      b: e.target_id,
+    }));
+    const view = await arrange(groups(display, g), lines, true);
+    assert.equal(view.frames.filter((f) => f.kind === "Subnet").length, 3);
+    assert.equal(view.paths.length, 2);
+    for (const [i, { a, b }] of lines.entries()) {
+      assert.ok(view.pos[a].x + 200 < view.pos[b].x);
+      assert.ok(view.paths[i][0].x < view.paths[i].at(-1).x);
+    }
+  }
 });
 
 test("network-only diagrams retain boundaries without falling back to configuration cards", async () => {
@@ -268,6 +302,9 @@ test("system keeps external and on-premises paths outside AWS without configurat
     true,
   );
   assert.equal(view.paths.length, 4);
+  assert.ok(view.pos.office.x < view.pos.web.x);
+  assert.ok(view.pos.web.x < view.pos.api.x);
+  assert.ok(view.pos.api.x < view.pos.svc.x);
   assert.deepEqual(
     Object.keys(view.pos).sort(),
     Object.keys(system.nodes).sort(),

@@ -8,7 +8,6 @@ type Frame = Pos & {
   id: string;
   kind: string;
   label: string;
-  captionBelow?: boolean;
   w: number;
   h: number;
 };
@@ -237,14 +236,14 @@ export async function arrange(
     id: "root",
     layoutOptions: {
       "elk.algorithm": "layered",
-      "elk.direction": physical ? "DOWN" : "RIGHT",
+      "elk.direction": "RIGHT",
       ...(physical
         ? { "elk.layered.nodePlacement.bk.fixedAlignment": "BALANCED" }
         : {}),
       "elk.hierarchyHandling": "INCLUDE_CHILDREN",
       "elk.edgeRouting": "ORTHOGONAL",
       "elk.spacing.nodeNode": "52",
-      "elk.layered.spacing.nodeNodeBetweenLayers": physical ? "60" : "140",
+      "elk.layered.spacing.nodeNodeBetweenLayers": "140",
       "elk.layered.crossingMinimization.strategy": "LAYER_SWEEP",
     },
     children: [],
@@ -269,9 +268,7 @@ export async function arrange(
               ? "[top=40,left=18,bottom=16,right=18]"
               : "[top=52,left=26,bottom=26,right=26]",
             "elk.spacing.nodeNode": "44",
-            "elk.layered.spacing.nodeNodeBetweenLayers": physical
-              ? "60"
-              : "132",
+            "elk.layered.spacing.nodeNodeBetweenLayers": "132",
           },
         };
         parent.children!.push(group);
@@ -296,27 +293,11 @@ export async function arrange(
   }
   const endpoints = new Set(connections.flatMap((e) => [e.a, e.b]));
   const tiled = new Map<string, ElkNode[]>();
-  const incoming = new Set(connections.map((e) => e.b));
-  const outgoing = new Set(connections.map((e) => e.a));
-  const captionBelow = new Set<string>();
   function pack(parent: ElkNode) {
     const free = (parent.children || []).filter(
       (n) => !n.children && !endpoints.has(n.id),
     );
     for (const child of parent.children || []) if (child.children) pack(child);
-    // Keep incoming arrows clear of the label on a destination subnet.
-    if (
-      physical &&
-      ["Subnet", "Subnets", "Public", "Private"].includes(
-        meta.get(parent.id)?.[0] || "",
-      ) &&
-      parent.children?.some((n) => incoming.has(n.id)) &&
-      !parent.children.some((n) => outgoing.has(n.id))
-    ) {
-      captionBelow.add(parent.id);
-      parent.layoutOptions!["elk.padding"] =
-        "[top=16,left=18,bottom=40,right=18]";
-    }
     if (free.length < 4) return;
     const id = "grid:" + parent.id;
     tiled.set(id, free);
@@ -344,7 +325,6 @@ export async function arrange(
           id: child.id,
           kind: tag[0],
           label: tag[1],
-          captionBelow: captionBelow.has(child.id),
           w: child.width!,
           h: child.height!,
         });
@@ -430,7 +410,7 @@ export function Frames({
             {!captions && icons[f.kind] && (
               <image
                 x={f.x}
-                y={f.captionBelow ? f.y + f.h - 32 : f.y}
+                y={f.y}
                 width="32"
                 height="32"
                 href={icons[f.kind]}
@@ -442,7 +422,7 @@ export function Frames({
                 strokeWidth={physical ? 4 : undefined}
                 paintOrder="stroke"
                 x={f.x + (physical && !icons[f.kind] ? 10 : 40)}
-                y={f.y + (f.captionBelow ? f.h - 10 : 22)}
+                y={f.y + 22}
                 fontSize="13"
                 fontWeight="600"
                 fill={stroke[f.kind] || "#43546a"}
