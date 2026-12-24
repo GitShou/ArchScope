@@ -31,6 +31,26 @@ class CheckLogs(logging.Handler):
             self.leaked = True
 
 
+def sample_inventory(account, region, profile, limit, **kwargs):
+    """The mock sits above boto3 so an unexpected real session still fails the test."""
+    assert (account, region, profile) == ("123456789012", "ap-northeast-1", "changed")
+    kind = "AWS::S3::Bucket"
+    function = "AWS::Lambda::Function"
+    return {
+        "account": account,
+        "region": region,
+        "source": "live",
+        "timestamp": "2026-01-01T01:23:45Z",
+        "calls": 2,
+        "coverage": {kind: "complete", function: "complete", "AWS::SQS::Queue": "partial"},
+        "items": [
+            {"type": kind, "id": "archscope-sample-files", "properties": {}},
+            {"type": function, "id": "archscope-test-worker", "properties": {"MemorySize": 512}},
+        ],
+        "registrations": [],
+    }
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workflow", action="store_true", help="exercise source and history navigation")
@@ -42,6 +62,7 @@ if __name__ == "__main__":
     with (
         TemporaryDirectory() as temp,
         patch("boto3.Session", side_effect=AssertionError("AWS")) as aws,
+        patch("archscope.cloud.collect", side_effect=sample_inventory) as inventory,
     ):
         repo = Path(temp).resolve()
         os.environ["LOCALAPPDATA"] = temp
@@ -59,10 +80,15 @@ if __name__ == "__main__":
             """Resources:
    Files:
      Type: AWS::S3::Bucket
+     Properties:
+       BucketName: archscope-sample-files
    Queue:
      Type: AWS::SQS::Queue
    App:
      Type: AWS::Lambda::Function
+     Properties:
+       FunctionName: archscope-test-worker
+       MemorySize: 256
    BucketPolicy:
      Type: AWS::S3::BucketPolicy
      Properties:
@@ -105,11 +131,14 @@ if __name__ == "__main__":
                         *(["--baseline"] if args.baseline else []),
                     ],
                     check=False,
-                    timeout=150 if args.workflow else 90,
+                    timeout=150,
                 )
             finally:
                 server.should_exit = True
                 th.join(5)
         assert not audit.leaked, "unexpected private value in logs"
         assert not aws.called
+        if result.returncode == 0:
+            # Alpha's initial run and reanalysis, then beta's opted-in reanalysis.
+            assert inventory.call_count == (0 if args.workflow else 3), inventory.call_count
         sys.exit(result.returncode)

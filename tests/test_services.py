@@ -34,15 +34,28 @@ def test_every_collector_matches_sdk():
             if key != ".":
                 assert {key, *attrs} <= row.members.keys()
             incoming, outgoing = pagination(service, method)
-            assert incoming in op.input_shape.members
+            if incoming:
+                assert incoming in op.input_shape.members
+            else:
+                assert method in {"list_domain_names", "list_resources_for_web_acl"}
 
             def page(**params):
                 validate_parameters(params, op.input_shape)
                 value = "sample" if key == "." else {key: "sample"}
+                if method == "list_schedules":
+                    value.update(
+                        GroupName="default",
+                        Arn="arn:aws:scheduler:ap-northeast-1:111111111111:schedule/default/sample",
+                    )
+                if service == "wafv2" and key != ".":
+                    value.update(
+                        Name="sample",
+                        ARN="arn:aws:wafv2:ap-northeast-1:111111111111:regional/webacl/sample/sample",
+                    )
                 if field == "Reservations":
                     value = {"Instances": [value]}
                 payload = {field.split(".")[-1]: [] if incoming in params else [value]}
-                if incoming not in params:
+                if incoming and incoming not in params:
                     payload[outgoing] = "next"
                 return {"DistributionList": payload} if service == "cloudfront" else payload
 
@@ -51,6 +64,54 @@ def test_every_collector_matches_sdk():
         for svc, m, f, k, a in SOURCES.values():
             if svc == service:
                 register(m, f, k, a)
+
+        def detail(name, response):
+            model_op = model.operation_model(name)
+
+            def run(**params):
+                validate_parameters(params, model_op.input_shape)
+                assert set(response) <= model_op.output_shape.members.keys()
+                return response
+
+            setattr(api, xform_name(name), run)
+
+        if service == "stepfunctions":
+            detail("DescribeStateMachine", {"stateMachineArn": "sample"})
+        if service == "opensearch":
+            detail("DescribeDomains", {"DomainStatusList": [{"DomainName": "sample"}]})
+        if service == "opensearchserverless":
+            detail("BatchGetCollection", {"collectionDetails": [{"id": "sample"}]})
+        if service == "wafv2":
+            for typ in ("WebACL", "RuleGroup", "IPSet"):
+                detail(
+                    "Get" + typ,
+                    {
+                        typ: {
+                            "Name": "sample",
+                            "Id": "sample",
+                            "ARN": "arn:aws:wafv2:ap-northeast-1:111111111111:regional/webacl/sample/sample",
+                        }
+                    },
+                )
+        if service == "scheduler":
+            detail(
+                "GetSchedule",
+                {"Arn": "arn:aws:scheduler:ap-northeast-1:111111111111:schedule/default/sample"},
+            )
+        if service == "rds":
+            detail("DescribeDBProxyTargets", {"Targets": []})
+        if service == "elbv2":
+            detail("DescribeListeners", {"Listeners": []})
+        if service == "cognito-idp":
+            detail("ListIdentityProviders", {"Providers": []})
+        if service == "iam":
+            detail("ListAttachedRolePolicies", {"AttachedPolicies": []})
+        if service == "route53":
+            detail("ListResourceRecordSets", {"ResourceRecordSets": [], "IsTruncated": False})
+        if service == "lambda":
+            detail("ListEventSourceMappings", {"EventSourceMappings": []})
+        if service == "eks":
+            detail("DescribeCluster", {"cluster": {"name": "sample"}})
         if service == "sts":
             api.get_caller_identity.return_value = {"Account": ACCOUNT}
         if service == "ecs":
@@ -71,6 +132,13 @@ def test_every_collector_matches_sdk():
     assert {k: v for k, v in snap["coverage"].items() if v != "complete"} == {}
     assert {row["type"] for row in snap["items"]} == set(SOURCES)
     assert "FARGATE" in str(snap)
+    assert len(SOURCES) == 65
+    assert not snap["failures"]
+    nodes = {r["type"]: {"type": r["type"]} for r in snap["items"]}
+    assert all(
+        r["status"] == "present"
+        for r in compare(nodes, snap, {r["type"]: r["id"] for r in snap["items"]})
+    )
 
 
 def test_docdb_and_valkey():

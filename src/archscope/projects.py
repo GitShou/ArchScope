@@ -588,7 +588,7 @@ class Catalog:
             if expected != scope:
                 raise HTTPException(409, "プロジェクトが変更されました。再起動してください")
             # Existing databases may not have opened a diagram yet.
-            for table in ("diagram_actions", "diagrams"):
+            for table in ("diagram_actions", "diagrams", "analysis_jobs"):
                 if c.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
                 ).fetchone():
@@ -728,6 +728,79 @@ def preference_values(opts: Options, env: str) -> dict:
     return data
 
 
+def active_aws(scope: str, data: dict) -> dict | None:
+    """Only a registered, explicitly enabled primary target is eligible."""
+    if (
+        not scope.startswith(project_scope.REGISTERED_PREFIX)
+        or data.get("verify_on_run") is not True
+    ):
+        return None
+    try:
+        primary = AwsSettings.from_saved(data)
+        limits = Options.model_validate(
+            {k: data[k] for k in ("limit", "cache_minutes") if k in data}
+        )
+    except ValueError:
+        return None
+    return {
+        **primary.model_dump(exclude={"enabled"}),
+        "limit": limits.limit,
+        "cache_minutes": limits.cache_minutes,
+    }
+
+
+def saved_run(scope: str, values: dict, request: Options, env: str):
+    """Resolve exactly the values shown in this tab, without inheriting per-run overrides."""
+    allowed = {"use_saved", "settings_revision", "cfn_inputs"}
+    if request.verify_on_run is True:
+        allowed.update({"verify_on_run", "preview_digest"})
+    if request.model_fields_set - allowed:
+        raise HTTPException(422, "保存済み設定と個別の実行条件は併用できません")
+    if request.settings_revision != settings_revision(scope, values):
+        raise HTTPException(409, "設定が変更されました。画面を更新してください")
+    target = {}
+    if request.verify_on_run:
+        active = active_aws(scope, values)
+        if not active:
+            raise HTTPException(409, "照合先が無効です。設定を確認してください")
+        target = {**active, "mode": "verify", "preview_digest": request.preview_digest}
+    # An older UI never displayed a verification destination. Do not upgrade
+    # a legacy use_saved request to a live acquisition.
+    inputs = {**target, "cfn_inputs": request.cfn_inputs}
+    base = Options.model_validate(inputs)
+    if values.get("ai_enabled") is not True:
+        return base, None, False
+    # A defective AI configuration must not change the AWS destination or
+    # trigger provider discovery. Keep only persistent model parameters.
+    try:
+        fields = {
+            "provider",
+            "ai_timeout",
+            "codex_model",
+            "openai_model",
+            "input_rate",
+            "output_rate",
+            "budget_usd",
+            "monthly_usd",
+            "bedrock_profile",
+            "bedrock_region",
+            "bedrock_endpoint",
+            "bedrock_model",
+            "bedrock_count_tokens",
+            "auto_model",
+            "haiku",
+            "sonnet",
+            "opus",
+        }
+        provider = {k: values[k] for k in fields if k in values}
+        if not provider.get("provider"):
+            raise ValueError("provider")
+        opts = Options.model_validate({**inputs, **provider, "ai": True})
+        return opts, opts.check(env), False
+    except (ValueError, HTTPException):
+        return base, None, True
+
+
 def preferences(app, db, scope, env, begin_write, *, on_disable=None):
     with closing(sqlite3.connect(db)) as c, c:
         c.execute("CREATE TABLE IF NOT EXISTS preferences(scope TEXT PRIMARY KEY,content TEXT)")
@@ -761,6 +834,10 @@ def preferences(app, db, scope, env, begin_write, *, on_disable=None):
             store_settings(c, scope, data)
         if on_disable and not data.get("mcp_enabled"):
             on_disable()
-        return {"saved": True, "settings_revision": settings_revision(scope, data)}
+        return {
+            "saved": True,
+            "settings_revision": settings_revision(scope, data),
+            "active_aws": active_aws(scope, data),
+        }
 
     return read

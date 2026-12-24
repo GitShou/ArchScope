@@ -56,6 +56,19 @@ test("local snapshot keeps only report fields and escapes script terminators", (
   assert.equal(saved.graph.comparison[0].status, "changed");
   assert.throws(() => renderHtml(saved, "</script>", "body{}"));
 });
+test("local and shared HTML carry only the approved partial flag", () => {
+  const partial = { ...graph, metadata: { ...graph.metadata, partial: true } };
+  assert.deepEqual(localGraph(partial).metadata, { partial: true });
+  for (const level of ["team", "external", "public"]) {
+    const data = sharedSnapshot(
+      project([node], [], level),
+      false,
+      partial.metadata.partial,
+    );
+    assert.deepEqual(data.graph.metadata, { partial: true });
+    assert(!renderHtml(data, "void 0", "body{}").includes(secret));
+  }
+});
 test("shared HTML uses only the approved projection and no local state", () => {
   for (const level of ["team", "external", "public"]) {
     const data = sharedSnapshot(project([node], [], level), false);

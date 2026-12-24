@@ -223,7 +223,9 @@ header button:first-of-type {
   position: absolute;
   top: 28px;
   right: 0;
-  width: 265px;
+  width: min(340px, 86vw);
+  max-height: min(72vh, 720px);
+  overflow: auto;
   height: auto;
   border: 1px solid #dce5ed;
   border-radius: 12px;
@@ -425,4 +427,49 @@ header button:first-of-type {
 .settings .stack-reasons {
   border-left: 3px solid #d29436;
   padding-left: 8px;
+}
+
+.active-aws {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1rem;
+  overflow-wrap: anywhere;
+}
+.active-aws button {
+  margin-left: auto;
+}
+
+.design-docs {
+  margin: 10px 0 0;
+  min-width: 0;
+  border: 1px solid #aac5c2;
+  border-radius: 8px;
+}
+.design-docs > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.design-docs details {
+  min-width: 0;
+  overflow: auto;
+}
+.design-docs pre {
+  max-height: 180px;
+  overflow: auto;
+}
+.design-docs label {
+  display: block;
+  margin: 6px 0;
+}
+.design-docs p[role="alert"] {
+  color: #bc403d;
+  white-space: normal;
+}
+.active-aws {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
 }

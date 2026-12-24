@@ -1,0 +1,131 @@
+.aws-difference,
+.aws-matches {
+  --ad-border: #d3e0ea;
+  --ad-surface: #f5f9fc;
+  --ad-brand: #076b66;
+  --ad-accent: #994815;
+  --ad-muted: #526a82;
+  overflow-wrap: anywhere;
+}
+.night :is(.aws-difference, .aws-matches) {
+  --ad-border: #39526a;
+  --ad-surface: #1b3044;
+  --ad-brand: #69e0cf;
+  --ad-accent: #ffc083;
+  --ad-muted: #b0c4d7;
+}
+.aws-difference {
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--ad-border);
+  line-height: 1.55;
+}
+.aws-counts {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.aws-counts button {
+  font-size: 13px;
+  padding: 7px 10px;
+}
+.aws-counts button[aria-pressed="true"] {
+  border-color: var(--ad-brand);
+  color: var(--ad-brand);
+  box-shadow: inset 0 -2px currentColor;
+}
+.aws-difference :is(p, summary) {
+  font-size: 13px;
+}
+.aws-difference details {
+  margin: 12px 0;
+}
+.aws-difference summary {
+  cursor: pointer;
+  color: var(--ad-brand);
+  font-weight: 600;
+}
+.aws-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(68px, 16%) minmax(0, 1fr);
+  align-items: stretch;
+  gap: 4px;
+  font-size: 13px;
+  margin: 8px 0;
+}
+.aws-pair > span {
+  text-align: center;
+  align-self: center;
+}
+.aws-heading {
+  text-align: center;
+}
+.aws-half {
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ad-border);
+  background: var(--ad-surface);
+}
+.aws-half button {
+  color: var(--ad-brand);
+  text-decoration: underline;
+  font-size: 14px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.aws-connector :is(b, span) {
+  display: block;
+}
+.aws-connector > span {
+  font-size: 1.6rem;
+  line-height: 1;
+}
+.aws-pair:is([data-result="changed"], [data-result="not_found"])
+  :is(b, .aws-connector) {
+  color: var(--ad-accent);
+}
+.aws-pair:is([data-result="unknown"], [data-result="unpaired"])
+  :is(b, .aws-connector) {
+  color: var(--ad-muted);
+}
+.aws-pair[data-result="changed"] .aws-half:last-child {
+  border-left: 3px solid var(--ad-accent);
+}
+.aws-console-link {
+  margin-top: 6px;
+}
+.aws-console-link a {
+  color: var(--ad-brand);
+  font-weight: 600;
+}
+.aws-console-link small {
+  display: block;
+  color: var(--ad-muted);
+}
+.aws-matches > div {
+  margin-bottom: 14px;
+}
+@media (max-width: 640px) {
+  .aws-difference .aws-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .aws-difference .aws-heading {
+    display: none;
+  }
+  .aws-connector > span {
+    display: inline-block;
+    transform: rotate(90deg);
+  }
+  .aws-pair .aws-half:first-child::before {
+    content: "IaC";
+    font-weight: 700;
+    display: block;
+  }
+  .aws-pair .aws-half:last-child::before {
+    content: "実 AWS";
+    font-weight: 700;
+    display: block;
+  }
+}

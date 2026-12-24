@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { request } from "./settings";
+import { mcpLaunch } from "./mcpLaunch";
 import type { DiagramVersion } from "./DiagramWorkspace";
 import type { DiagramOp } from "./diagramProposal";
 import type { Scene } from "./diagramScene";
@@ -23,6 +24,62 @@ type Props = {
   locked: (state?: SharePhase) => void;
   busy: boolean;
 };
+
+function LaunchExample() {
+  const [python, choose] = useState(false);
+  const [status, show] = useState("");
+  const port = typeof location === "undefined" ? "8765" : location.port || "80";
+  const command = mcpLaunch(port, python);
+  return (
+    <details className="mcp-launch">
+      <summary>MCP の起動例</summary>
+      <label>
+        導入方法
+        <select
+          aria-label="MCP の導入方法"
+          value={python ? "python" : "windows"}
+          onChange={(e) => {
+            choose(e.target.value === "python");
+            show("");
+          }}
+        >
+          <option value="windows">Windows 配布版</option>
+          <option value="python">Python ソース版</option>
+        </select>
+      </label>
+      {python ? (
+        <p>ArchScope を導入した Python 環境を指定してください。</p>
+      ) : (
+        <p>
+          未導入の場合は配布先で <code>.\ArchScopeSetup.exe --with-mcp</code>{" "}
+          を実行します。下記はコマンドプロンプト用の例です。クライアントには実際のパスと引数を指定してください。
+        </p>
+      )}
+      {command && (
+        <>
+          <code>{command}</code>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(command);
+                show("起動例をコピーしました。一時キーは含まれません。");
+              } catch {
+                show("コピーできません。起動例を選択してコピーしてください。");
+              }
+            }}
+          >
+            起動例をコピー
+          </button>
+        </>
+      )}
+      {status && <p role="status">{status}</p>}
+      <p>
+        自動でインストールや接続は行いません。共有後の「接続情報」で一時キーを確認できます。
+      </p>
+    </details>
+  );
+}
 
 export function DiagramSharing({
   before,
@@ -87,6 +144,7 @@ export function DiagramSharing({
       className={sharing ? "workspace-shared" : undefined}
     >
       <legend>エージェントに調整を依頼</legend>
+      <LaunchExample />
       <p>
         {sharing ? "共有範囲" : "共有する範囲"}　カード {nodes.length} 件（固定{" "}
         {nodes.filter((n) => n.fixed).length} 件）・範囲内の接続 {edges.length}{" "}
@@ -96,6 +154,7 @@ export function DiagramSharing({
       </p>
       {!sharing ? (
         <>
+          <p>MCP を導入せずに、手動で図の調整を続けられます。</p>
           <p>
             選択したカードの分類・位置・接続を仮IDで共有します。図の名前・役割名・注釈は渡しません。接続先が外部に情報を送信する場合があります。
           </p>
@@ -132,9 +191,6 @@ export function DiagramSharing({
                 選択したクライアントの環境変数 ARCHSCOPE_MCP_TOKEN
                 に一時キーを設定します。会話には貼り付けないでください。
               </p>
-              <code>
-                python -m archscope.diagram_mcp --port {location.port}
-              </code>
               <label>
                 一時キー
                 <input

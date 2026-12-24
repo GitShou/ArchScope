@@ -54,6 +54,17 @@ dialog.diagram-workspace {
 .workspace-grid fieldset label {
   display: block;
 }
+.mcp-launch select,
+.mcp-launch code {
+  display: block;
+  max-width: 100%;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+.mcp-launch code {
+  user-select: all;
+  white-space: pre-wrap;
+}
 .workspace-grid fieldset.workspace-shared {
   border-color: #198980;
   background-color: #1989800c;

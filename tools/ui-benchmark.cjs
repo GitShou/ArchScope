@@ -286,6 +286,26 @@ async function reopen(page, level, expected, forbidden = []) {
   if (!(await menu.evaluate((el) => el.open)))
     await menu.locator("summary").first().click();
   await page.getByLabel("出力範囲").selectOption(level);
+  const [drawing] = await Promise.all([
+    page.waitForEvent("download"),
+    menu.getByRole("button", { name: "DRAWIO", exact: true }).click(),
+  ]);
+  const xml = fs.readFileSync(await drawing.path(), "utf8");
+  await drawing.delete();
+  for (const value of forbidden)
+    assert.ok(!xml.includes(value), "Disclosure in shared draw.io");
+  const shape = await page.evaluate((data) => {
+    const parsed = new DOMParser().parseFromString(data, "application/xml");
+    const nodes = [...parsed.querySelectorAll('mxCell[vertex="1"][id^="n"]')];
+    const edges = [...parsed.querySelectorAll('mxCell[edge="1"]')];
+    const ids = new Set(nodes.map(n => n.id));
+    return {
+      vertices:nodes.length,
+      edges:edges.length,
+      valid:!parsed.querySelector("parsererror") && edges.every(e => ids.has(e.getAttribute("source")) && ids.has(e.getAttribute("target"))),
+    };
+  }, xml);
+  assert.deepEqual(shape,{vertices:expected,edges:await page.locator(".canvas svg g[data-edge]").count(),valid:true});
   const pending = page.waitForEvent("download");
   await menu.getByRole("button", { name: "HTML", exact: true }).click();
   const file = await pending;
@@ -328,6 +348,18 @@ async function reopen(page, level, expected, forbidden = []) {
         await page.locator(selector).getAttribute("transform"),
       );
       assert.equal(await offline.getByLabel(filterLabel).inputValue(), "flow");
+    } else {
+      const depth = offline.getByLabel("構成図の詳細度");
+      assert.equal(await depth.inputValue(), "4");
+      for (const value of ["1","2","3","4"]) {
+        await depth.selectOption(value);
+        await offline.locator(".canvas svg g[data-index]").first().waitFor();
+        const count = await offline.locator(".canvas svg g[data-index]").count();
+        assert.ok(count <= expected);
+        if (value === "4") assert.equal(count,expected);
+        const text = await offline.locator("#root").innerText();
+        for (const value of forbidden) assert.ok(!text.includes(value), "Disclosure in shared diagram");
+      }
     }
     assert.deepEqual(errors, []);
     return JSON.parse(match[1]);
@@ -441,7 +473,7 @@ async function smoke(browser, files) {
   assert.match(await menu.locator('option[value="3"]').innerText(), /部分/);
   assert.deepEqual(errors, []);
   console.log(
-    "Passed minimap, center, filter, direct dependencies, clear, drag, four HTML round trips and cancelled history refresh",
+    "Passed minimap, center, filter, direct dependencies, clear, drag, HTML round trips, four shared levels, draw.io XML and cancelled history refresh",
   );
   await page.close();
 }

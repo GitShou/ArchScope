@@ -24,8 +24,15 @@ def ensure_ui(dist: Path, *, force=False) -> None:
         return
     files = [p for p in (frontend / "src").rglob("*") if p.is_file()]
     files.extend(frontend / name for name in ("package.json", "package-lock.json", "tsconfig.json"))
-    inputs = digest(files, frontend)
     assets = [dist / "app.js", dist / "app.css"]
+    entry = frontend / "cli.mjs"
+    if entry.is_file():
+        files.append(entry)
+        assets.append(dist / "cliSnapshot.js")
+    policy = dist.parent / "share_policy.json"
+    if policy.is_file():
+        files.append(policy)
+    inputs = digest(files, frontend.parent)
     stamp = dist / "build.sha256"
     if (
         not force

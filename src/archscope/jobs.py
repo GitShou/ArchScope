@@ -7,6 +7,7 @@ import secrets
 import sqlite3
 import sys
 from collections import OrderedDict
+from contextlib import ExitStack
 from contextvars import ContextVar
 from pathlib import Path
 from threading import Thread
@@ -16,9 +17,11 @@ from fastapi import HTTPException
 
 from .cloud import Options
 from .input_files import EXCLUDED_DIRS, MAX_FILE_BYTES, OMISSIONS, analysis_file
+from .job_journal import MAX_EVENTS, Journal, stage_name
 
 current: ContextVar = ContextVar("archscope_job", default=None)
 MAX_CACHE_BYTES = 64 * 1024 * 1024
+MAX_SYNTAX_BYTES = 16 * 1024 * 1024
 logger = logging.getLogger(__name__)
 _covered = ContextVar("archscope_cache_covered", default=False)
 
@@ -163,66 +166,169 @@ def file_facts(key, compute):
     return result
 
 
-def register(app, start) -> None:
+def register(app, start, *, journal: Journal, analysis_lock, inventory) -> None:
     facts: OrderedDict = OrderedDict()
     cache: OrderedDict = OrderedDict()
-    entries = {}
+    syntax: OrderedDict = OrderedDict()
+    entries: dict = {}
+    for prior in reversed(journal.history()):
+        if prior.status == "running":
+            # Owned by a worker in another process.
+            continue
+        state = {**prior.public(), "restored": True}
+        if prior.status == "cancelled":
+            state["resumable"] = journal.resumable(prior)
+        entries[prior.job] = (state, prior, None)
+
+    def sizes():
+        return {
+            "graphs": len(cache),
+            "bytes": sum(n for _, n in cache.copy().values()),
+            "limit_bytes": MAX_CACHE_BYTES,
+            "files": len(facts) + len(syntax),
+            "syntax_bytes": sum(map(len, syntax.copy().values())),
+            "syntax_limit_bytes": MAX_SYNTAX_BYTES,
+            "inventories": len(inventory),
+        }
+
+    @app.get("/api/cache")
+    def cache_info():
+        return sizes()
+
+    @app.delete("/api/cache")
+    def clear_cache():
+        if not analysis_lock.acquire(blocking=False):
+            raise HTTPException(409, "解析の終了後に削除してください")
+        try:
+            cache.clear()
+            facts.clear()
+            syntax.clear()
+            inventory.clear()
+            return sizes()
+        finally:
+            analysis_lock.release()
+
+    @app.get("/api/jobs/log")
+    def log():
+        return {"events": [event.public() for event in journal.history()]}
 
     @app.post("/api/jobs", status_code=202)
     def submit(options: Options | None = None):
         opts = options or Options()
         work, progress, release = start(opts)
         progress.facts = facts
+        progress.syntax = syntax
+        progress.syntax_seen = set()
         key = secrets.token_hex(12)
         state = {"job": key, "status": "running", "reused": 0, "analysed": 0}
-        entries[key] = (state, opts if progress.resumable else None, progress)
-        if len(entries) > 20:
+        retry = None
+        if progress.resumable:
+            # Never carry saved AI/AWS switches into a retry. CFn values may
+            # be sensitive and remain available only in this process.
+            retry = Options(mode=opts.mode, cfn_inputs=opts.cfn_inputs)
+        started = monotonic()
+        held = ExitStack()
+        try:
+            held.enter_context(journal.lease())
+            first = journal.start(
+                key,
+                retry.mode
+                if retry and not retry.cfn_inputs and retry.mode in ("local", "offline")
+                else None,
+            )
+        except BaseException as exc:
+            held.close()
+            release()
+            if isinstance(exc, (OSError, sqlite3.Error)):
+                raise HTTPException(503, "ジョブ記録を保存できませんでした") from exc
+            raise
+        entries[key] = (state, retry, progress)
+        if len(entries) > MAX_EVENTS:
             entries.pop(next(iter(entries)))
+
+        def event_for(result):
+            return first.model_copy(
+                update={
+                    **{
+                        k: state[k]
+                        for k in ("analysed", "reused", "iac_hits", "file_hits")
+                        if k in state
+                    },
+                    **result,
+                    "stage": stage_name(progress.stage),
+                    "duration_ms": round((monotonic() - started) * 1000),
+                }
+            )
+
+        def persist(conn, run, cancelled):
+            # Saving a run and completing its job are one transaction.
+            journal.update(
+                conn,
+                event_for(
+                    {"status": "cancelled" if cancelled else "completed", "run": run, "mode": None}
+                ),
+            )
+
+        progress.persist = persist
 
         def worker():
             token = current.set((state, cache, progress))
-            started = monotonic()
+            final = {}
             try:
                 result = work()
                 if result.get("cancelled"):
-                    state.update(status="cancelled", resumable=False, run=result["id"])
+                    final.update(status="cancelled", resumable=False, run=result["id"])
                 else:
-                    state.update(status="completed", run=result["id"])
+                    final.update(status="completed", run=result["id"])
             except InterruptedError:
-                state.update(status="cancelled", resumable=progress.resumable)
+                final.update(status="cancelled", resumable=progress.resumable)
             except HTTPException as exc:
-                state.update(status="failed", code=f"HTTP_{exc.status_code}", message=exc.detail)
+                final.update(status="failed", code=f"HTTP_{exc.status_code}", message=exc.detail)
             except sqlite3.Error:
-                state.update(
+                final.update(
                     status="failed",
                     code="DATABASE_ERROR",
                     message="データベースの空き容量と使用状況を確認してから再実行してください",
                 )
             except Exception:  # noqa: BLE001 - worker boundary, redact provider and parser errors
-                state.update(
+                final.update(
                     status="failed", code="JOB_FAILED", message="解析を完了できませんでした"
                 )
             finally:
                 current.reset(token)
-                release()
-                # Only record controlled fields, never the input, error body or paths.
-                event = {
-                    k: state[k]
-                    for k in ("job", "status", "code", "analysed", "reused")
-                    if k in state
-                }
-                event["stage"] = progress.stage
-                event["duration_ms"] = round((monotonic() - started) * 1000)
+                event = event_for({k: final[k] for k in ("status", "run", "code") if k in final})
+                try:
+                    if "run" not in final:
+                        journal.finish(event)
+                except (sqlite3.Error, HTTPException):
+                    final.update(
+                        status="failed",
+                        code="DATABASE_ERROR",
+                        message="ジョブ記録を保存できませんでした",
+                    )
+                    event = event_for({"status": "failed", "code": "DATABASE_ERROR"})
+                finally:
+                    # Drop any callbacks carrying the request or project context.
+                    progress.syntax_seen.clear()
+                    progress.persist = None
+                    progress.check_selection = None
+                    held.close()
+                    state.update(final)
+                    release()
                 logger.log(
                     logging.WARNING if state["status"] == "failed" else logging.INFO,
-                    json.dumps(event, ensure_ascii=False),
+                    json.dumps(event.public(), ensure_ascii=False),
                 )
 
         try:
             Thread(target=worker, daemon=True).start()
         except RuntimeError:
-            release()
-            del entries[key]
+            try:
+                journal.finish(event_for({"status": "failed", "code": "JOB_FAILED"}))
+            finally:
+                held.close()
+                release()
+                del entries[key]
             raise
         return {"job": key}
 
@@ -261,5 +367,9 @@ def register(app, start) -> None:
             raise HTTPException(409, "中断済みのジョブを選択してください")
         state, opts, _ = entry
         if not state.get("resumable"):
-            raise HTTPException(409, "外部接続は再プレビューしてください")
+            raise HTTPException(409, "実行条件を確認して再実行してください")
+        if state.get("restored"):
+            if not journal.resumable(opts):
+                raise HTTPException(409, "プロジェクトの変更後は再解析してください")
+            opts = Options(mode=opts.mode)
         return submit(opts)

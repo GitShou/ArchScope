@@ -50,6 +50,16 @@ class Loader(TemplateLoader):
         self.conditions = {}
         self.pseudo = {}
 
+    def _load_yaml(self, text, source):
+        from .iac_cache import template
+
+        return template("yaml", self.max_nodes, text, source, super()._load_yaml)
+
+    def _load_json(self, text, source):
+        from .iac_cache import template
+
+        return template("json", self.max_nodes, text, source, super()._load_json)
+
     def load(self, path, *, source_name=None):
         if path not in self.docs:
             doc = super().load(path, source_name=source_name)

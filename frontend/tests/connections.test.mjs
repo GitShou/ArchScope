@@ -4,6 +4,7 @@ import {
   changeProvider,
   connectionError,
   ordinaryRun,
+  analysisRequest,
   settingsOptions,
 } from "../src/settingsDraft.ts";
 
@@ -117,6 +118,66 @@ test("ordinary jobs bind the displayed settings version and never replay one-off
   assert.throws(() => ordinaryRun({ active_provider: "codex" }), /再読み込み/);
   assert.throws(
     () => ordinaryRun({ ...current, settings_revision: "bad" }),
+    /再読み込み/,
+  );
+});
+
+test("only the displayed project and input revision can request automatic verification", async () => {
+  const live = {
+    settings_revision: revision,
+    active_provider: "mock",
+    active_aws: {
+      account: "123456789012",
+      region: "ap-northeast-1",
+      profile: "my-role",
+      limit: 20,
+      cache_minutes: 5,
+    },
+    additional: [{ account: "secret" }],
+  };
+  const cfn = { stack: { parameters: { Environment: "test" } } };
+  let requests = 0;
+  const preview = async (body) => {
+    requests++;
+    assert.deepEqual(body, {
+      settings_revision: revision,
+      use_saved: true,
+      verify_on_run: true,
+      cfn_inputs: cfn,
+    });
+    return { preview_digest: "c".repeat(64) };
+  };
+  assert.deepEqual(await analysisRequest(live, true, cfn, preview), {
+    mode: "local",
+    ai: false,
+    cfn_inputs: cfn,
+  });
+  assert.deepEqual(
+    await analysisRequest(
+      { ...live, active_aws: null },
+      false,
+      undefined,
+      preview,
+    ),
+    { settings_revision: revision, use_saved: true },
+  );
+  assert.equal(requests, 0);
+  assert.deepEqual(await analysisRequest(live, false, cfn, preview), {
+    settings_revision: revision,
+    use_saved: true,
+    verify_on_run: true,
+    cfn_inputs: cfn,
+    preview_digest: "c".repeat(64),
+  });
+  assert.equal(requests, 1);
+  await assert.rejects(
+    analysisRequest(live, false, undefined, async () => ({
+      preview_digest: "",
+    })),
+    /照合前/,
+  );
+  assert.throws(
+    () => ordinaryRun({ active_aws: live.active_aws }),
     /再読み込み/,
   );
 });

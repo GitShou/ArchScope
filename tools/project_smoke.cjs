@@ -53,10 +53,18 @@ const root = "http://127.0.0.1:" + process.argv[2];
   const row = (id) => page.locator('.project-entry[aria-label="' + id + '"]');
   const cards = () => page.locator(".canvas g[data-index]");
   const waitCount = async (l, n) => {
-    const end = Date.now() + 5000;
-    while (Date.now() < end && (await l.count()) !== n)
+    // Layout can replace all SVG groups between frames. Require a stable
+    // result and assert that sample, not a separate asynchronous read.
+    const end = Date.now() + 10000;
+    let count,
+      stable = 0;
+    do {
+      count = await l.count();
+      stable = count === n ? stable + 1 : 0;
+      if (stable === 2) return;
       await page.waitForTimeout(90);
-    assert.equal(await l.count(), n);
+    } while (Date.now() < end);
+    assert.fail("expected stable count " + n + ", observed " + count);
   };
   const waitSave = () =>
     page.waitForResponse(
@@ -67,6 +75,109 @@ const root = "http://127.0.0.1:" + process.argv[2];
     );
   const first = () => button(/最初の解析/);
   const filter = () => button(/^絞り込み/).first();
+  async function checkOperations() {
+    const dialog = page.getByRole("dialog", { name: "プロジェクトの運用" });
+    const action = (name) => button(name, dialog);
+    const records = dialog
+      .getByRole("table", { name: "実行記録" })
+      .locator("tbody tr");
+    await page.route(
+      "**/p/beta/api/jobs/log",
+      async (route) => {
+        const response = await route.fetch();
+        const json = await response.json();
+        for (const event of json.events) event.message = forbidden[0];
+        await route.fulfill({ response, json });
+      },
+      { times: 1 },
+    );
+    await button("運用").click();
+    await waitCount(records, 2);
+    assert(!(await dialog.innerText()).includes(forbidden[0]));
+    const read = async () => {
+      const [download] = await Promise.all([
+        page.waitForEvent("download"),
+        action("診断 JSON を保存").click(),
+      ]);
+      assert.equal(download.suggestedFilename(), "archscope-diagnostics.json");
+      const raw = require("node:fs").readFileSync(
+        await download.path(),
+        "utf8",
+      );
+      inspect(raw);
+      assert.doesNotMatch(
+        raw,
+        /archscope-sample-files|123456789012|ap-northeast-1|changed|profile|registration/,
+      );
+      return JSON.parse(raw);
+    };
+    const before = await read();
+    assert(before.cache.graphs > 0);
+    assert.deepEqual(
+      before.events.map((e) => e.status),
+      ["completed", "completed"],
+    );
+    await action("キャッシュを削除").click();
+    await action("キャンセル").click();
+    await action("更新").click();
+    assert.deepEqual(await read(), before);
+    await action("キャッシュを削除").click();
+    const deleted = page.waitForResponse(
+      (r) =>
+        r.request().method() === "DELETE" &&
+        r.url().endsWith("/p/beta/api/cache") &&
+        r.ok(),
+    );
+    await action("削除する").click();
+    await deleted;
+    await dialog.getByText("キャッシュを削除しました。").waitFor();
+    assert(await action("キャッシュを削除").isDisabled());
+    await page.keyboard.press("Escape");
+    await page.reload();
+    await waitCount(label("解析履歴").locator("option"), 2);
+    await button("運用").click();
+    await waitCount(records, 2);
+    const after = await read();
+    for (const field of [
+      "graphs",
+      "bytes",
+      "files",
+      "syntax_bytes",
+      "inventories",
+    ])
+      assert.equal(after.cache[field], 0);
+    assert.deepEqual(after.events, before.events);
+    await action("閉じる").click();
+    console.log(
+      "diagnostic redaction, cache cancellation and deletion with retained history ok",
+    );
+  }
+  async function checkVerification() {
+    await button("AWS 照合").click();
+    const panel = page.getByRole("region", { name: "設計と実 AWS の差分図" });
+    await panel.getByText(/2026-01-01T01:23:45Z/).waitFor();
+    await button(/存在確認 1/, panel).click();
+    const link = page.getByRole("link", { name: "AWS コンソールで開く" });
+    const href =
+      "https://s3.console.aws.amazon.com/s3/buckets/archscope-sample-files?region=ap-northeast-1";
+    assert.equal(await link.getAttribute("href"), href);
+    assert.equal(await link.getAttribute("rel"), "noopener noreferrer");
+    assert.equal(await link.getAttribute("target"), "_blank");
+    await button(/Files/, panel).click();
+    await page
+      .locator(".app-tabs button.active")
+      .filter({ hasText: "構成図" })
+      .waitFor();
+    assert.equal(await link.getAttribute("href"), href);
+    await button("リソース一覧").click();
+    await page
+      .locator(".resource-table tbody tr")
+      .filter({ hasText: "Files" })
+      .first()
+      .click();
+    assert.equal(await link.getAttribute("href"), href);
+    await button("構成図").click();
+  }
   try {
     await open();
     await page.locator(".project-id input").fill("alpha");
@@ -107,9 +218,14 @@ const root = "http://127.0.0.1:" + process.argv[2];
       .waitFor();
     await button("閉じる").click();
     pending.resolve();
+    await page
+      .getByRole("region", { name: "通常の解析の AWS 照合先" })
+      .getByText(/123456789012 ・ ap-northeast-1 ・ changed/)
+      .waitFor();
     await first().click();
     await label("構成図の詳細度").selectOption("4");
     await waitCount(cards(), 4);
+    await checkVerification();
     console.log(
       "settings saved during initial history read, first analysis, 4 cards ok",
     );
@@ -166,6 +282,15 @@ const root = "http://127.0.0.1:" + process.argv[2];
     console.log(
       "scoped interruption, partial history and persistent job warning ok",
     );
+    await button("解析の内訳").click();
+    const guide = page.getByRole("dialog", { name: "解析の内訳" });
+    await guide.getByText("内蔵 AI と推定の判定", { exact: true }).waitFor();
+    await guide.getByText("図の調整と MCP", { exact: true }).waitFor();
+    await button("図の絞り込みを解除して Lv.2 へ", guide).click();
+    assert.equal(await label("構成図の種類").inputValue(), "0");
+    assert.equal(await label("構成図の詳細度").inputValue(), "2");
+    await label("構成図の詳細度").selectOption("4");
+    await waitCount(cards(), 4);
     const work = page.getByRole("dialog", { name: "図の調整" });
     const adjust = (name) => button(name, work);
     await button("図を調整").click();
@@ -203,6 +328,7 @@ const root = "http://127.0.0.1:" + process.argv[2];
     };
     // Private labels are saved on a different diagram. The local group draft
     // is deliberately discarded, so neither may be in a share or an export.
+    await label("作成依存を表示").check();
     await button("図を調整").click();
     await copyDiagram(forbidden[0]);
     await work.locator(".canvas g[data-index]").first().click();
@@ -210,6 +336,7 @@ const root = "http://127.0.0.1:" + process.argv[2];
     await label("この図での役割名").fill(forbidden[1]);
     await adjust("役割名を保存").click();
     await waitCount(work.locator('g[aria-label="PRIVATE_ROLE_MARKER"]'), 1);
+    await adjust(/一括出力に追加（0\/12）/).click();
     await chooseDiagram.selectOption("work");
     await waitCount(work.locator(".canvas g[data-index]"), 4);
     await adjust("全選択").click();
@@ -218,8 +345,83 @@ const root = "http://127.0.0.1:" + process.argv[2];
     await adjust("案を破棄").click();
     await adjust("閉じる").click();
     await page.locator(".download > summary").click();
+    const documents = page.getByRole("group", { name: "設計資料" });
+    async function exportPair(level) {
+      await button("この図を一括出力に追加", documents).click();
+      await documents.getByText(/追加時点の2枚/).waitFor();
+      await label("設計資料の用紙").selectOption("A3");
+      const [request, download] = await Promise.all([
+        page.waitForRequest(
+          (r) =>
+            r.method() === "POST" &&
+            r.url().endsWith("/p/alpha/api/runs/1/documents"),
+        ),
+        page.waitForEvent("download", { timeout: 18000 }),
+        button("4形式 ZIP", documents).click(),
+      ]);
+      const data = request.postDataJSON();
+      assert.equal(data.format, "zip");
+      assert.equal(data.level, level);
+      assert.equal(data.paper, "A3");
+      assert.equal(data.diagrams.length, 2);
+      const [saved, current] = data.diagrams;
+      assert(saved.saved.revision > 0 && saved.saved.diagram.startsWith("d-"));
+      assert(!current.saved);
+      for (const item of data.diagrams) {
+        assert.equal(item.nodes.length, 4);
+        assert(item.edges.length);
+        assert(
+          item.nodes.every((n) => Number.isFinite(n.x) && Number.isFinite(n.y)),
+        );
+      }
+      assert.equal(
+        download.suggestedFilename(),
+        "archscope-1-" + level + ".zip",
+      );
+      const bytes = require("node:fs").readFileSync(await download.path());
+      assert.equal(bytes.readUInt32LE(0), 0x04034b50);
+      for (const ext of ["xlsx", "docx", "pptx", "pdf"])
+        assert(bytes.includes("archscope." + ext));
+      if (level === "local") {
+        assert.equal(saved.title, forbidden[0]);
+        assert(saved.nodes.some((n) => n.name === forbidden[1]));
+        assert(!JSON.stringify(current).includes(forbidden[1]));
+        assert(
+          current.nodes.some((n) =>
+            n.changes?.some(
+              (c) =>
+                c.instance === "archscope-test-worker" &&
+                c.key === "MemorySize" &&
+                c.design === "256" &&
+                c.actual === "512",
+            ),
+          ),
+        );
+      } else {
+        const body = request.postData();
+        inspect(body);
+        assert.doesNotMatch(
+          body,
+          /archscope-test-worker|archscope-sample-files|MemorySize|123456789012|ap-northeast-1|"changes"|AWS コンソール/,
+        );
+        if (level !== "team")
+          assert.doesNotMatch(body, /"(Files|App|Queue|BucketPolicy)"/);
+      }
+    }
+    await exportPair("local");
     for (const mode of ["team", "external", "public"]) {
       await label("出力範囲").selectOption(mode);
+      assert.equal(await button("追加をすべて解除", documents).count(), 0);
+      await page.locator(".download > summary").click();
+      await button("図を調整").click();
+      await chooseDiagram.selectOption({ label: forbidden[0] });
+      await waitCount(work.locator('g[aria-label="PRIVATE_ROLE_MARKER"]'), 1);
+      await adjust(/一括出力に追加（0\/12）/).click();
+      await chooseDiagram.selectOption("work");
+      await waitCount(work.locator(".canvas g[data-index]"), 4);
+      await adjust("閉じる").click();
+      await page.locator(".download > summary").click();
+      await exportPair(mode);
       for (const format of ["JSON", "HTML"]) {
         const [file] = await Promise.all([
           page.waitForEvent("download"),
@@ -227,16 +429,68 @@ const root = "http://127.0.0.1:" + process.argv[2];
         ]);
         const body = require("node:fs").readFileSync(await file.path(), "utf8");
         assert.ok(body.length);
+        assert.ok(!body.includes("archscope-sample-files"));
+        assert.ok(
+          !body.includes(
+            "https://s3.console.aws.amazon.com/s3/buckets/archscope-sample-files",
+          ),
+        );
         inspect(body);
       }
     }
     await page.locator(".download > summary").click();
     console.log(
-      "private diagram, role and discarded draft excluded from shared JSON/HTML",
+      "private diagram, role and discarded draft excluded from shared JSON/HTML and paired design ZIP requests",
     );
     await label("構成図の詳細度").selectOption("2");
     await button("図を調整").click();
     await adjust("全選択").click();
+    const mcpRequests = [];
+    const observe = (request) => {
+      if (request.url().includes("/api/mcp/"))
+        mcpRequests.push(request.method());
+    };
+    page.on("request", observe);
+    // Keep the host clipboard untouched throughout the example checks.
+    await page.evaluate(() => {
+      let copied = "";
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          async writeText(text) {
+            copied = text;
+          },
+          async readText() {
+            return copied;
+          },
+        },
+      });
+    });
+    const example = work.getByText("MCP の起動例", { exact: true });
+    await example.click();
+    await work.getByText(/ArchScopeSetup\.exe --with-mcp/).waitFor();
+    const launch = label("MCP の導入方法");
+    for (const [choice, command] of [
+      ["windows", '"%LOCALAPPDATA%\\Programs\\ArchScope\\ArchScope-MCP.exe"'],
+      ["python", "python -m archscope.diagram_mcp"],
+    ]) {
+      await launch.selectOption(choice);
+      await adjust("起動例をコピー").click();
+      assert.equal(
+        await page.evaluate(() => navigator.clipboard.readText()),
+        command + " --port " + process.argv[2],
+      );
+    }
+    assert.equal(await label("MCP 一時キー").count(), 0);
+    assert.deepEqual(mcpRequests, []);
+    await example.click();
+    page.off("request", observe);
+    await page.evaluate(() => {
+      delete navigator.clipboard;
+    });
+    console.log(
+      "MCP launch examples copied without a key or automatic connection",
+    );
     async function connect() {
       await adjust("選択範囲を共有").click();
       await work.getByText("接続情報", { exact: true }).click();
@@ -417,6 +671,7 @@ const root = "http://127.0.0.1:" + process.argv[2];
       .first()
       .waitFor();
     await waitCount(cards(), 4);
+    await checkVerification();
     await button("図を調整").click();
     await copyDiagram("移行説明", "解析 #1 ・ 移行説明");
     await waitCount(roleCard, 1);
@@ -461,6 +716,47 @@ const root = "http://127.0.0.1:" + process.argv[2];
     await page.locator(".edits>summary").click();
     await Promise.all([waitSave(), button("まとめて非表示").click()]);
     await waitCount(cards(), 2);
+    // The list may still show hidden cards. Shared JSON/HTML must be exported
+    // from the diagram, not the list's scope or an unrelated tab's view.
+    const output = page.locator(".download");
+    const openOutput = async () => {
+      if ((await output.getAttribute("open")) === null)
+        await output.locator(":scope > summary").click();
+    };
+    for (const tab of ["リソース一覧", "診断"]) {
+      await button(tab).click();
+      if (tab === "リソース一覧") {
+        await label("名前・種類で検索").fill("Lambda");
+        await waitCount(page.locator(".resource-table tbody tr"), 1);
+      }
+      await openOutput();
+      await label("出力範囲").selectOption("team");
+      assert.equal(await button("JSON", output).count(), 0);
+      assert.equal(await button("HTML", output).count(), 0);
+      if (tab === "リソース一覧") {
+        await button("Excel", output).waitFor();
+        const list = JSON.parse(
+          await output.locator("pre").first().textContent(),
+        );
+        assert.deepEqual(
+          list.nodes.map((n) => n.name),
+          ["App"],
+        );
+      }
+      await button("構成図で共有範囲を確認", output).click();
+      await waitCount(cards(), 2);
+      await openOutput();
+      await button("JSON", output).waitFor();
+      await button("HTML", output).waitFor();
+      const shared = JSON.parse(
+        await output.locator("pre").first().textContent(),
+      );
+      assert.equal(shared.nodes.length, 2);
+      await output.locator(":scope > summary").click();
+    }
+    console.log(
+      "shared JSON and HTML require the diagram, Excel keeps list filters",
+    );
     await page.close();
     await open("/p/alpha/");
     await label("構成図の詳細度").selectOption("4");
@@ -497,9 +793,26 @@ const root = "http://127.0.0.1:" + process.argv[2];
     await button("複製", row("alpha")).click();
     await label("複製先のプロジェクト ID").fill("beta");
     await button("複製して開く").click();
-    await first().click();
+    await button("今回だけローカル解析").click();
     await label("構成図の詳細度").selectOption("4");
     await waitCount(cards(), 4);
+    assert.equal(await button("AWS 照合").count(), 0);
+    assert.equal(
+      await page.getByRole("link", { name: "AWS コンソールで開く" }).count(),
+      0,
+    );
+    await button(/解析を実行/)
+      .first()
+      .click();
+    await label("解析履歴")
+      .locator("option")
+      .nth(1)
+      .waitFor({ state: "attached" });
+    await checkVerification();
+    console.log(
+      "mocked AWS default, explicit local run, repeat verification and link isolation ok",
+    );
+    await checkOperations();
     await button("プロジェクト").click();
     await row("beta").waitFor();
     await label("プロジェクト設定ファイル").setInputFiles({

@@ -1,0 +1,80 @@
+.operations {
+  width: min(800px, 95vw);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid #8daac1;
+  border-radius: 16px;
+  color: inherit;
+  background: white;
+  line-height: 1.55;
+}
+.night .operations {
+  background: #162536;
+}
+.operations::backdrop {
+  background: #11284080;
+}
+.ops-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.ops-actions :is(h2, h3, p) {
+  margin: 0 auto 0 0;
+}
+.operations h3 {
+  font-size: 16px;
+}
+.operations dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.operations dl div {
+  flex: 1 1 auto;
+  background: #428dbe12;
+  padding: 10px 14px;
+  border-radius: 8px;
+}
+.operations dd {
+  margin: 0;
+  font-size: 13px;
+}
+.operations dd:first-of-type {
+  font-size: 18px;
+  font-weight: 600;
+}
+.operations button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.operations .ops-actions:has(h3) {
+  border-top: 1px solid #8daac161;
+  padding-top: 18px;
+  margin-top: 20px;
+}
+.ops-log {
+  max-height: 32vh;
+  overflow: auto;
+}
+.ops-log table {
+  font-size: 13px;
+  text-align: left;
+  width: 100%;
+  border-collapse: collapse;
+}
+.ops-log :is(th, td) {
+  padding: 7px;
+  white-space: nowrap;
+  border-bottom: 1px solid #8daac161;
+}
+.ops-log th {
+  position: sticky;
+  top: 0;
+  background: #e6eff9;
+}
+.night .ops-log th {
+  background: #223850;
+}

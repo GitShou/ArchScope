@@ -8,7 +8,6 @@ from template_diagram_generator.models import RootInput, TerraformInput
 from template_diagram_generator.publication import architecture_json, public_model
 from template_diagram_generator.resolver import ResolveError
 from template_diagram_generator.semantics import analyze
-from template_diagram_generator.terraform import resolve_terraform
 
 from .catalog import CATALOG, TYPES
 from .python_ops import calls
@@ -26,7 +25,9 @@ def parse(base, roots, *, preview=False, cfn_inputs=None):
         model, schema, mapped, loader = evaluate(base, cf, cfn_inputs or {})
         graphs.append(model)
     if tf:
-        graphs.append(resolve_terraform(tf, base))
+        from .iac_cache import TerraformResolver
+
+        graphs.append(TerraformResolver(base.resolve()).run(tf))
     graph = graphs[0]
     for extra in graphs[1:]:
         for name in ("resources", "references", "stacks"):
@@ -159,6 +160,18 @@ NAMES = {
     "CloudWatch::Alarm": ("AlarmName", "alarm_name"),
     "EKS::Cluster": ("Name", "name"),
     "ECR::Repository": ("RepositoryName", "name"),
+    "StepFunctions::StateMachine": ("StateMachineName", "name"),
+    "OpenSearchService::Domain": ("DomainName", "domain_name"),
+    "OpenSearchServerless::Collection": ("Name", "name"),
+    "SSM::Parameter": ("Name", "name"),
+    "SSM::Document": ("Name", "name"),
+    "SSM::Association": ("AssociationName", "association_name"),
+    "WAFv2::WebACL": ("Name", "name"),
+    "WAFv2::RuleGroup": ("Name", "name"),
+    "WAFv2::IPSet": ("Name", "name"),
+    "WAFv2::WebACLAssociation": ("ResourceArn", "resource_arn"),
+    "Scheduler::Schedule": ("Name", "name"),
+    "Scheduler::ScheduleGroup": ("Name", "name"),
 }
 
 
@@ -215,10 +228,19 @@ def enrich_nodes(graph, result):
         names = NAMES.get(kind[5:])
         if names:
             identity = literal(*names)
-            if isinstance(identity, str) and identity:
+            if kind == "AWS::Scheduler::Schedule" and isinstance(identity, str):
+                group = literal("GroupName", "group_name")
+                # An unresolved group reference must not bind a same-name default schedule.
+                if group is None and not any(
+                    r.evaluated_properties.property(k) for k in ("GroupName", "group_name")
+                ):
+                    group = "default"
+                identity = f"{group}/{identity}" if isinstance(group, str) and group else None
+            if isinstance(identity, str) and identity and "{{resolve:" not in identity:
                 node["physical_name"] = identity
         for field in (
             *CATALOG.get(kind, {}).get("fields", []),
+            *CATALOG.get(kind, {}).get("extra", []),
             "Port",
             "Protocol",
             "DestinationCidrBlock",
@@ -235,6 +257,10 @@ def enrich_nodes(graph, result):
                 "NumCacheNodes": "num_cache_nodes",
                 "MemorySize": "memory_size",
             }.get(field, alias)
+            if kind == "AWS::StepFunctions::StateMachine":
+                cfn = {"name": "StateMachineName", "type": "StateMachineType"}.get(field, cfn)
+            if field == "IPAddressVersion":
+                alias = "ip_address_version"
             value = literal(cfn, alias)
-            if value is not None:
+            if value is not None and "{{resolve:" not in str(value):
                 node.setdefault("expected", {})[field] = value

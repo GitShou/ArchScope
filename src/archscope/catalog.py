@@ -24,13 +24,17 @@ SOURCES = {
 
 
 def pagination(service, method):
+    if method in {"list_domain_names", "list_resources_for_web_acl"}:
+        return None, None
+    if service == "wafv2":
+        return "NextMarker", "NextMarker"
     if service in {"rds", "docdb", "iam"} or (
         service == "elasticache" and method != "describe_serverless_caches"
     ):
         return "Marker", "Marker"
     if service in {"elbv2", "lambda", "route53", "efs", "cloudfront"}:
         return "Marker", "NextMarker"
-    if service in {"logs", "ecs", "ecr", "eks"}:
+    if service in {"logs", "ecs", "ecr", "eks", "stepfunctions", "opensearchserverless"}:
         return "nextToken", "nextToken"
     return {
         "apigateway": ("position", "position"),

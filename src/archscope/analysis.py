@@ -172,7 +172,7 @@ def _analyze_single(base, settings, *, preview=False):
     result["nodes"].update(ci)
     result["edges"].extend(edges)
     result["diagnostics"].extend(warnings)
-    if warnings:
+    if warnings or any(d.get("code") == "INVALID_RESOURCE" for d in result["diagnostics"]):
         result["metadata"]["partial"] = True
     result["metadata"]["scope"] = dict(
         zip(("project", "repository", "environment"), scope, strict=True)

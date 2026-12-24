@@ -47,6 +47,10 @@ def main(argv=None):
         from .benchmark import main as benchmark
 
         return benchmark(argv[1:])
+    if argv and argv[0] == "html":
+        from .html_cli import main as html
+
+        return html(argv[1:])
     # Only old invocations may inherit Bedrock settings from the environment.
     legacy = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     legacy.add_argument("--environment", choices=ENVIRONMENTS)
@@ -57,7 +61,8 @@ def main(argv=None):
         print("管理側の接続制限と起動設定を確認してください", file=sys.stderr)
         return 2
     parser = argparse.ArgumentParser(
-        prog="archscope", epilog="Static evaluation: archscope benchmark --help"
+        prog="archscope",
+        epilog="Offline HTML: archscope html --help | Static evaluation: archscope benchmark --help",
     )
     parser.add_argument("command", choices=["generate"])
     parser.add_argument("--repo", type=Path, default=Path.cwd())

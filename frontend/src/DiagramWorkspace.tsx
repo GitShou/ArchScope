@@ -1,3 +1,7 @@
+import type { Documents } from "./DesignExport";
+import { drawing } from "./documentData";
+import { downloadDrawio } from "./export";
+import { type Level, project as projection } from "./share";
 import { NamedDiagrams, withRoles, type Notes } from "./NamedDiagrams";
 import { DiagramSharing, type SharePhase } from "./DiagramSharing";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -14,6 +18,8 @@ import { previewOperations, sceneFor, type Scene } from "./diagramScene";
 import "./diagramWorkspace.css";
 
 type Props = {
+  documents: Documents;
+  level: Level;
   mcp: boolean;
   project?: string;
   initialDiagram?: string;
@@ -83,6 +89,8 @@ export function DiagramWorkspace(props: Props) {
 }
 
 function Workspace({
+  documents,
+  level,
   mcp,
   project,
   initialDiagram,
@@ -390,6 +398,58 @@ function Workspace({
           {notice && <p role="status">{notice}</p>}
           {error && !saved && diagram !== "work" && (
             <button onClick={() => open("work")}>作業用コピーを開く</button>
+          )}
+          {saved && baseline && !copyPreview && !changes.length && (
+            <div>
+              <p>
+                保存済みの図を使用します。出力範囲はダウンロードメニューの設定です（
+                {level}）
+              </p>
+              <button
+                disabled={!canEdit}
+                onClick={() => {
+                  try {
+                    const view = withRoles(baseline, saved.roles ?? {});
+                    documents.add(
+                      drawing(
+                        graph,
+                        Object.values(view.graph.nodes),
+                        view.lines,
+                        level,
+                        diagramName,
+                        view.depth,
+                        view.layout.pos,
+                        saved,
+                      ),
+                    );
+                  } catch (e) {
+                    warn(String(e));
+                  }
+                }}
+              >
+                一括出力に追加（{documents.items.length}/12）
+              </button>
+              <button
+                disabled={!canEdit}
+                onClick={() => {
+                  try {
+                    const view = withRoles(baseline, saved.roles ?? {});
+                    const n = Object.values(view.graph.nodes);
+                    downloadDrawio(
+                      projection(n, view.lines, level),
+                      view.layout,
+                      n.map((x) => x.id),
+                      level === "local",
+                      "archscope-" + run + ".drawio",
+                    );
+                  } catch (e) {
+                    warn(String(e));
+                  }
+                }}
+              >
+                draw.io
+              </button>
+            </div>
           )}
           {!copyPreview && (
             <p>

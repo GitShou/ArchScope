@@ -15,6 +15,8 @@
 | ジョブ・解析履歴 | [jobs.py](../src/archscope/jobs.py)、[history.py](../src/archscope/history.py) |
 | 画面・図の生成と編集 | [main.tsx](../frontend/src/main.tsx)、[viewModel.ts](../frontend/src/viewModel.ts)、[editModel.ts](../frontend/src/editModel.ts)、[position.ts](../frontend/src/position.ts) |
 | 共有範囲・単一 HTML | [share.ts](../frontend/src/share.ts)、[standalone.ts](../frontend/src/standalone.ts) |
+| 履歴と CI の比較 | [graph_facts.py](../src/archscope/graph_facts.py)、[ci_review.py](../src/archscope/ci_review.py)、[ci_checkout.py](../src/archscope/ci_checkout.py) |
+| 設計資料・共有制限 | [share_policy.json](../src/archscope/share_policy.json)、[design_data.py](../src/archscope/design_data.py)、[design_render.py](../src/archscope/design_render.py)、[design_export.py](../src/archscope/design_export.py) |
 | 合成入力・回帰試験 | [Python](../tests)、[フロントエンド](../frontend/tests)、[24観点の確認箇所](12-review.md#review-system) |
 
 ## 開発ルール
@@ -73,3 +75,9 @@ uv run --frozen python tools/project_smoke.py --workflow
 [ソース解析の統合試験](../tests/test_application.py)は合成のフロントエンド、Express、IaC を一時フォルダーに作成する。起動コマンドは解析入力の文字列として扱う。Docker の実行や外部ネットワークは不要。
 
 レビューには、変更に関係する試験結果、実行条件と未検証範囲を添える。[検証記録の例](10-benchmarks.md#checks-551a7d7)のように、通常試験と実通信、操作確認と性能測定を区別する。
+
+## 非対話出力と配布の検証
+
+フロントエンドをビルドすると Web 資産と非対話出力の JS が生成される。[CI の静的ジョブ](15-ci.md)、[Windows ビルド](13-distribution.md)、[規模試験](14-scale.md)は通常テストと別に行う。配布物、開発用仮想環境、実環境の情報をコミットしない。
+
+実 AWS の検証は承認済みの読み取り用プロファイルと専用の照合用 IaC に限定する。例は `uv run python tools/aws_validation.py --profile PROFILE --account ACCOUNT --region REGION --limit 300 --iac PATH`。型の取得成否と照合件数のみ出力する。検証専用に作成するリソースは別途承認を得た範囲で、都度台帳に作成時刻・識別子・費用見込みを残し、使用後に全件削除して不存在を記録する。既存リソースは削除しない。

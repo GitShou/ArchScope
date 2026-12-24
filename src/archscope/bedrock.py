@@ -18,6 +18,8 @@ from .limits import Usage, metered, prices, request_cost
 
 
 class Runtime:
+    """Explicitly sign SDK calls. An ambient Bedrock bearer token must not override a profile."""
+
     provider = "bedrock"
     metered = True
 
@@ -37,6 +39,8 @@ class Runtime:
             "bedrock-runtime",
             endpoint_url=self.url,
             config=Config(
+                signature_version="v4",
+                auth_scheme_preference="sigv4",
                 ignore_configured_endpoint_urls=True,
                 retries={"total_max_attempts": 1},
                 connect_timeout=5,
@@ -47,7 +51,7 @@ class Runtime:
             modelId=self.model,
             input={"converse": {"messages": [{"role": "user", "content": [{"text": "test"}]}]}},
         )["inputTokens"]
-        if not isinstance(count, int):
+        if type(count) is not int or count < 0:
             raise TypeError("count")
         return "Bedrock Runtime の CountTokens に成功しました。推論は行っていません。"
 
@@ -57,6 +61,7 @@ class Runtime:
         self.profile = args.bedrock_profile
         self.use_count_tokens = getattr(args, "bedrock_count_tokens", False)
         self.operation = "AWS認証"
+        self.session = None
         self.model = args.bedrock_model
         if not self.model:
             raise ValueError("model")
@@ -70,11 +75,15 @@ class Runtime:
             raise ValueError("unexpected request")
         if self.check_cancel:
             self.check_cancel()
-        session = boto3.Session(profile_name=self.profile, region_name=self.region)
+        session = self.session
+        if session is None:
+            session = boto3.Session(profile_name=self.profile, region_name=self.region)
         api = session.client(
             "bedrock-runtime",
             endpoint_url=self.url,
             config=Config(
+                signature_version="v4",
+                auth_scheme_preference="sigv4",
                 ignore_configured_endpoint_urls=True,
                 retries={"total_max_attempts": 1},
                 connect_timeout=5,

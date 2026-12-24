@@ -166,7 +166,7 @@ class Options(Target):
             raise HTTPException(422, "Bedrock のリージョンを確認してください") from exc
 
 
-def preview(data, opts, runtime):
+def preview(data, opts, runtime, *, registration=None):
     result = {
         "stacks": sorted(stack_ids(data["nodes"])),
         "nodes": resource_names(data["nodes"]),
@@ -189,6 +189,8 @@ def preview(data, opts, runtime):
         "mode": "inventory" if opts.mode == "verify" else opts.mode,
         "targets": [(t.account, t.region, t.profile) for t in (opts, *opts.additional)],
         "aws_limits": [opts.limit, opts.cache_minutes],
+        "cfn_inputs": {k: v.model_dump(exclude_unset=True) for k, v in opts.cfn_inputs.items()},
+        "registration": registration,
     }
     if runtime:
         execution["ai"] = {
@@ -288,6 +290,8 @@ def execute(data, opts, runtime, repo=None, progress=None, *, keep_partial=False
                 data["comparison"] = results[0]["comparison"]
     if runtime:
         progress.check()
+        if opts.mode == "verify" and (check := getattr(progress, "check_selection", None)):
+            check()  # the AI setting may have changed while acquiring the inventory
         progress.stage = runtime.provider + " 解析"
         runtime.check_cancel = progress.check
         if opts.investigation:

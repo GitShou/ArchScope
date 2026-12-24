@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import hcl2
+import yaml
 from lark.exceptions import LarkError
 from template_diagram_generator.loader import TemplateError
 from template_diagram_generator.models import RootInput
@@ -114,6 +115,22 @@ def _nested_templates(base: Path, stacks: list[RootInput], inputs: dict) -> set[
     return nested
 
 
+def _damaged_template(text: str) -> bool:
+    # A truncated document can lose the last AWS:: marker. Restrict this fallback
+    # to top-level Resources declarations and never construct YAML objects.
+    if (
+        "AWS::" in text
+        or "Resources" not in text
+        or not re.search(r"""(?m)^(?:[ 	]*[{][ 	]*)?["']?Resources["']?[ 	]*:""", text)
+    ):
+        return False
+    try:
+        yaml.compose(text, Loader=yaml.BaseLoader)
+    except (yaml.YAMLError, RecursionError):
+        return True
+    return False
+
+
 def discover(base: Path, *, scope=("local", "main", "dev"), cfn_inputs=None) -> dict:
     candidates = set()
     modules = set()
@@ -151,8 +168,9 @@ def discover(base: Path, *, scope=("local", "main", "dev"), cfn_inputs=None) -> 
                         target = Path(os.path.normpath(directory / child))
                         if target != directory:
                             modules.add(target)
-            elif "AWS::" in text and re.search(
-                r'(?m)(?:^|[{,])\s*["\x27]?Resources["\x27]?\s*:', text
+            elif _damaged_template(text) or (
+                "AWS::" in text
+                and re.search(r'(?m)(?:^|[{,])\s*["\x27]?Resources["\x27]?\s*:', text)
             ):
                 candidates.add(("cfn", path))
                 if "AWS::CloudFormation::Stack" in text and "TemplateURL" in text:

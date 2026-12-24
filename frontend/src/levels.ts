@@ -3,6 +3,12 @@ import type { Layout } from "./layout";
 type Data = { nodes: Graph["nodes"]; lines: Link[] };
 type Item = Data["nodes"][string];
 export const levels = ["概要", "論理構成", "物理構成", "全リソース"];
+export const sharedLevels = [
+  "用途別",
+  "サービス別",
+  "同種・接続先別",
+  "共有全件",
+];
 const roles = [
   "外部",
   "配信・DNS",
@@ -161,9 +167,12 @@ export function detail(input: Data, level: number) {
     else if (ids.some((id) => input.nodes[id].state === "unknown"))
       n.logical_id += " ?";
   }
-  const lines: Link[] = [];
+  return { nodes, lines: aggregateLines(input.lines, map), members };
+}
+
+function aggregateLines(lines: Link[], map: Map<string, string>) {
   const buckets = new Map<string, Link>();
-  for (const l of input.lines) {
+  for (const l of lines) {
     const a = map.get(l.a),
       b = map.get(l.b);
     if (!a || !b || a === b) continue;
@@ -177,8 +186,67 @@ export function detail(input: Data, level: number) {
         inferred: l.inferred,
       });
   }
-  lines.push(...buckets.values());
-  return { nodes, lines, members };
+  return [...buckets.values()];
+}
+
+// Aggregate only fields a recipient can already see. In particular, an
+// anonymous service category cannot recover a VPC, stack or repository.
+export function sharedDetail(input: Data, level: number) {
+  const members: Record<string, string[]> = {};
+  if (level === 4) return { ...input, members };
+  const peers = new Map<string, string[]>();
+  if (level === 3) {
+    for (const id of Object.keys(input.nodes)) peers.set(id, []);
+    for (const line of input.lines) {
+      const mark = [line.label, !!line.conditional, !!line.inferred];
+      peers.get(line.a)?.push(JSON.stringify(["out", line.b, ...mark]));
+      peers.get(line.b)?.push(JSON.stringify(["in", line.a, ...mark]));
+    }
+  }
+  const groups = new Map<string, string>();
+  const map = new Map<string, string>();
+  const nodes: Data["nodes"] = {};
+  const counts = new Map<string, number>();
+  for (const n of Object.values(input.nodes)) {
+    const category = service(n);
+    // EC2 may represent a compute resource or network settings. A
+    // service-only preview does not distinguish these two cases.
+    const purpose =
+      roles[
+        n.type.includes("::")
+          ? role(n.type)
+          : /^(External|Manual)$/.test(n.type)
+            ? 0
+            : n.type === "EC2"
+              ? 7
+              : role("AWS::" + n.type + "::Resource")
+      ];
+    const name = level === 1 ? purpose : category;
+    const key = JSON.stringify([
+      name,
+      level === 3 ? n.type : null,
+      peers.get(n.id)?.sort(),
+    ]);
+    let id = groups.get(key);
+    if (!id) {
+      id = "summary:shared-" + level + "-" + (groups.size + 1);
+      groups.set(key, id);
+      members[id] = [];
+      const seq = (counts.get(name) ?? 0) + 1;
+      counts.set(name, seq);
+      nodes[id] = {
+        id,
+        type: "Summary::" + name + "::" + purpose,
+        logical_id: name + (seq > 1 ? " #" + seq : ""),
+        source: { template: "共有範囲内の集約" },
+      };
+    }
+    map.set(n.id, id);
+    members[id].push(n.id);
+  }
+  for (const n of Object.values(nodes))
+    n.logical_id += " × " + members[n.id].length;
+  return { nodes, lines: aggregateLines(input.lines, map), members };
 }
 
 export function tiers(nodes: Data["nodes"]) {

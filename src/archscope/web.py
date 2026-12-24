@@ -1,7 +1,6 @@
 """Loopback-only workspace for explicit local and cloud analysis."""
 
 import argparse
-import json
 import os
 import secrets
 import sqlite3
@@ -36,6 +35,7 @@ from .connections import (
     valid_profile,
 )
 from .frontend import ensure_ui
+from .graph_facts import facts
 from .investigate import Progress
 from .limits import Ledger, monthly_limit
 from .projects import Catalog, preferences
@@ -63,23 +63,6 @@ class Annotation(BaseModel):
     node: str
     label: str = Field(max_length=80)
     note: str = Field(max_length=1000)
-
-
-def facts(graph):
-    nodes = graph["nodes"]
-    result = {
-        ("resource", key): json.dumps(
-            [node["type"], node.get("state"), node.get("expected", {})], sort_keys=True
-        )
-        for key, node in nodes.items()
-    }
-    for edge in graph["edges"]:
-        result[
-            (edge["kind"], edge["source_id"], edge["target_id"], edge.get("operation") or "")
-        ] = edge["status"]
-    for op in graph["code_operations"]:
-        result[("code", op["from"], op["to"], op["operation"])] = op["kind"]
-    return result
 
 
 def compare(before, after):
@@ -173,6 +156,10 @@ def create_app(
             scope = direct_history_scope(db, scope)
         budget_scope = scope
     view_key = project_scope.view_key(scope)
+    if not launcher:
+        from . import design_export
+
+        design_export.register(app, db, scope, view_key)
 
     def begin_write(conn):
         # Another server may have deleted the registration while this request was running.
@@ -375,6 +362,7 @@ def create_app(
                 "server_edits": bool(project_id),
                 "mcp_enabled": bool(project_id and settings.get("mcp_enabled") is True),
                 "settings_revision": projects.settings_revision(scope, settings),
+                "active_aws": projects.active_aws(scope, settings),
                 "active_provider": settings.get("provider", "")
                 if settings.get("ai_enabled") and settings.get("provider") in available(env)
                 else "",
@@ -446,9 +434,21 @@ def create_app(
                 502, detail.get(runtime.provider, "接続確認に失敗しました")
             ) from exc
 
+    def resolve(request):
+        if request.use_saved:
+            return projects.saved_run(scope, saved(), request, env)
+        return request, request.check(env), False
+
+    def selection(request):
+        if request.use_saved and request.verify_on_run:
+            return catalog.sources(project_id, scope)
+        return None
+
     @app.post("/api/preview")
     def inspect_inputs(opts: Options):
-        runtime = opts.check(env)
+        request = opts
+        opts, runtime, _ = resolve(request)
+        registration = selection(request)
         try:
             data, _ = analyze_inputs(opts)
         except NoAnalysisTargets as exc:
@@ -457,47 +457,22 @@ def create_app(
             ) from exc
         except (ValueError, OSError, RecursionError, yaml.YAMLError, *ANALYSIS_ERRORS) as exc:
             raise HTTPException(422, "解析対象のファイルを確認してください") from exc
-        return preview(data, opts, runtime)
-
-    def saved_options(request: Options) -> Options:
-        values = saved()
-        if request.settings_revision != projects.settings_revision(scope, values):
-            raise HTTPException(409, "設定が変更されました。画面を更新してください")
-        # Only the explicit AI switch starts a connection. AWS auto-verification is not active.
-        if values.get("ai_enabled") is not True:
-            return Options(cfn_inputs=request.cfn_inputs)
-        return Options.model_validate(
-            {
-                **values,
-                "ai": True,
-                "mode": "local",
-                "cfn_inputs": request.cfn_inputs,
-                "investigation": False,
-                "use_saved": False,
-            }
-        )
+        return preview(data, opts, runtime, registration=registration)
 
     def start(opts):
         nonlocal progress
         request = opts
-        invalid_provider = None
-        if request.use_saved:
-            if request.model_fields_set - {"use_saved", "settings_revision", "cfn_inputs"}:
-                raise HTTPException(422, "保存済み設定と個別の実行条件は併用できません")
-            try:
-                opts = saved_options(request)
-                if opts.ai and not opts.provider:
-                    raise ValueError("provider")
-                runtime = opts.check(env)
-            except (ValueError, HTTPException) as exc:
-                if isinstance(exc, HTTPException) and exc.status_code == 409:
-                    raise
-                # A stale or incomplete registration must never choose a fallback provider.
-                invalid_provider = opts.provider or "AI"
-                opts = Options(cfn_inputs=request.cfn_inputs)
-                runtime = None
-        else:
-            runtime = opts.check(env)
+        opts, runtime, invalid_provider = resolve(request)
+        registration = selection(request)
+        if registration is not None and not opts.preview_digest:
+            raise HTTPException(422, "AWS 照合前に対象と入力を再確認してください")
+
+        def check_selection():
+            if registration is not None and registration != selection(request):
+                raise HTTPException(409, "対象リポジトリが変更されました。画面を更新してください")
+            if request.settings_revision != projects.settings_revision(scope, saved()):
+                raise HTTPException(409, "接続設定が変更されました。画面を更新してください")
+
         if runtime and runtime.metered:
             initial = saved().get("monthly_usd")
 
@@ -517,6 +492,8 @@ def create_app(
         progress = Progress()
         progress.stage = "静的解析"
         progress.inventory = inventory_cache
+        if request.use_saved and (runtime or registration is not None):
+            progress.check_selection = check_selection
         progress.resumable = (
             not opts.ai and opts.mode in ("local", "offline") and not invalid_provider
         )
@@ -527,7 +504,8 @@ def create_app(
                 progress.check()
                 if (
                     opts.preview_digest
-                    and opts.preview_digest != preview(data, opts, runtime)["preview_digest"]
+                    and opts.preview_digest
+                    != preview(data, opts, runtime, registration=registration)["preview_digest"]
                 ):
                     raise HTTPException(
                         422, "確認後に解析対象が変わりました。再度プレビューしてください"
@@ -535,18 +513,18 @@ def create_app(
                 local_snapshot = snapshot and mapping and opts.mode == "local"
                 if local_snapshot:
                     ids, snap = read_inputs(data["nodes"], mapping, snapshot, {})
-                if request.use_saved and runtime:
-                    saved_options(request)  # settings may have changed during local analysis
                 if invalid_provider:
                     data["diagnostics"].append(
                         {
                             "severity": "warning",
                             "code": "AI_SETTINGS_INVALID",
-                            "scope": invalid_provider + " の設定が不完全なため未実行",
+                            "scope": "AI の設定が不完全なため未実行",
                         }
                     )
                     data["metadata"]["partial"] = True
-                if env == "unified":
+                if request.use_saved and (runtime or registration is not None):
+                    check_selection()
+                if env == "unified" or registration is not None:
                     execute(data, opts, runtime, source_base, progress, keep_partial=True)
                 else:
                     execute(data, opts, runtime, source_base, progress)
@@ -591,19 +569,35 @@ def create_app(
                 )
                 if not cancelled:
                     progress.check()
+                if persist := getattr(progress, "persist", None):
+                    persist(conn, cur.lastrowid, cancelled)
                 return {"id": cur.lastrowid, **({"cancelled": True} if cancelled else {})}
 
         return work, progress, lock.release
 
+    from .job_journal import Journal
     from .jobs import register
 
-    register(app, start)
+    def registration_id(conn):
+        if not project_id:
+            return view_key
+        return catalog.revision(scope, catalog.record(conn, project_id), {})
+
+    journal = Journal(db, scope, begin_write, registration_id)
+    register(
+        app,
+        start,
+        journal=journal,
+        analysis_lock=lock,
+        inventory=inventory_cache,
+    )
 
     @app.post("/api/runs")
     def run(options: Options | None = None):
         work, _, release = start(options or Options())
         try:
-            return work()
+            with journal.lease():
+                return work()
         except InterruptedError as exc:
             raise HTTPException(409, "中断しました") from exc
         finally:

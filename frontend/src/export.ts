@@ -1,5 +1,45 @@
 import { shortLabel, drawio, type Projection } from "./share";
-import { fitText } from "./layout";
+import { fitText, type Layout } from "./layout";
+
+// A bundled trunk is split into several SVG polylines. Keep the original
+// ordered routes in memory, without adding raw node IDs to exported SVGs.
+const layouts = new WeakMap<SVGSVGElement, { layout: Layout; ids: string[] }>();
+export function bindLayout(svg: SVGSVGElement, layout: Layout, ids: string[]) {
+  layouts.set(svg, { layout, ids });
+}
+
+export function displayPositions() {
+  const el = document.querySelector<SVGSVGElement>(".canvas svg");
+  const rendered = el && layouts.get(el);
+  if (!rendered) throw Error("図の配置完了後に再実行してください");
+  return rendered.layout.pos;
+}
+export function downloadBlob(blob: Blob, filename: string) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 3000);
+}
+
+export function downloadDrawio(
+  data: Projection,
+  layout: Layout,
+  ids: string[],
+  local: boolean,
+  filename: string,
+) {
+  const positions = ids.map((id) => layout.pos[id]);
+  const xml = drawio(data, positions, {
+    local,
+    paths: layout.paths,
+    frames: layout.frames,
+  });
+  downloadBlob(
+    new Blob([xml], { type: "application/xml;charset=utf-8" }),
+    filename,
+  );
+}
 /** Export the reviewed diagram only, excluding history and inspector data. */
 export async function downloadFigure(
   format: "svg" | "png" | "drawio",
@@ -9,6 +49,17 @@ export async function downloadFigure(
 ) {
   const source = document.querySelector<SVGSVGElement>(".canvas svg");
   if (!source) throw Error("図の配置完了後に再実行してください");
+  if (format === "drawio") {
+    const rendered = layouts.get(source);
+    if (!rendered) throw Error("図の配置完了後に再実行してください");
+    return downloadDrawio(
+      data,
+      rendered.layout,
+      rendered.ids,
+      local,
+      "archscope-" + run + ".drawio",
+    );
+  }
   const svg = source.cloneNode(true) as SVGSVGElement;
   const box = source.viewBox.baseVal;
   const w = Math.ceil(box.width),
@@ -24,12 +75,9 @@ export async function downloadFigure(
   const edges = Array.from(svg.querySelectorAll<SVGGElement>("g[data-edge]"));
   if (groups.length !== data.nodes.length || edges.length !== data.edges.length)
     throw Error("配置の更新後に再実行してください");
-  const positions: { x: number; y: number }[] = [];
   groups.forEach((group) => {
     const index = Number(group.dataset.index);
     const node = data.nodes[index];
-    const m = group.transform.baseVal.getItem(0).matrix;
-    positions[index] = { x: m.e, y: m.f };
     group.setAttribute("aria-label", node.name);
     group.querySelector("title")!.textContent = node.name;
     const labels = group.querySelectorAll("text");
@@ -74,8 +122,6 @@ export async function downloadFigure(
     });
   const xml = new XMLSerializer().serializeToString(svg);
   let blob = new Blob([xml], { type: "image/svg+xml;charset=utf-8" });
-  if (format === "drawio")
-    blob = new Blob([drawio(data, positions)], { type: "application/xml" });
   if (format === "png") {
     const scale = Math.min(
       2,
@@ -105,9 +151,5 @@ export async function downloadFigure(
       URL.revokeObjectURL(url);
     }
   }
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob);
-  link.download = "archscope-" + run + "." + format;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 3000);
+  downloadBlob(blob, "archscope-" + run + "." + format);
 }

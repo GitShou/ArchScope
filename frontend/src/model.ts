@@ -40,7 +40,7 @@ import type { Investigation, ModelStats, Proposal } from "./investigation";
 export type Graph = {
   application?: Application;
   network?: Network;
-  metadata?: { repository_roles?: Record<string, string[]> };
+  metadata?: { repository_roles?: Record<string, string[]>; partial?: boolean };
   unmappedEdges?: number;
   cfn?: Schema;
   nested_templates?: Record<string, string>;
@@ -65,10 +65,28 @@ export type Graph = {
   inventory?: {
     account: string;
     region: string;
+    source?: string;
+    timestamp?: string;
     cached?: boolean;
     calls: number;
+    coverage?: Record<string, string>;
+    failures?: { type: string; api: string; reason: string }[];
+    relations?: {
+      source_type: string;
+      source_id: string;
+      relation: string;
+      target_type: string;
+      target_id: string;
+    }[];
+    registrations?: { group: string; instance: string; port?: number }[];
     unmanaged_candidates?: { type: string; id: string }[];
-    items: { id: string; type: string; properties: Record<string, unknown> }[];
+    items: {
+      id: string;
+      type: string;
+      arn?: string;
+      parent?: string;
+      properties: Record<string, unknown>;
+    }[];
   };
   investigation?: Investigation;
   operation_summary?: Record<string, number>;
@@ -91,6 +109,8 @@ export type Graph = {
     candidates?: string[];
     instances?: {
       tf_instance_id?: string;
+      via?: string;
+      candidates?: string[];
       id?: string;
       status: string;
       changes: Record<string, { design: string; actual: string }>;

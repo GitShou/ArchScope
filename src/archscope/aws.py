@@ -1,4 +1,4 @@
-"""Explicitly scoped, read-only AWS inventory. Project files never enable connections."""
+"""Read-only AWS inventory for an explicitly selected account and region."""
 
 import json
 from datetime import UTC, datetime
@@ -6,11 +6,22 @@ from itertools import batched
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
 
-from .catalog import SOURCES, pagination
+from . import inventory_details
+from .catalog import CATALOG, SOURCES, pagination
 from .connections import MAX_API_CALLS, valid_account, valid_target
+from .inventory_details import (
+    INCOMPLETE,
+    WAF_ASSOCIATION,
+    WAF_SCOPES,
+    enrich,
+    failure,
+    waf_associations,
+)
+from .inventory_relations import link, project_relations
 from .mapping import normalize_inventory
+
+ERRORS = inventory_details.ERRORS
 
 PARENTS = {
     "AWS::Cognito::UserPoolClient": ("AWS::Cognito::UserPool", "UserPoolId"),
@@ -23,6 +34,7 @@ PARAMS = {
     "list_identity_pools": {"MaxResults": 60},
     "list_queues": {"MaxResults": 1000},
     "list_policies": {"Scope": "Local"},
+    "list_documents": {"Filters": [{"Key": "Owner", "Values": ["Self"]}]},
 }
 
 
@@ -46,6 +58,8 @@ def read_pages(call, service, method, params):
         if service == "cloudfront":
             page = page["DistributionList"]
         yield page
+        if incoming is None:
+            break
         token = next_page_token(page, seen, outgoing)
         if not token:
             break
@@ -60,12 +74,20 @@ def project(kind, row, key, attrs, method, parent):
         raise ValueError("invalid id")
     if kind == "AWS::EKS::Nodegroup":
         identity = parent + ":" + identity
+    if kind == "AWS::Scheduler::Schedule":
+        if not isinstance(row["GroupName"], str) or not row["GroupName"]:
+            raise ValueError("missing schedule group")
+        identity = row["GroupName"] + "/" + identity
     props = {k: row[k] for k in attrs if isinstance(row.get(k), (str, int, float))}
     if kind == "AWS::EC2::Instance" and "AvailabilityZone" in row.get("Placement", {}):
         props["AvailabilityZone"] = row["Placement"]["AvailabilityZone"]
     item = {"type": kind, "id": identity, "api": method, "properties": props}
     if parent:
         item["parent"] = parent
+    if owner := row.get("OwnerId") or row.get("registryId") or row.get("Owner"):
+        item["_owner"] = owner
+    if row.get("BucketRegion"):
+        item["_region"] = row["BucketRegion"]
     for k, v in row.items():
         if (
             k.lower().endswith("arn")
@@ -87,16 +109,25 @@ def project(kind, row, key, attrs, method, parent):
         }
         if safe:
             item["tags"] = safe
+    project_relations(item, row)
     return item
 
 
 ARN_KEYS = {
     "Arn",
+    "stateMachineArn",
     "ARN",
     "arn",
     "DBInstanceArn",
     "DBClusterArn",
     "DBProxyArn",
+    "DBSubnetGroupArn",
+    "DBParameterGroupArn",
+    "DBClusterParameterGroupArn",
+    "SubnetArn",
+    "SecurityGroupArn",
+    "VolumeArn",
+    "BucketArn",
     "LoadBalancerArn",
     "TargetGroupArn",
     "FunctionArn",
@@ -139,12 +170,15 @@ def _ecs_services(
                 for x in detail.get("capacityProviderStrategy", [])
             ):
                 item["properties"]["capacityProvider"] = "FARGATE"
+            project_relations(item, detail)
             result["items"].append(item)
     return complete
 
 
 def fetch_kind(result, call, kind, conflicts):
     service, method, field, key, attrs = SOURCES[kind]
+    if kind == WAF_ASSOCIATION:
+        return waf_associations(result, call, project)
     params = PARAMS.get(method, {})
     if service == "cloudwatch" and method == "describe_alarms":
         params = {"AlarmTypes": ["CompositeAlarm" if field == "CompositeAlarms" else "MetricAlarm"]}
@@ -156,6 +190,18 @@ def fetch_kind(result, call, kind, conflicts):
         p, arg = PARENTS[kind]
         parents = list(dict.fromkeys(i["id"] for i in result["items"] if i["type"] == p))
         complete = result["coverage"].get(p) == "complete"
+    if service == "wafv2":
+        # Never direct a regional client's request to another region.
+        scopes = WAF_SCOPES if result["region"] == "us-east-1" else WAF_SCOPES[:1]
+        for scope in scopes:
+            for page in read_pages(call, service, method, {"Scope": scope}):
+                if not isinstance(page[field], list):
+                    raise TypeError("incomplete page")
+                for row in page[field]:
+                    item = project(kind, row, key, attrs, method, None)
+                    item["properties"]["Scope"] = scope
+                    result["items"].append(item)
+        return "complete"
     for parent in parents:
         args = {**params, arg: parent} if parent else params
         for page in read_pages(call, service, method, args):
@@ -185,9 +231,6 @@ def fetch_kind(result, call, kind, conflicts):
     return "complete" if complete else "partial"
 
 
-ERRORS = (BotoCoreError, ClientError, TimeoutError)
-
-
 def account_mismatch(error: Exception) -> bool:
     return isinstance(error, ValueError) and error.args == ("account mismatch",)
 
@@ -206,6 +249,8 @@ def collect(
     )
     clients = {}
     result = {
+        "source": "live",
+        "failures": [],
         "account": account,
         "region": region,
         "timestamp": datetime.now(UTC).isoformat(),
@@ -235,10 +280,14 @@ def collect(
         raise ValueError("account mismatch")
     conflicts = set()
     for kind in SOURCES:
+        if kind in PARENTS or kind == WAF_ASSOCIATION:
+            # Do not follow a parent whose own identity is out of scope.
+            normalize_inventory(result, conflicts)
         try:
             result["coverage"][kind] = fetch_kind(result, call, kind, conflicts)
-        except (*ERRORS, KeyError, TypeError, ValueError, AttributeError) as error:
+        except INCOMPLETE as error:
             result["coverage"][kind] = type(error).__name__
+            failure(result, kind, SOURCES[kind][1], error)
     normalize_inventory(result, conflicts)
     if stacks:
         result["stacks"] = {}
@@ -260,7 +309,8 @@ def collect(
                                 entries[logical] = None
                                 result["coverage"]["stack:" + stack] = "conflicting_items"
                 result["stacks"][stack] = entries
-            except (*ERRORS, KeyError, TypeError, ValueError, AttributeError):
+            except INCOMPLETE as error:
+                failure(result, "AWS::CloudFormation::Stack", "list_stack_resources", error)
                 # Discard partial bindings but retain conflicts to prevent name fallback.
                 if blocked := {key: None for key, value in entries.items() if value is None}:
                     result["stacks"][stack] = blocked
@@ -274,16 +324,35 @@ def collect(
         try:
             page = call("elbv2", "describe_target_health", TargetGroupArn=item["id"])
             for member in page["TargetHealthDescriptions"]:
+                link(item, "registered", "EC2::Instance", member["Target"]["Id"])
+                health = member.get("TargetHealth", {}).get("State")
                 result["registrations"].append(
                     {
+                        **(
+                            {"health": health}
+                            if isinstance(health, str)
+                            and health
+                            in {
+                                "initial",
+                                "healthy",
+                                "unhealthy",
+                                "unhealthy.draining",
+                                "unused",
+                                "draining",
+                                "unavailable",
+                            }
+                            else {}
+                        ),
                         "group": item["id"],
                         "instance": member["Target"]["Id"],
                         "port": member["Target"].get("Port"),
                         "kind": "registered",
                     }
                 )
-        except (*ERRORS, KeyError) as error:
+        except INCOMPLETE as error:
+            failure(result, item["type"], "describe_target_health", error)
             result["coverage"]["targets:" + item["id"]] = type(error).__name__
+    enrich(result, call, read_pages)
     return result
 
 
@@ -377,7 +446,7 @@ def read_snapshot(path):
         if key in seen:
             raise ValueError("duplicate")
         seen.add(key)
-        fields = SOURCES[item["type"]][-1]
+        fields = SOURCES[item["type"]][-1] + tuple(CATALOG[item["type"]].get("extra", []))
         if item["type"] == "AWS::EC2::Instance":
             fields += ("AvailabilityZone",)
         if item["type"] == "AWS::ECS::Service":
@@ -397,7 +466,7 @@ def read_snapshot(path):
         if isinstance(item.get("arn"), str) and item["arn"].startswith("arn:"):
             clean["arn"] = item["arn"]
         items.append(clean)
-    return {
+    result = {
         "items": items,
         "coverage": {
             k: "complete" if v == "complete" else "unknown"
@@ -407,3 +476,8 @@ def read_snapshot(path):
         "source": "snapshot",
         "timestamp": snap.get("timestamp") if isinstance(snap.get("timestamp"), str) else None,
     }
+    # Check scoped snapshots before removing their identifying metadata.
+    result.update(account=snap.get("account"), region=snap.get("region"))
+    normalize_inventory(result)
+    del result["account"], result["region"]
+    return result

@@ -1,3 +1,9 @@
+import { AnalysisGuide } from "./AnalysisGuide";
+import { Operations } from "./Operations";
+import { DesignExport, useDocuments } from "./DesignExport";
+import { drawing, listLinks } from "./documentData";
+import { displayPositions } from "./export";
+import { AwsResource, AwsDifference } from "./AwsDifference";
 import { DiagramWorkspace } from "./DiagramWorkspace";
 import { layoutSignature, calculateLayout } from "./diagramScene";
 import { componentLabel, settingsFor } from "./physical";
@@ -9,7 +15,7 @@ import {
   type Snapshot,
 } from "./standalone";
 import { captureCamera } from "./ZoomCanvas";
-import { downloadFigure } from "./export";
+import { downloadFigure, bindLayout } from "./export";
 import { NetworkPanel } from "./NetworkPanel";
 import { ZoomCanvas } from "./ZoomCanvas";
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
@@ -38,7 +44,7 @@ import { useEdits } from "./edit";
 import { selectCards, type Pos } from "./editModel";
 import { position, pinSelectionAt } from "./position";
 import { Parameters, type Inputs } from "./cloudformation";
-import { levels } from "./levels";
+import { levels, sharedLevels } from "./levels";
 import { bundleRoutes } from "./bundles";
 import { positioner } from "./relations";
 import { instanceGraph } from "./instances";
@@ -282,6 +288,9 @@ function Diagram({
     >
       <svg
         textRendering="geometricPrecision"
+        ref={(el) => {
+          if (el) bindLayout(el, layout, Object.keys(graph.nodes));
+        }}
         viewBox={`-20 -20 ${layout.w} ${layout.h}`}
       >
         <defs>
@@ -598,6 +607,7 @@ function App() {
     job,
     busy,
     run,
+    runLocal,
     onSaved,
     monitorError,
     cancel,
@@ -747,8 +757,9 @@ function App() {
     [g?.nodes],
   );
   const depth =
-    tab === 0 && !shared && mode <= 1
-      ? (choice ?? (resourceCount > 60 && resourceCount <= 250 ? 1 : 4))
+    tab === 0 && mode <= 1
+      ? (choice ??
+        (!shared && resourceCount > 60 && resourceCount <= 250 ? 1 : 4))
       : 4;
   const [inferred, showInferred] = useState(initial?.inferred ?? true);
   function scopeOf(kind: number, repo: string, individual = instanceView) {
@@ -966,19 +977,42 @@ function App() {
     }
   }
   const [level, setLevel] = useState<Level>("local");
-  const [outputOpen, setOutputOpen] = useState(false);
-  const preview = useMemo(
-    () =>
-      outputOpen && level !== "local"
-        ? project(nodes, lines, level)
-        : undefined,
-    [outputOpen, nodes, lines, level],
+  const documents = useDocuments(
+    JSON.stringify([h.view_key, id, targetIndex, level]),
   );
+  const [outputOpen, setOutputOpen] = useState(false);
+  const allowGraphExport = level === "local" || diagram;
+  const preview = useMemo(() => {
+    if (!outputOpen || level === "local") return;
+    if (diagram) return project(nodes, lines, level);
+    if (tab === 1 && g && !documents.items.length)
+      return project(rows, listLinks(g, rows), level);
+  }, [
+    outputOpen,
+    level,
+    diagram,
+    nodes,
+    lines,
+    tab,
+    g,
+    documents.items.length,
+    rows,
+  ]);
   const previewText = useMemo(
     () => preview && JSON.stringify(preview, null, 2),
     [preview],
   );
+  function switchDiagram(kind: number) {
+    changeMode(kind);
+    setDiagramFilter(noFilter);
+    show(
+      [6, 7, 8, 9, 10].includes(kind) ||
+        ([0, 1, 2].includes(kind) &&
+          !!g?.edges.some((edge) => edge.rule_id === "terraform.expression")),
+    );
+  }
   function projection() {
+    if (!allowGraphExport) throw Error("構成図で共有範囲を確認してください");
     return preview ?? project(nodes, lines, level);
   }
   const [exporting, exportBusy] = useState(false);
@@ -1013,7 +1047,7 @@ function App() {
                 camera: tab === 0 ? captureCamera() : undefined,
               },
             }
-          : sharedSnapshot(projection(), dark),
+          : sharedSnapshot(projection(), dark, !!g?.metadata?.partial),
       );
     } catch (e) {
       alert(String(e));
@@ -1038,7 +1072,7 @@ function App() {
           apply={(next) => {
             editCfn(next);
             setDialog(false);
-            void run(undefined, undefined, undefined, next);
+            void runLocal(next);
           }}
         />
       )}
@@ -1080,6 +1114,7 @@ function App() {
               CFn 解析条件
             </button>
           )}
+          <Operations busy={busy || saving} />
           <button disabled={busy || saving} onClick={() => configure(true)}>
             AWS・AI 設定
           </button>
@@ -1087,6 +1122,31 @@ function App() {
             {busy ? "解析中…" : "▷　解析を実行"}
           </button>
         </header>
+      )}
+      {!snapshot && h.active_aws && (
+        <section
+          className="usage active-aws"
+          aria-label="通常の解析の AWS 照合先"
+        >
+          <b>次回の AWS 照合先</b>
+          <span>
+            {h.active_aws.account} ・ {h.active_aws.region} ・{" "}
+            {h.active_aws.profile}
+          </span>
+          <small>
+            API 上限 {h.active_aws.limit} 回{" "}
+            {h.active_aws.cache_minutes > 0
+              ? "・一覧を最大 " + h.active_aws.cache_minutes + " 分再利用"
+              : ""}
+          </small>
+          <button
+            disabled={busy || saving || !h.repo}
+            title="AWS 取得と AI 解析を今回だけ省略します"
+            onClick={() => runLocal()}
+          >
+            今回だけローカル解析
+          </button>
+        </section>
       )}
       {job && (
         <div className="usage" role="status" data-status={job.status}>
@@ -1117,7 +1177,7 @@ function App() {
                 再開
               </button>
             ) : (
-              "外部接続を再確認して実行してください"
+              "解析条件・接続先を確認して再実行してください"
             ))}
         </div>
       )}
@@ -1147,6 +1207,28 @@ function App() {
               {t}
             </button>
           ),
+        )}
+        {!!id && !snapshot && g && targetGraph && (
+          <AnalysisGuide
+            key={id}
+            graph={targetGraph}
+            id={id}
+            go={view}
+            review={hasAI}
+            aws={hasAWS}
+            registered={!!h.server_edits}
+            mcp={!!h.mcp_enabled}
+            busy={busy || saving}
+            settings={() => configure(true)}
+            adjust={() => {
+              view(0);
+              switchDiagram(0);
+              setDepth(2);
+              filterRepo("");
+              pickStack("");
+              pick("");
+            }}
+          />
         )}
         {!!id && !snapshot && (
           <select
@@ -1197,9 +1279,12 @@ function App() {
                     ? "論理名を含みます。12桁の番号は末尾4桁のみ表示。"
                     : "元の名前・定義元・注釈を除外します。"}
               </p>
-              {level !== "local" && (
+              {preview && (
                 <details>
-                  <summary>共有内容を確認（{nodes.length}件）</summary>
+                  <summary>
+                    {diagram ? "共有内容を確認" : "一覧の共有内容を確認"}（
+                    {preview.nodes.length}件）
+                  </summary>
                   <pre>{previewText}</pre>
                 </details>
               )}
@@ -1219,25 +1304,71 @@ function App() {
                     {format.toUpperCase()}
                   </button>
                 ))}
-              {!snapshot && <button onClick={download}>JSON</button>}
-              <button
-                className="primary"
-                disabled={exporting}
-                onClick={saveHtml}
-              >
-                {exporting ? "作成中…" : "HTML"}
-              </button>
-              <p>
-                {level === "local"
-                  ? "HTMLは選択した解析回の全リソース（非表示を含む）・表示名・定義元・図の編集を含みます。オフラインで図の種類とLvを変更できます。"
-                  : "HTMLには上の共有プレビューの内容だけを収録します。"}
-              </p>
+              {!snapshot && allowGraphExport && (
+                <button onClick={download}>JSON</button>
+              )}
+              {!snapshot && (tab === 0 || tab === 1) && (
+                <DesignExport
+                  run={id}
+                  documents={documents}
+                  level={level}
+                  list={tab === 1}
+                  current={() =>
+                    tab === 1
+                      ? drawing(
+                          g,
+                          rows,
+                          listLinks(g, rows),
+                          level,
+                          "リソース一覧",
+                          4,
+                        )
+                      : drawing(
+                          g,
+                          nodes,
+                          lines,
+                          level,
+                          names[mode],
+                          filtering ? 4 : depth,
+                          displayPositions(),
+                        )
+                  }
+                />
+              )}
+              {allowGraphExport ? (
+                <>
+                  <button
+                    className="primary"
+                    disabled={exporting}
+                    onClick={saveHtml}
+                  >
+                    {exporting ? "作成中…" : "HTML"}
+                  </button>
+                  <p>
+                    {level === "local"
+                      ? "HTMLは選択した解析回の全リソース（非表示を含む）・表示名・定義元・図の編集を含みます。オフラインで図の種類とLvを変更できます。"
+                      : "HTMLには上の共有プレビューの内容だけを収録します。"}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p>共有 JSON・HTML は構成図の表示範囲から作成します。</p>
+                  <button onClick={() => view(0)}>
+                    構成図で共有範囲を確認
+                  </button>
+                </>
+              )}
             </section>
           </details>
         )}
       </nav>
       {monitorError && <p role="alert">{monitorError}</p>}
       {error && <p role="alert">{error}</p>}
+      {g?.metadata?.partial && (
+        <div className="usage" role="status">
+          部分解析です。読み取れなかった構成があるため、図にないリソースの削除や不在は判断できません。
+        </div>
+      )}
       {g && editor.status}
       {!id ? (
         <article>
@@ -1246,10 +1377,11 @@ function App() {
           <p>
             登録したソースと構成ファイルを読み取ります。
             <br />
+            {h.active_aws && "保存した主対象の AWS 構成と照合します。"}
             {h.active_provider && h.active_provider !== "mock"
               ? providers[h.active_provider] +
                 " で匿名化した候補を補助解析します。"
-              : "AWS や AI への送信はありません。"}
+              : !h.active_aws && "AWS や AI への送信はありません。"}
           </p>
           <button
             className="primary"
@@ -1441,16 +1573,7 @@ function App() {
                   aria-label="構成図の種類"
                   value={mode}
                   onChange={(e) => {
-                    const k = Number(e.target.value);
-                    changeMode(k);
-                    setDiagramFilter(noFilter);
-                    show(
-                      [6, 7, 8, 9, 10].includes(k) ||
-                        ([0, 1, 2].includes(k) &&
-                          g.edges.some(
-                            (edge) => edge.rule_id === "terraform.expression",
-                          )),
-                    );
+                    switchDiagram(Number(e.target.value));
                   }}
                 >
                   {names.map((name, i) => (
@@ -1460,7 +1583,7 @@ function App() {
                   ))}
                 </select>
               )}
-              {tab === 0 && !shared && mode <= 1 && (
+              {tab === 0 && mode <= 1 && (
                 <>
                   <select
                     aria-label="構成図の詳細度"
@@ -1471,7 +1594,7 @@ function App() {
                       pick("");
                     }}
                   >
-                    {levels.map((name, i) => (
+                    {(shared ? sharedLevels : levels).map((name, i) => (
                       <option key={i} value={i + 1}>
                         Lv.{i + 1} {name}
                       </option>
@@ -1607,6 +1730,8 @@ function App() {
                 !filtered?.summary &&
                 depth > 1 && (
                   <DiagramWorkspace
+                    documents={documents}
+                    level={level}
                     key={JSON.stringify([
                       editScope,
                       id,
@@ -1986,6 +2111,9 @@ function App() {
                           </b>
                         </p>
                       )}
+                      {!snapshot && state && n.id === sel && (
+                        <AwsResource graph={g} row={state} target={current} />
+                      )}
                       {g.inferred?.map((op, index) =>
                         op.from === n.id || op.to === n.id ? (
                           <ReviewCard
@@ -2157,6 +2285,13 @@ function App() {
                 ) : tab === 4 ? (
                   g.comparison ? (
                     <>
+                      {!snapshot && (
+                        <AwsDifference
+                          graph={g}
+                          target={current}
+                          openResource={openResource}
+                        />
+                      )}
                       <h2>
                         {g.inventory
                           ? "取得したAWS構成との比較"

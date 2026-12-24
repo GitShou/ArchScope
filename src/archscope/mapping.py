@@ -126,12 +126,62 @@ def plan_hints(plan):
     return {k: v for k, v in hints.items() if k not in ambiguous}
 
 
+def _in_scope(item, snapshot):
+    """Check identities of the object itself. References can legitimately cross accounts."""
+    account = snapshot.get("account")
+    region = snapshot.get("region")
+    owner = item.pop("_owner", None)
+    bucket_region = item.pop("_region", None)
+    detail = item.pop("_detail_arn", None)
+    if (account and owner and owner != account) or (
+        region and bucket_region and bucket_region != region
+    ):
+        return False
+    if item["type"] == "AWS::SQS::Queue":
+        url = re.fullmatch(r"https://([^/]+)/([0-9]{12})/[^/]+", item["id"])
+        if url:
+            host = url[1].split(".")
+            if account and url[2] != account:
+                return False
+            if (
+                region
+                and len(host) > 2
+                and (
+                    (host[0] in ("sqs", "sqs-fips") and host[1] != region)
+                    or (host[1] == "queue" and host[0] != region)
+                )
+            ):
+                return False
+    for value in (
+        item["id"],
+        item.get("arn"),
+        item.get("parent"),
+        item.get("properties", {}).get("WebACLArn"),
+        detail,
+    ):
+        if not isinstance(value, str) or not value.startswith("arn:"):
+            continue
+        parts = value.split(":", 5)
+        if len(parts) == 6:
+            if region and parts[3] and parts[3] != region:
+                return False
+            if account and parts[4] and parts[4] != account:
+                return False
+    return True
+
+
 def normalize_inventory(snapshot: dict, conflicts: set[tuple[str, str]] | None = None) -> None:
     """A snapshot covers one account/region. Never pick a winner across inconsistent pages."""
     unique: dict[tuple[str, str], dict | None] = {}
+    invalid = False
     for item in snapshot["items"]:
         kind = item["type"]
         key = kind, item["id"]
+        if not _in_scope(item, snapshot):
+            unique[key] = None
+            invalid = True
+            snapshot["coverage"][kind] = "scope_mismatch"
+            continue
         # A later DescribeServices batch can invalidate an earlier page.
         if conflicts and key in conflicts:
             continue
@@ -140,8 +190,29 @@ def normalize_inventory(snapshot: dict, conflicts: set[tuple[str, str]] | None =
             unique[key] = None
             if snapshot["coverage"].get(kind) == "complete":
                 snapshot["coverage"][kind] = "conflicting_items"
-    if len(unique) != len(snapshot["items"]):
+    if invalid or len(unique) != len(snapshot["items"]):
         snapshot["items"] = [item for item in unique.values() if item is not None]
+
+
+def _aliases(item: dict):
+    """Additional documented identifiers, never tags or arbitrary display names."""
+    props = item.get("properties", {})
+    identity = item["id"]
+    kind = item["type"]
+    if kind in ("AWS::StepFunctions::StateMachine", "AWS::OpenSearchServerless::Collection"):
+        yield props.get("name")
+    elif kind == "AWS::SSM::Association":
+        yield props.get("AssociationName")
+    elif kind == "AWS::SQS::Queue" and identity.startswith("https://"):
+        yield identity.rsplit("/", 1)[-1]
+    elif kind == "AWS::WAFv2::WebACLAssociation":
+        if arn := props.get("WebACLArn"):
+            yield f"{arn}|{identity}"
+    elif kind.startswith("AWS::WAFv2::"):
+        name, scope = props.get("Name"), props.get("Scope")
+        if name and scope:
+            yield f"{name}|{identity}|{scope}"
+            yield f"{scope}/{name}"
 
 
 def correlate(nodes, snapshot, mapping, bindings=None, plan=None, owners=None):
@@ -150,7 +221,7 @@ def correlate(nodes, snapshot, mapping, bindings=None, plan=None, owners=None):
     tags = defaultdict(list)
     for item in snapshot["items"]:
         kind = item["type"]
-        for v in {item["id"], item.get("arn")}:
+        for v in {item["id"], item.get("arn"), *_aliases(item)}:
             if v:
                 index[kind, v].append(item)
         for k, v in item.get("tags", {}).items():
@@ -174,11 +245,37 @@ def correlate(nodes, snapshot, mapping, bindings=None, plan=None, owners=None):
                 identity, via = resource[1], "stack"
             elif hint and block and counts[block] == 1:
                 identity, via = hint, "plan"
-            elif n.get("physical_name") and (kind, n["physical_name"]) in index:
-                identity, via = n["physical_name"], "name"
+            elif name := n.get("physical_name"):
+                if kind.startswith("AWS::WAFv2::") and kind != "AWS::WAFv2::WebACLAssociation":
+                    scope = n.get("expected", {}).get("Scope")
+                    name = f"{scope}/{name}" if scope in {"REGIONAL", "CLOUDFRONT"} else None
+                if name and (kind, name) in index:
+                    identity, via = name, "name"
         matches = index[kind, identity]
+        if via == "name" and kind in {
+            "AWS::OpenSearchServerless::Collection",
+            "AWS::SSM::Association",
+        }:
+            # An unrelated resource's opaque ID can happen to equal this name.
+            matches = [it for it in matches if identity in _aliases(it)]
         actual = matches[0] if len(matches) == 1 else None
-        pairs[key] = (identity, via, actual, sorted(set(tags[kind, logical])))
+        candidates = set(tags[kind, logical])
+        # Partial results can confirm exact IDs/ARNs, but cannot prove that an alias
+        # is unique. This also applies to a manually entered alias or Plan hint.
+        incomplete_alias = (
+            actual is not None
+            and snapshot["coverage"].get(kind) != "complete"
+            and (
+                identity not in (actual["id"], actual.get("arn"))
+                or via == "name"
+                and identity in _aliases(actual)
+            )
+        )
+        if len(matches) > 1 or incomplete_alias:
+            actual = None
+            candidates.update(item["id"] for item in matches)
+            identity = None
+        pairs[key] = (identity, via, actual, sorted(candidates))
     claimed = Counter((i["type"], i["id"]) for _, _, i, _ in pairs.values() if i)
     used = set()
     for key, (identity, via, i, candidates) in pairs.items():

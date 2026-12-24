@@ -23,7 +23,9 @@ export function PrimaryAwsFields({
         />
         解析時に AWS と照合する
       </label>
-      <p>現在は設定の保存のみです。自動照合は行いません。</p>
+      <p>
+        有効にして保存すると、初回と再解析で主対象だけを照合します。今回だけローカル解析も選べます。
+      </p>
       {!visible && !value.enabled && (
         <button
           type="button"

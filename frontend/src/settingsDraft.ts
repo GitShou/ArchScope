@@ -10,6 +10,13 @@ export const providers = {
 export type Provider = Exclude<keyof typeof providers, "">;
 
 export type ActiveSettings = {
+  active_aws?: {
+    account: string;
+    region: string;
+    profile: string;
+    limit: number;
+    cache_minutes: number;
+  } | null;
   mcp_enabled?: boolean;
   settings_revision?: string;
   active_provider?: Provider | "";
@@ -18,13 +25,18 @@ export type ActiveSettings = {
 export function ordinaryRun({
   settings_revision,
   active_provider,
+  active_aws,
 }: ActiveSettings) {
   // A legacy history response has no revision and cannot authorize saved AI.
-  if (!settings_revision && !active_provider)
+  if (!settings_revision && !active_provider && !active_aws)
     return { mode: "local", ai: false };
   if (!settings_revision || !/^[0-9a-f]{64}$/i.test(settings_revision))
     throw Error("設定の版を確認できません。画面を再読み込みしてください。");
-  return { use_saved: true, settings_revision };
+  return {
+    use_saved: true,
+    settings_revision,
+    ...(active_aws ? { verify_on_run: true } : {}),
+  };
 }
 
 export type SettingsDraft = { revision: string; options: Options };
@@ -118,4 +130,23 @@ export function preferencesPath(revision?: string) {
       "保存済みの設定を確認できません。設定画面を開き直してください。",
     );
   return "preferences?revision=" + revision;
+}
+
+// Only the server resolves the persisted destination. Neither a draft nor a
+// previous manual run can add targets, mappings or a provider to this request.
+export async function analysisRequest(
+  settings: ActiveSettings,
+  localOnly: boolean,
+  inputs: unknown,
+  preview: (body: object) => Promise<{ preview_digest: string }>,
+) {
+  const body = {
+    ...(localOnly ? { mode: "local", ai: false } : ordinaryRun(settings)),
+    ...(inputs ? { cfn_inputs: inputs } : {}),
+  };
+  if (!settings.active_aws || localOnly) return body;
+  const { preview_digest } = await preview(body);
+  if (!/^[a-f0-9]{64}$/.test(preview_digest ?? ""))
+    throw Error("照合前の確認に失敗しました。再実行してください。");
+  return { ...body, preview_digest };
 }

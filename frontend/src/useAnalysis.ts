@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { request as api, type Options } from "./settings";
-import { ordinaryRun, type ActiveSettings } from "./settingsDraft";
+import { analysisRequest, type ActiveSettings } from "./settingsDraft";
 import type { Inputs } from "./cloudformation";
 import { selectRun, mergeJob, type Job } from "./runNavigation";
 
@@ -72,6 +72,7 @@ export function useAnalysis(
     resume?: string,
     existing?: string,
     cfn = inputs,
+    localOnly = false,
   ) {
     const epoch = ++task.current,
       selected = selection.current;
@@ -80,20 +81,25 @@ export function useAnalysis(
     wait(true);
     warn("");
     try {
-      const key =
-        existing ||
-        (
+      let key = existing;
+      if (!key) {
+        const cfn_inputs = Object.keys(cfn).length ? cfn : undefined;
+        const payload = resume
+          ? undefined
+          : opts
+            ? { ...opts, cfn_inputs }
+            : await analysisRequest(history, localOnly, cfn_inputs, (body) =>
+                api("preview", "POST", body),
+              );
+        if (task.current !== epoch) return;
+        key = (
           await api<{ job: string }>(
             resume ? "jobs/" + resume + "/resume" : "jobs",
             "POST",
-            resume
-              ? undefined
-              : {
-                  ...(opts ?? ordinaryRun(history)),
-                  cfn_inputs: Object.keys(cfn).length ? cfn : undefined,
-                },
+            payload,
           )
         ).job;
+      }
       while (task.current === epoch) {
         const state = await api<Job>("jobs/" + key);
         if (task.current !== epoch) return;
@@ -170,6 +176,8 @@ export function useAnalysis(
     job,
     busy,
     run,
+    runLocal: (values = inputs) =>
+      run(undefined, undefined, undefined, values, true),
     onSaved,
     monitorError,
     cancel,

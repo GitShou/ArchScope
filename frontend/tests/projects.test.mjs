@@ -405,7 +405,7 @@ test("source and AWS controls clearly separate remote updates from local history
   const target = renderToStaticMarkup(
     createElement(PrimaryAwsFields, { value: aws, onChange: () => {} }),
   );
-  assert.match(target, /自動照合は行いません/);
+  assert.match(target, /初回と再解析で主対象だけを照合/);
   assert.match(target, /123456789012/);
   assert.match(target, /ap-northeast-1/);
 });

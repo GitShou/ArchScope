@@ -1,0 +1,32 @@
+# Include ONLY from a reviewed, immutable revision on the approved project.
+# Supply the ARCHSCOPE_CI_* configuration through protected GitLab variables.
+archscope-cloud:
+  image: "$ARCHSCOPE_IMAGE"
+  stage: test
+  inherit:
+    default: false
+  tags: ["archscope-protected"]
+  dependencies: []
+  before_script: []
+  after_script: []
+  cache: []
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+    AWS_EC2_METADATA_DISABLED: "true"
+  rules:
+    - if: >-
+        $CI_PROJECT_ID == $ARCHSCOPE_CI_PROJECT_ID &&
+        $CI_COMMIT_REF_PROTECTED == "true" &&
+        $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH &&
+        ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web") &&
+        ($ARCHSCOPE_CI_MODE == "verify" || $ARCHSCOPE_CI_MODE == "bedrock" || $ARCHSCOPE_CI_MODE == "both")
+  id_tokens:
+    ARCHSCOPE_CI_ID_TOKEN:
+      aud: sts.amazonaws.com
+  script:
+    - |
+      set -eu
+      unset NODE_OPTIONS NODE_PATH PYTHONPATH PYTHONHOME
+      cd /opt/archscope
+      python -I -m archscope.ci_checkout
+      python -I -m archscope.ci_cloud --repo "$CI_PROJECT_DIR"

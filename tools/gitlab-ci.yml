@@ -1,0 +1,43 @@
+# Include this job from a reviewed, pinned revision. Set ARCHSCOPE_IMAGE to an immutable image digest.
+archscope-review:
+  image: "$ARCHSCOPE_IMAGE"
+  stage: test
+  # Do not inherit the host pipeline's tokens, hooks or service images.
+  inherit:
+    default: false
+  dependencies: []
+  before_script: []
+  after_script: []
+  cache: []
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "schedule"'
+  script:
+    - |
+      set -eu
+      unset NODE_OPTIONS NODE_PATH PYTHONPATH PYTHONHOME
+      dest="$CI_PROJECT_DIR/archscope-$CI_COMMIT_SHA-$CI_JOB_ID"
+      test ! -e "$dest" && test ! -L "$dest" || exit 2
+      cd /opt/archscope
+      python -I -m archscope.ci_checkout
+      set --
+      if [ -n "$ARCHSCOPE_BASE_SHA" ]; then
+        set -- --base-sha "$ARCHSCOPE_BASE_SHA" --baseline "$ARCHSCOPE_BASELINE"
+      fi
+      if [ "$ARCHSCOPE_WARNINGS" = fail ]; then set -- "$@" --fail-on-warning; fi
+      tmp="$(mktemp -d)"
+      python -I -m archscope.ci_review --repo "$CI_PROJECT_DIR" --sha "$CI_COMMIT_SHA" --project "$CI_PROJECT_ID" --output "$tmp/result" --html "$@"
+      python -I -m archscope.ci_checkout
+      mv "$tmp/result" "$dest"
+  variables:
+    ARCHSCOPE_WARNINGS: "report"
+    ARCHSCOPE_BASE_SHA: ""
+    ARCHSCOPE_BASELINE: ""
+    GIT_SUBMODULE_STRATEGY: none
+  artifacts:
+    when: on_success
+    name: "archscope-$CI_COMMIT_SHA-$CI_JOB_ID"
+    paths: ["archscope-$CI_COMMIT_SHA-$CI_JOB_ID/"]
+    access: maintainer
+    expire_in: 7 days

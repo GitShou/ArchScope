@@ -132,9 +132,15 @@ export function localGraph(g: Graph): Graph {
   );
   return {
     nodes,
-    metadata: g.metadata?.repository_roles
-      ? { repository_roles: g.metadata.repository_roles }
-      : undefined,
+    metadata:
+      g.metadata?.repository_roles || g.metadata?.partial
+        ? {
+            ...(g.metadata.repository_roles && {
+              repository_roles: g.metadata.repository_roles,
+            }),
+            ...(g.metadata.partial && { partial: true }),
+          }
+        : undefined,
     references,
     cfn:
       g.cfn &&
@@ -221,6 +227,7 @@ export function localGraph(g: Graph): Graph {
 export function sharedSnapshot(
   projection: Projection,
   dark: boolean,
+  partial = false,
 ): Snapshot {
   const nodes = Object.fromEntries(
     projection.nodes.map(({ id, name, type }) => [
@@ -230,7 +237,13 @@ export function sharedSnapshot(
   );
   return {
     dark,
-    graph: { nodes, edges: [], code_operations: [], diagnostics: [] },
+    graph: {
+      nodes,
+      edges: [],
+      code_operations: [],
+      diagnostics: [],
+      ...(partial && { metadata: { partial: true } }),
+    },
     sharedLinks: projection.edges.map(
       ({ from, to, label, conditional, inferred }) => ({
         a: from,

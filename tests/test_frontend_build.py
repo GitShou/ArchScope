@@ -25,6 +25,8 @@ def test_refresh_checkout_only(tmp_path, monkeypatch):
         calls.append(cmd)
         bundle.write_bytes(source.read_bytes())
         css.touch()
+        if (frontend / "cli.mjs").exists():
+            (dist / "cliSnapshot.js").write_bytes((frontend / "cli.mjs").read_bytes())
 
     monkeypatch.setattr(subprocess, "run", build)
     ensure_ui(dist)
@@ -41,6 +43,26 @@ def test_refresh_checkout_only(tmp_path, monkeypatch):
     assert bundle.read_text() == "updated"
     ensure_ui(tmp_path / "site-packages/archscope/static")
     assert len(calls) == 4
+    entry = frontend / "cli.mjs"
+    entry.write_text("first")
+    ensure_ui(dist)
+    ensure_ui(dist)
+    assert len(calls) == 5
+    entry.write_text("second")
+    ensure_ui(dist)
+    cli = dist / "cliSnapshot.js"
+    assert cli.read_text() == "second"
+    cli.unlink()
+    ensure_ui(dist)
+    assert len(calls) == 7 and cli.read_text() == "second"
+
+    policy = dist.parent / "share_policy.json"
+    policy.write_text("{}")
+    ensure_ui(dist)
+    policy.write_text('{"categories":[]}')
+    ensure_ui(dist)
+    ensure_ui(dist)
+    assert len(calls) == 9
 
     def fail(*args, **kwargs):
         raise subprocess.CalledProcessError(1, "npm")

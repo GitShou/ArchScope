@@ -576,5 +576,169 @@
     "rows": "nodegroups",
     "id": ".",
     "fields": []
+  },
+  "AWS::StepFunctions::StateMachine": {
+    "terraform": "aws_sfn_state_machine",
+    "service": "stepfunctions",
+    "api": "list_state_machines",
+    "rows": "stateMachines",
+    "id": "stateMachineArn",
+    "fields": [
+      "name",
+      "type"
+    ],
+    "describe": "describe_state_machine",
+    "extra": [
+      "roleArn"
+    ]
+  },
+  "AWS::OpenSearchService::Domain": {
+    "terraform": "aws_opensearch_domain",
+    "service": "opensearch",
+    "api": "list_domain_names",
+    "rows": "DomainNames",
+    "id": "DomainName",
+    "fields": [
+      "EngineType"
+    ],
+    "describe": "describe_domains",
+    "extra": [
+      "EngineVersion",
+      "IPAddressType"
+    ]
+  },
+  "AWS::OpenSearchServerless::Collection": {
+    "terraform": "aws_opensearchserverless_collection",
+    "service": "opensearchserverless",
+    "api": "list_collections",
+    "rows": "collectionSummaries",
+    "id": "id",
+    "fields": [
+      "name",
+      "status"
+    ],
+    "describe": "batch_get_collection",
+    "extra": [
+      "type",
+      "standbyReplicas"
+    ]
+  },
+  "AWS::SSM::Parameter": {
+    "terraform": "aws_ssm_parameter",
+    "service": "ssm",
+    "api": "describe_parameters",
+    "rows": "Parameters",
+    "id": "Name",
+    "fields": [
+      "Type",
+      "Tier",
+      "DataType"
+    ]
+  },
+  "AWS::SSM::Document": {
+    "terraform": "aws_ssm_document",
+    "service": "ssm",
+    "api": "list_documents",
+    "rows": "DocumentIdentifiers",
+    "id": "Name",
+    "fields": [
+      "DocumentType",
+      "DocumentFormat",
+      "TargetType"
+    ]
+  },
+  "AWS::SSM::Association": {
+    "terraform": "aws_ssm_association",
+    "service": "ssm",
+    "api": "list_associations",
+    "rows": "Associations",
+    "id": "AssociationId",
+    "fields": [
+      "Name",
+      "AssociationName",
+      "DocumentVersion",
+      "ScheduleOffset"
+    ]
+  },
+  "AWS::WAFv2::WebACL": {
+    "terraform": "aws_wafv2_web_acl",
+    "service": "wafv2",
+    "api": "list_web_acls",
+    "rows": "WebACLs",
+    "id": "Id",
+    "fields": [
+      "Name"
+    ],
+    "describe": "get_web_acl",
+    "extra": [
+      "Scope"
+    ]
+  },
+  "AWS::WAFv2::RuleGroup": {
+    "terraform": "aws_wafv2_rule_group",
+    "service": "wafv2",
+    "api": "list_rule_groups",
+    "rows": "RuleGroups",
+    "id": "Id",
+    "fields": [
+      "Name"
+    ],
+    "describe": "get_rule_group",
+    "extra": [
+      "Scope",
+      "Capacity"
+    ]
+  },
+  "AWS::WAFv2::IPSet": {
+    "terraform": "aws_wafv2_ip_set",
+    "service": "wafv2",
+    "api": "list_ip_sets",
+    "rows": "IPSets",
+    "id": "Id",
+    "fields": [
+      "Name"
+    ],
+    "describe": "get_ip_set",
+    "extra": [
+      "Scope",
+      "IPAddressVersion"
+    ]
+  },
+  "AWS::Scheduler::Schedule": {
+    "terraform": "aws_scheduler_schedule",
+    "service": "scheduler",
+    "api": "list_schedules",
+    "rows": "Schedules",
+    "id": "Name",
+    "fields": [
+      "GroupName",
+      "State"
+    ],
+    "describe": "get_schedule",
+    "extra": [
+      "ScheduleExpressionTimezone"
+    ],
+    "identity": "GroupName/Name"
+  },
+  "AWS::Scheduler::ScheduleGroup": {
+    "terraform": "aws_scheduler_schedule_group",
+    "service": "scheduler",
+    "api": "list_schedule_groups",
+    "rows": "ScheduleGroups",
+    "id": "Name",
+    "fields": [
+      "State"
+    ]
+  },
+  "AWS::WAFv2::WebACLAssociation": {
+    "terraform": "aws_wafv2_web_acl_association",
+    "service": "wafv2",
+    "api": "list_resources_for_web_acl",
+    "rows": "ResourceArns",
+    "id": ".",
+    "fields": [],
+    "extra": [
+      "WebACLArn"
+    ]
   }
 }

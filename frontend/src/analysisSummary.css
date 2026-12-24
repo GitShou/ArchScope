@@ -1,0 +1,47 @@
+.analysis-guide {
+  width: min(630px, 90vw);
+  max-height: 82vh;
+  padding: 24px;
+  overflow: auto;
+  border: 1px solid #a5bcca;
+  border-radius: 14px;
+  color: #162e45;
+  background: #fff;
+  text-align: left;
+}
+.analysis-guide::backdrop {
+  background: #0a213c66;
+}
+.analysis-guide > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.analysis-guide h2,
+.analysis-guide h3 {
+  margin: 0;
+  line-height: 1.4;
+}
+.analysis-guide > article {
+  display: block;
+  min-height: 0;
+  margin: 14px 0 0;
+  border-top: 1px solid #bed4dc;
+  padding: 12px 0 0;
+  width: auto;
+  text-align: left;
+  background: transparent;
+  box-shadow: none;
+}
+.analysis-guide p {
+  font-size: 14px;
+  line-height: 1.65;
+  margin: 6px 0;
+}
+.analysis-guide button {
+  margin: 4px 8px 0 0;
+}
+.night .analysis-guide {
+  background: #142c40;
+  color: #edf5fe;
+}

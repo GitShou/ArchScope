@@ -1,7 +1,7 @@
 import type { Graph, Link } from "./model";
 import { applyEdits, isMuted, type Edit } from "./editModel";
 import { combine, links } from "./relations";
-import { detail } from "./levels";
+import { detail, sharedDetail } from "./levels";
 import { physicalView } from "./physical";
 import { visible, overview } from "./views";
 import {
@@ -76,7 +76,7 @@ export function prepareView(g: Graph | undefined, options: ViewOptions) {
   const matchesSelection = selectionMatcher(filter);
   const filtering = diagram && (!!filter.query.trim() || !!matchesSelection);
   const hidden = new Set(edit.hidden);
-  const physical = diagram && depth === 3 && mode <= 1;
+  const physical = diagram && !sharedLinks && depth === 3 && mode <= 1;
   const placement =
     physical && !filtering && source
       ? {
@@ -138,7 +138,9 @@ export function prepareView(g: Graph | undefined, options: ViewOptions) {
     edited && diagram
       ? placement || filtering
         ? { ...edited, members: {} as Record<string, string[]> }
-        : detail(edited, depth)
+        : sharedLinks
+          ? sharedDetail(edited, depth)
+          : detail(edited, depth)
       : undefined;
   const filtered = reduced
     ? overview(reduced, filter.query, nearby, matchesSelection)

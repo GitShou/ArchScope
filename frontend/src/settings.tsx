@@ -101,11 +101,11 @@ export type Defaults = {
   endpoint: string;
   snapshot: boolean;
 };
-export async function request<T>(
+export async function response(
   path: string,
   method = "GET",
   payload?: unknown,
-): Promise<T> {
+): Promise<Response> {
   if (document.getElementById("archscope-snapshot"))
     throw Error("オフライン表示です");
   const prefix =
@@ -129,7 +129,14 @@ export async function request<T>(
       (await res.json().catch(() => null))?.detail ||
         `HTTP ${res.status}　ArchScopeの応答を取得できません。ローカルサーバーとプロキシを確認してください。`,
     );
-  return res.json();
+  return res;
+}
+export async function request<T>(
+  path: string,
+  method = "GET",
+  payload?: unknown,
+): Promise<T> {
+  return (await response(path, method, payload)).json();
 }
 let draft: SettingsDraft | undefined;
 export async function stackConnections() {
@@ -215,13 +222,14 @@ export function Settings({
     wait(true);
     alert("");
     try {
-      const result = await request<{ saved: true; settings_revision: string }>(
-        preferencesPath(defaults.settings_revision),
-        "PUT",
-        o,
-      );
+      const result = await request<{
+        saved: true;
+        settings_revision: string;
+        active_aws: ActiveSettings["active_aws"];
+      }>(preferencesPath(defaults.settings_revision), "PUT", o);
       setDefaults({ ...defaults, settings_revision: result.settings_revision });
       onSaved({
+        active_aws: result.active_aws ?? null,
         mcp_enabled: o.mcp_enabled,
         settings_revision: result.settings_revision,
         active_provider: o.ai_enabled ? o.provider : "",
