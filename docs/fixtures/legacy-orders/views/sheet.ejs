@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>受注日報</title>
+<table>
+  <caption>状態別の伝票数と数量</caption>
+  <thead><tr><th>状態</th><th>伝票数</th><th>数量</th></tr></thead>
+  <tbody>
+  <% rows.forEach(function (row) { %>
+    <tr><td><%= row.state %></td><td><%= row.slips %></td><td><%= row.units %></td></tr>
+  <% }); %>
+  </tbody>
+</table>
+</html>

@@ -1,5 +1,42 @@
 # ArchScope 検証記録
 
+<a id="complex-baseline"></a>
+## 複雑な構成と旧式のモノリスの基準値（第9優先の準備）
+
+[第9優先](03-plan.md#complex-inputs)で改善を測るため、`c2580cb` の Web API で公開5リポジトリからの抜粋148ファイルと合成例1件を調べた。Windows の一時 DB に6件の設定をインポートし、会社モードのローカル解析を各2回実施した。各組で集計とグラフの辺が一致した。対象コード、ビルド、コンテナ、実 AWS、AI は実行していない。既存の公開13ケースと別の試験で、現在の `benchmark run --suite public` には含まれない。
+
+| プロジェクト ID | 入力範囲 | ノード | 関係 | 処理フロー | 部分解析フラグ |
+|---|---|---:|---:|---:|---|
+| review-eccube | [EC-CUBE 2.13.0](https://github.com/EC-CUBE/ec-cube2/tree/9d428d236baa44358f56a38b3ba336222535f7fd) 25ファイル | 2 | 1 | 0 | なし |
+| review-legacy-orders | [旧受注台帳](fixtures/legacy-orders/README.md)（合成） | 27 | 20 | 7 | なし |
+| review-editor | [Overleaf](https://github.com/overleaf/overleaf/tree/e039ad26c5bf5422eb57b89fc7e57c75055e631d) 39ファイルと [Toolkit](https://github.com/overleaf/toolkit/tree/ff85068956249ad7b9438e771ead729cfe6db56d) 11ファイル | 202 | 130 | 92 | なし |
+| review-ecommerce | [AWS Serverless Ecommerce Platform](https://github.com/aws-samples/aws-serverless-ecommerce-platform/tree/3b9ef36dd3e338c8ab697c2bcb1b672e064e303c) 45ファイル | 286 | 567 | 4 | あり |
+| review-forms | [Formbricks](https://github.com/formbricks/formbricks/tree/d0120bcfb871b09f017509bc77e3b8295992cd56) 28ファイル | 7 | 6 | 0 | あり |
+| review-forms-web | 同じ Formbricks の apps/web のみ | 14 | 5 | 0 | なし |
+
+### 再現手順
+
+解析エンジンの版は `c2580cb`。入力の一覧と合成例はこの文書と同じ版を使う。
+
+1. [公開入力の一覧](complex-sources.lock.json)で各 `repo` と `commit` の `files` にあるファイルだけを取得する。リポジトリごとにフォルダーを分け、相対パスを保つ。改行を変換せず各ファイルの SHA-256 を照合する。公開元のソースや個々の PC の設定は同梱しない。
+2. プロジェクトを作り、ローカルの参照先を登録する。リポジトリ ID は一覧のキーを使う。review-editor は overleaf と toolkit を別リポジトリとして一緒に登録する。review-forms-web のみ ID を web とし、formbricks の apps/web を指定する。合成例は ID を legacy-orders とし、[このフォルダー](fixtures/legacy-orders)自体を指定する。
+3. AWS 照合と AI を無効にして解析し、構成図、ソース解析、診断を確認する。表は保存したグラフ全体の集計。詳細度や絞り込みで画面の件数は変わる。現行の [Git 取得処理](../src/archscope/git_source.py)では TSX や nginx の conf など収集範囲に差があるため、まずローカル入力で比較する。
+
+<a id="legacy-monoliths"></a>
+### 旧式のモノリスで確かめること
+
+**EC-CUBE**　[2013年9月公開の 2.13.0](https://www.ec-cube.net/news/detail.php?news_id=218) から PHP 23件、テーブル定義とライセンスを抜粋した。[注文確認](https://github.com/EC-CUBE/ec-cube2/blob/9d428d236baa44358f56a38b3ba336222535f7fd/data/class/pages/shopping/LC_Page_Shopping_Confirm.php#L75-L76)と[購入履歴](https://github.com/EC-CUBE/ec-cube2/blob/9d428d236baa44358f56a38b3ba336222535f7fd/data/class/pages/mypage/LC_Page_Mypage_History.php#L74-L75)の両方から、設定次第で[期限を過ぎた決済待ち注文をまとめて取り消す処理](https://github.com/EC-CUBE/ec-cube2/blob/9d428d236baa44358f56a38b3ba336222535f7fd/data/class/helper/SC_Helper_Purchase.php#L1349-L1377)に進む。画面の要求で動く一括処理を独立した定期ジョブと誤認しない。[管理側の受注編集](https://github.com/EC-CUBE/ec-cube2/blob/9d428d236baa44358f56a38b3ba336222535f7fd/data/class/pages/admin/order/LC_Page_Admin_Order_Edit.php#L706-L742)と[売上集計](https://github.com/EC-CUBE/ec-cube2/blob/9d428d236baa44358f56a38b3ba336222535f7fd/data/class/pages/admin/total/LC_Page_Admin_Total.php#L514-L566)でも同じ受注表を扱う。今回の検出は条件付き SQL 1件のみで、これらの処理経路は追えなかった。
+
+**旧受注台帳**　旧画面と後付けの倉庫 API は一つの Express プロセスに同居する。夜間締めは別プロセスとして設計した。5ルートを検出し、フローは実装のみ5件、単独操作2件。DB 参照6件はすべて別の候補ノードになった。各処理が同じ注文表を扱う根拠と、物理的な接続先が未確認であることを同時に示せるかを測る。[入力から読み取れる関係](fixtures/legacy-orders/README.md)と照合し、日報への更新処理の誤付与、夜間処理への誤った HTTP 接続、異なる POST の混同を検査する。
+
+### 他の検証例で確かめること
+
+- **Overleaf と Toolkit**　アプリの呼び出し120件とストレージ関連10件。フローは実装のみ82件、単独操作10件。抜粋から配備先への自動接続は検出されていない。同居する処理と個別サービスを区別する。両リポジトリは別々に版を固定し、分割設定の同時利用は仮定しない。
+- **AWS の EC 基盤**　依存541件、関連付け13件、イベント9件、通信4件。依存をすべて通信として数えない。未対応型や入れ子の参照、パラメーター不足に加え、外部決済の OpenAPI の読取失敗がある。
+- **Formbricks**　直下の解析で `CI::Code::Page` は0件。apps/web だけに絞ると同分類の9件のうち2件は実際の画面（page.tsx）、7件はサーバー側のルート（route.ts）。API 経路はどちらも0件。直下で読み取れなかった Compose は後者で対象外になる。診断が消えたことだけで改善と判定しない。
+
+抜粋は各製品の一部で、件数は現行版の観測値。部分解析フラグがなくても関係を見落とす場合がある。入力の省略、対象外の形式、対応する形式の解析漏れを分け、[比較試験](06-quality.md#diagram-comparison)で根拠をたどれる経路と誤って結んではいけない経路を採点する。
+
 <a id="checks-p7"></a>
 ## 第7優先のレビューと検証
 
