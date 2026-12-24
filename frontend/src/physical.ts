@@ -39,6 +39,9 @@ const components: Record<string, RegExp> = {
   Batch: /^(ComputeEnvironment|JobQueue)$/,
   ECR: /^Repository$/,
   OpenSearchService: /^Domain$/,
+  OpenSearchServerless: /^Collection$/,
+  SSM: /^(Parameter|Document)$/,
+  WAFv2: /^WebACL$/,
   Redshift: /^Cluster$/,
   MQ: /^Broker$/,
   MSK: /^Cluster$/,
@@ -56,12 +59,26 @@ const flow = new Set([
   "TRIGGER",
   "PUBLISH",
   "SERVICE_DNS",
+  "INVOKE",
+  "PROTECTS",
+  "DEAD_LETTER",
 ]);
 const group = "AWS::ElasticLoadBalancingV2::TargetGroup";
 
 const systemComponent =
   /^(External::|OnPrem::|Manual::Group::|CI::Endpoint::(HTTP|DB)$|CI::Kubernetes::(Deployment|Service|DaemonSet|StatefulSet|Pod|Job|Ingress|CronJob)$)/;
-const systemFlow = new Set(["HTTP", "DB", "TCP", "UDP", "TLS"]);
+const systemFlow = new Set([
+  "APP_DATABASE",
+  "APP_HTTP",
+  "APP_DEPLOYMENT",
+  "APP_ENV",
+  "APP_WRAPPER",
+  "HTTP",
+  "DB",
+  "TCP",
+  "UDP",
+  "TLS",
+]);
 
 export function physicalView(g: Graph, scope: "system" | "aws"): Graph {
   const bySource = new Map<string, Edge[]>();
@@ -70,10 +87,16 @@ export function physicalView(g: Graph, scope: "system" | "aws"): Graph {
       e.status !== "inactive" &&
       (flow.has(e.kind) ||
         (scope === "system" &&
-          systemFlow.has(e.kind) &&
-          [e.source_id, e.target_id].some((id) =>
-            systemComponent.test(g.nodes[id]?.type || ""),
-          ))),
+          (e.kind.startsWith("APP_") ||
+            (systemFlow.has(e.kind) &&
+              [e.source_id, e.target_id].some((id) =>
+                systemComponent.test(g.nodes[id]?.type || ""),
+              ))))),
+  );
+  const associated = new Set(
+    flows
+      .filter((e) => e.kind.startsWith("APP_"))
+      .flatMap((e) => [e.source_id, e.target_id]),
   );
   const monitored = new Set(flows.flatMap((e) => [e.source_id, e.target_id]));
   for (const op of g.code_operations) monitored.add(op.to);
@@ -81,7 +104,10 @@ export function physicalView(g: Graph, scope: "system" | "aws"): Graph {
     Object.entries(g.nodes).filter(([id, n]) => {
       const [provider, service, kind] = n.type.split("::");
       if (provider !== "AWS")
-        return scope === "system" && systemComponent.test(n.type);
+        return (
+          scope === "system" &&
+          (associated.has(id) || systemComponent.test(n.type))
+        );
       if (service === "Logs" || service === "CloudWatch")
         return monitored.has(id);
       return (

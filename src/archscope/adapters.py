@@ -43,6 +43,9 @@ def parse(base, roots, *, preview=False, cfn_inputs=None):
         )
     result = json.loads(architecture_json(public_model(analyze(graph))))
     enrich_nodes(graph, result)
+    from .integration import infrastructure_hints
+
+    infrastructure_hints(graph, result)
     if cf:
         from .cfn import bootstrap
 
@@ -63,6 +66,15 @@ def parse(base, roots, *, preview=False, cfn_inputs=None):
         ):
             result["metadata"]["partial"] = True
 
+    from .services_static import enrich_services
+
+    enrich_services(graph, result)
+    from .routing import routes
+
+    routes(graph, result)
+    from .policies import policies
+
+    policies(graph, result)
     index = environment_references(graph)
     result["code_operations"] = list(operations(base, graph, index))
     if preview:

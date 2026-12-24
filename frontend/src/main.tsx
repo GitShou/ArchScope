@@ -1,5 +1,5 @@
 import { componentLabel, settingsFor } from "./physical";
-import { dashPattern, shortLabel, project, type Level } from "./share";
+import { dashPattern, project, type Level } from "./share";
 import {
   downloadHtml,
   localGraph,
@@ -8,10 +8,20 @@ import {
 } from "./standalone";
 import { captureCamera } from "./ZoomCanvas";
 import { downloadFigure } from "./export";
+import { NetworkPanel } from "./NetworkPanel";
 import { ZoomCanvas } from "./ZoomCanvas";
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { createRoot } from "react-dom/client";
-import { arrange, groups, Frames, icon, color, type Layout } from "./layout";
+import {
+  planLayout,
+  NodeName,
+  fitText,
+  groups,
+  Frames,
+  icon,
+  color,
+  type Layout,
+} from "./layout";
 import "./style.css";
 import { Settings, request as api, type Options } from "./settings";
 import "./settings.css";
@@ -29,9 +39,10 @@ import { destination, prepareView } from "./viewModel";
 import { useEdits } from "./edit";
 import { position, pinAt } from "./position";
 import { Parameters, type Inputs } from "./cloudformation";
-import { applicationGrid, levels, layered, tiers } from "./levels";
+import { levels, tiers } from "./levels";
 import { bundleRoutes } from "./bundles";
 import { positioner } from "./relations";
+import { instanceGraph } from "./instances";
 import { usageText } from "./usage";
 import type { Annotation, Graph, Link } from "./model";
 import { Projects } from "./projects";
@@ -60,6 +71,12 @@ type Change = {
   status: string;
   before: string | null;
   after: string | null;
+};
+const roleNames: Record<string, string> = {
+  application: "アプリ",
+  infrastructure: "インフラ",
+  library: "ライブラリ",
+  delivery: "配布・ビルド",
 };
 const short = (s: string) => s.split("#").pop()!;
 const stamp = (r: Run) => new Date(r.stamp).toLocaleString("ja-JP");
@@ -146,6 +163,7 @@ function DependencyBadge({
 }
 
 function Diagram({
+  mode,
   placement,
   depth,
   graph,
@@ -156,6 +174,7 @@ function Diagram({
   lines,
 }: {
   graph: Graph;
+  mode: number;
   placement?: Graph;
   depth: number;
   select: (v: string) => void;
@@ -226,19 +245,18 @@ function Diagram({
           ]),
         ),
         !!placement,
+        mode,
       ]),
-    [graph, lines, depth, placement],
+    [graph, lines, depth, placement, mode],
   );
   useEffect(() => {
     let alive = true;
     set(undefined);
     fail(false);
-    const [ids, connections, columns, types, physical] = JSON.parse(signature);
-    Promise.resolve(
-      applicationGrid(types, connections) ||
-        (columns && layered(columns, connections)) ||
-        arrange(ids, connections, physical),
-    )
+    const [ids, connections, columns, types, physical, mode] =
+      JSON.parse(signature);
+    Promise.resolve()
+      .then(() => planLayout(ids, connections, columns, types, physical, mode))
       .then((g) => {
         if (alive) set(g);
       })
@@ -266,10 +284,19 @@ function Diagram({
     Object.values(layout.pos),
     layout.w - 20,
     layout.h - 20,
+    layout.frames,
   );
   return (
-    <ZoomCanvas camera={initial?.camera} onBackgroundClick={clearSelection}>
-      <svg viewBox={`-20 -20 ${layout.w} ${layout.h}`}>
+    <ZoomCanvas
+      layout={layout}
+      selected={selected}
+      camera={initial?.camera}
+      onBackgroundClick={clearSelection}
+    >
+      <svg
+        textRendering="geometricPrecision"
+        viewBox={`-20 -20 ${layout.w} ${layout.h}`}
+      >
         <defs>
           <marker
             id="arr"
@@ -319,7 +346,9 @@ function Diagram({
           const label = trunk
             ? (compact ? "" : caption + " ") + "×" + trunk.count
             : caption;
-          const { x, y } = hide ? path[0] : place(trunk?.arrow ?? path, label);
+          const { x, y, textLength } = hide
+            ? { ...path[0], textLength: undefined }
+            : place(trunk?.arrow ?? path, label);
           const draw = (points: typeof path, arrow: boolean) => (
             <polyline
               fill="none"
@@ -345,6 +374,8 @@ function Diagram({
               )}
               <text
                 display={hide ? "none" : undefined}
+                textLength={textLength}
+                lengthAdjust="spacingAndGlyphs"
                 x={x}
                 y={y}
                 stroke="white"
@@ -472,22 +503,18 @@ function Diagram({
                   <text
                     x="100"
                     y="81"
+                    lengthAdjust="spacingAndGlyphs"
+                    textLength={fitText(componentLabel(n), 186, 13)}
                     textAnchor="middle"
                     fontSize="13"
                     fill="#38526b"
                   >
                     {componentLabel(n)}
                   </text>
-                  <text
-                    x="100"
-                    y="63"
-                    textAnchor="middle"
-                    fontWeight="600"
-                    fontSize="15"
-                    fill="#192c45"
-                  >
-                    {shortLabel(n.annotation?.label || n.logical_id)}
-                  </text>
+                  <NodeName
+                    name={n.annotation?.label || n.logical_id}
+                    physical
+                  />
                 </>
               ) : (
                 <>
@@ -517,18 +544,21 @@ function Diagram({
                       fill={tone}
                     />
                   )}
-                  <text x="49" y="28" fill={tone} fontSize="13">
+                  <text
+                    x="49"
+                    y="28"
+                    fill={tone}
+                    fontSize="13"
+                    textLength={fitText(
+                      n.type.split("::").pop()?.slice(0, 19) || "",
+                      141,
+                      13,
+                    )}
+                    lengthAdjust="spacingAndGlyphs"
+                  >
                     {n.type.split("::").pop()?.slice(0, 19)}
                   </text>
-                  <text
-                    x="15"
-                    y="66"
-                    fill="#192c45"
-                    fontWeight="600"
-                    fontSize="15"
-                  >
-                    {shortLabel(n.annotation?.label || n.logical_id)}
-                  </text>
+                  <NodeName name={n.annotation?.label || n.logical_id} />
                 </>
               )}
               {(source || target) && (
@@ -692,7 +722,13 @@ function App() {
   const [targetIndex, choose] = useState(initial?.targetIndex ?? 0);
   const [repository, filterRepo] = useState(initial?.repository ?? "");
   const current = raw?.targets?.[targetIndex];
-  const g = useMemo(
+  const [expandTF, setExpandTF] = useState(initial?.expandTF ?? false);
+  const hasTF = useMemo(
+    () =>
+      Object.values(raw?.nodes ?? {}).some((n) => n.tf_instances !== undefined),
+    [raw],
+  );
+  const targetGraph = useMemo(
     () =>
       current && raw
         ? {
@@ -702,6 +738,12 @@ function App() {
           }
         : raw,
     [current, raw],
+  );
+  const instanceView = expandTF && hasTF;
+  const expanding = tab === 0 && instanceView;
+  const g = useMemo(
+    () => (targetGraph && expanding ? instanceGraph(targetGraph) : targetGraph),
+    [targetGraph, expanding],
   );
   const repos = useMemo(
     () =>
@@ -729,12 +771,19 @@ function App() {
       ? (choice ?? (resourceCount > 60 && resourceCount <= 250 ? 1 : 4))
       : 4;
   const [inferred, showInferred] = useState(initial?.inferred ?? true);
-  function scopeOf(kind: number, repo: string) {
-    return JSON.stringify(["archscope-layout-v1", h.view_key, kind, repo]);
+  function scopeOf(kind: number, repo: string, individual = instanceView) {
+    return JSON.stringify([
+      individual ? "archscope-instances-v1" : "archscope-layout-v1",
+      h.view_key,
+      kind,
+      repo,
+    ]);
   }
-  function embeddedEdit(kind: number, repo: string) {
+  function embeddedEdit(kind: number, repo: string, individual = instanceView) {
     if (!snapshot) return undefined;
-    return initial?.mode === kind && initial.repository === repo
+    return initial?.mode === kind &&
+      initial.repository === repo &&
+      !!initial.expandTF === individual
       ? initial.edit
       : null;
   }
@@ -806,8 +855,12 @@ function App() {
   );
   function openResource(id: string) {
     if (!g) return;
+    const individual = instanceView && !g.nodes[id]?.tf_instances;
     const next = destination(g, id, options, (kind, repo) =>
-      editor.read(scopeOf(kind, repo), embeddedEdit(kind, repo)),
+      editor.read(
+        scopeOf(kind, repo, individual),
+        embeddedEdit(kind, repo, individual),
+      ),
     );
     if ("error" in next) {
       alert(next.error);
@@ -816,6 +869,7 @@ function App() {
     alert("");
     if (repository !== next.repository)
       setListFilter((current) => ({ ...noFilter, query: current.query }));
+    setExpandTF(individual);
     filterRepo(next.repository);
     pickStack(next.stack);
     showInactive(next.inactive);
@@ -908,6 +962,7 @@ function App() {
               dark,
               graph: localGraph(raw),
               view: {
+                expandTF: instanceView,
                 mode,
                 depth: choice,
                 dep,
@@ -1253,6 +1308,9 @@ function App() {
                   ][tab]
                 }
               </h2>
+              {tab === 0 && mode === 2 && !snapshot && targetGraph?.network && (
+                <NetworkPanel graph={targetGraph} />
+              )}
               <span>
                 {tab === 1 ? (
                   <b role="status">
@@ -1361,6 +1419,24 @@ function App() {
                           : ""}
                   </small>
                 </>
+              )}
+              {tab === 0 && !shared && hasTF && (
+                <label title="個別に解決できた接続だけを表示。添字は表示順です。">
+                  <input
+                    type="checkbox"
+                    checked={expandTF}
+                    onChange={(e) => {
+                      setExpandTF(e.target.checked);
+                      setDiagramFilter(noFilter);
+                      pick("");
+                      setDepth(4);
+                    }}
+                  />
+                  TF 個別展開
+                </label>
+              )}
+              {!!g.unmappedEdges && (
+                <small>対応不明の接続 {g.unmappedEdges} 件を省略</small>
               )}
               {tab === 0 && !shared && !placement && (
                 <label>
@@ -1513,6 +1589,7 @@ function App() {
                     </p>
                   ) : (
                     <Diagram
+                      mode={mode}
                       key={depth}
                       placement={filtered?.summary ? undefined : placement}
                       depth={filtering ? 4 : depth}
@@ -1603,68 +1680,98 @@ function App() {
                           {n.annotation.note}
                         </p>
                       )}
-                      {!snapshot && g.nodes[sel] && n.id === sel && (
-                        <details key={sel + id} className="editor">
-                          <summary>表示名・コメントを編集</summary>
-                          <form
-                            onSubmit={async (e) => {
-                              e.preventDefault();
-                              const form = e.currentTarget;
-                              const fields = new FormData(form);
-                              try {
-                                const annotation = await api<Annotation>(
-                                  "runs/" + id + "/annotation",
-                                  "PUT",
-                                  {
-                                    node: sel,
-                                    label: fields.get("label"),
-                                    note: fields.get("note"),
-                                  },
-                                );
-                                setG((prev) =>
-                                  prev && prev === raw
-                                    ? {
-                                        ...prev,
-                                        nodes: {
-                                          ...prev.nodes,
-                                          [sel]: { ...n, annotation },
-                                        },
-                                      }
-                                    : prev,
-                                );
-                                form
-                                  .closest("details")
-                                  ?.removeAttribute("open");
-                              } catch (err) {
-                                alert(String(err));
-                              }
-                            }}
-                          >
-                            <label>
-                              表示名
-                              <input
-                                name="label"
-                                maxLength={80}
-                                defaultValue={n.annotation?.label}
-                              />
-                            </label>
-                            <label>
-                              コメント
-                              <textarea
-                                name="note"
-                                rows={3}
-                                maxLength={1000}
-                                defaultValue={n.annotation?.note}
-                              />
-                            </label>
-                            <p>
-                              全履歴と再解析後に反映されます。空欄で元に戻せます。
-                            </p>
-                            <button>保存</button>
-                          </form>
-                        </details>
-                      )}
+                      {!snapshot &&
+                        !n.tf_block &&
+                        g.nodes[sel] &&
+                        n.id === sel && (
+                          <details key={sel + id} className="editor">
+                            <summary>表示名・コメントを編集</summary>
+                            <form
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                const form = e.currentTarget;
+                                const fields = new FormData(form);
+                                try {
+                                  const annotation = await api<Annotation>(
+                                    "runs/" + id + "/annotation",
+                                    "PUT",
+                                    {
+                                      node: sel,
+                                      label: fields.get("label"),
+                                      note: fields.get("note"),
+                                    },
+                                  );
+                                  setG((prev) =>
+                                    prev && prev === raw
+                                      ? {
+                                          ...prev,
+                                          nodes: {
+                                            ...prev.nodes,
+                                            [sel]: { ...n, annotation },
+                                          },
+                                        }
+                                      : prev,
+                                  );
+                                  form
+                                    .closest("details")
+                                    ?.removeAttribute("open");
+                                } catch (err) {
+                                  alert(String(err));
+                                }
+                              }}
+                            >
+                              <label>
+                                表示名
+                                <input
+                                  name="label"
+                                  maxLength={80}
+                                  defaultValue={n.annotation?.label}
+                                />
+                              </label>
+                              <label>
+                                コメント
+                                <textarea
+                                  name="note"
+                                  rows={3}
+                                  maxLength={1000}
+                                  defaultValue={n.annotation?.note}
+                                />
+                              </label>
+                              <p>
+                                全履歴と再解析後に反映されます。空欄で元に戻せます。
+                              </p>
+                              <button>保存</button>
+                            </form>
+                          </details>
+                        )}
                       {!n.type.startsWith("Summary::") && <p>{n.type}</p>}
+                      {n.tf_block && <p>Terraform の個別リソース（表示順）</p>}
+                      {n.schedule_state && (
+                        <p>
+                          スケジュール　
+                          {(
+                            { ENABLED: "有効", DISABLED: "無効" } as Record<
+                              string,
+                              string
+                            >
+                          )[n.schedule_state] || "不明"}
+                        </p>
+                      )}
+                      {n.repository &&
+                      g.metadata?.repository_roles?.[n.repository]?.length ? (
+                        <p>
+                          リポジトリの推定用途　
+                          {g.metadata.repository_roles[n.repository]
+                            .map((r) => roleNames[r] || r)
+                            .join("・")}
+                        </p>
+                      ) : null}
+                      {n.schedule_expression && (
+                        <p>
+                          実行条件　<code>{n.schedule_expression}</code>
+                        </p>
+                      )}
+                      {n.framework && <p>フレームワーク　{n.framework}</p>}
                       {n.instance_count !== undefined && (
                         <p>静的なインスタンス数　{n.instance_count}</p>
                       )}
@@ -1780,6 +1887,51 @@ function App() {
                           ))}
                         </details>
                       )}
+                      {g.edges
+                        .filter(
+                          (e) =>
+                            e.evidence_sites?.length &&
+                            (e.source_id === n.id || e.target_id === n.id),
+                        )
+                        .map((edge, i) => (
+                          <details
+                            key={i}
+                            open
+                            className="integration-evidence"
+                          >
+                            <summary>
+                              {(
+                                {
+                                  APP_DEPLOYMENT: "配置候補",
+                                  APP_ENV: "環境変数の候補",
+                                  APP_DATABASE: "DB 接続候補",
+                                  APP_HTTP: "HTTP 接続候補",
+                                  APP_WRAPPER: "呼び出し候補",
+                                } as Record<string, string>
+                              )[edge.kind] || "候補"}
+                              の根拠
+                            </summary>
+                            {edge.evidence_sites!.map((site, j) => (
+                              <button
+                                key={j}
+                                className="rel"
+                                disabled={!g.nodes[site.node]}
+                                onClick={() => openResource(site.node)}
+                              >
+                                <small>
+                                  {j === 0
+                                    ? "参照元"
+                                    : j === edge.evidence_sites!.length - 1
+                                      ? "参照先"
+                                      : "経由"}
+                                </small>
+                                <br />
+                                {site.template}
+                                {site.line ? ":" + site.line : ""}
+                              </button>
+                            ))}
+                          </details>
+                        ))}
                       <h3>
                         {tab === 1 && <ListIcon name="links" />}接続と根拠
                       </h3>

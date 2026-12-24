@@ -1,5 +1,7 @@
 """Conservative joins: manual pins > scoped CloudFormation / plan > unique explicit names."""
 
+import hashlib
+import json
 import re
 from collections import Counter, defaultdict
 
@@ -8,6 +10,24 @@ _IDENT = r"[A-Za-z_][\w-]*"
 _ADDRESS = re.compile(
     rf"(?:module\.{_IDENT}(?:{_INDEX.pattern})?\.)*aws_[\w-]+\.{_IDENT}(?:{_INDEX.pattern})?"
 )
+_MODULE = re.compile(
+    rf"module\.{_IDENT}(?:{_INDEX.pattern})?(?:\.module\.{_IDENT}(?:{_INDEX.pattern})?)*"
+)
+
+
+def subscript(index):
+    return "[" + json.dumps(index, ensure_ascii=True) + "]"
+
+
+def instance_id(block_id: str, address: str) -> str:
+    # Never expose module or for_each key strings from tfvars in the public graph.
+    return block_id + "@tf-" + hashlib.sha256(address.encode()).hexdigest()[:24]
+
+
+def _canonical(address: str, pattern=_ADDRESS):
+    if not isinstance(address, str) or len(address) > 4096 or not pattern.fullmatch(address):
+        raise ValueError("invalid resource address")
+    return _INDEX.sub(lambda match: subscript(json.loads(match[0][1:-1])), address)
 
 
 def block_address(node):
@@ -21,12 +41,22 @@ def block_address(node):
 def instances(nodes, mapping, plan):
     """Project indexed Plan IDs onto unique blocks for comparison only."""
     grouped = defaultdict(list)
+    canonical_ids = {}
+    ambiguous = set()
     for address, value in sorted((plan or {}).items()):
         if not value or len(address) > 4096 or "[" not in address:
             continue
-        block = _INDEX.sub("", address)
-        if _ADDRESS.fullmatch(address):
-            grouped[block].append(value)
+        try:
+            canonical = _canonical(address)
+        except ValueError:
+            continue
+        if canonical in canonical_ids and canonical_ids[canonical] != value:
+            ambiguous.add(canonical)
+        canonical_ids[canonical] = value
+    for canonical, value in canonical_ids.items():
+        if canonical not in ambiguous:
+            block = _INDEX.sub("", canonical)
+            grouped[block].append((canonical, value))
     counts = Counter(block_address(n) for n in nodes.values())
     result = {}
     owners = {}
@@ -43,18 +73,30 @@ def instances(nodes, mapping, plan):
         ):
             result[key] = node
             continue
-        for i, value in enumerate(grouped[block]):
+        expanded = {row["id"]: row["index"] for row in node.get("tf_instances", [])}
+        for i, (address, value) in enumerate(grouped[block]):
             virtual = (key, i)
             owners[virtual] = key
-            result[virtual] = node
+            ident = instance_id(key, address)
+            result[virtual] = dict(node, tf_instance_id=ident) if ident in expanded else node
             pins[virtual] = value
     return result, pins, owners
 
 
 def plan_hints(plan):
     hints = {}
+    ambiguous = set()
 
-    def visit(module):
+    def visit(module, prefix="", depth=0):
+        if depth > 64:
+            raise ValueError("module depth")
+        if module.get("address"):
+            path = _canonical(module["address"], _MODULE) + "."
+            if prefix and not path.startswith(prefix):
+                if _INDEX.sub("", path).count("module.") != 1:
+                    raise ValueError("module path mismatch")
+                path = prefix + path
+            prefix = path
         for r in module.get("resources", []):
             if r.get("mode") != "managed" or not r.get("type", "").startswith("aws_"):
                 continue
@@ -65,16 +107,23 @@ def plan_hints(plan):
             for field in ("arn", "id"):
                 value = values.get(field)
                 if isinstance(value, str) and value and not secret.get(field):
-                    address = r.get("address")
-                    if not isinstance(address, str) or not address.strip():
+                    address = _canonical(r.get("address"))
+                    if prefix and not address.startswith("module."):
+                        address = prefix + address
+                    if (
+                        not address.startswith(prefix)
+                        or not _INDEX.sub("", address).split(".")[-2] == r["type"]
+                    ):
                         raise ValueError("invalid resource address")
+                    if address in hints and hints[address] != value:
+                        ambiguous.add(address)
                     hints[address] = value
                     break
         for child in module.get("child_modules", []):
-            visit(child)
+            visit(child, prefix, depth + 1)
 
     visit(plan["planned_values"]["root_module"])
-    return hints
+    return {k: v for k, v in hints.items() if k not in ambiguous}
 
 
 def normalize_inventory(snapshot: dict, conflicts: set[tuple[str, str]] | None = None) -> None:

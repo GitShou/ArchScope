@@ -346,6 +346,24 @@ async function smoke(browser, files) {
   await filter.fill("flow");
   await card("extra").waitFor({ state: "detached" });
   await card("flowMiddle").click();
+  await page.getByRole("button", {name:"ミニマップ"}).click();
+  const map = page.locator(".minimap");
+  await page.getByRole("button", { name:"選択を中央に" }).click();
+  const marker=map.locator("rect").last();
+  const start=await marker.getAttribute("x");
+  await map.click({position: {x: 180,y: 64}});
+  assert.notEqual(await marker.getAttribute("x"),start);
+  await page.getByRole("button", { name:"拡大", exact:true }).click();
+  await page.getByRole("button", { name:"選択を中央に" }).click();
+  const distance = await card("flowMiddle").evaluate(el=>{
+    const area=el.closest(".canvas"), frame=area.getBoundingClientRect();
+    const m=el.getScreenCTM(), c=new DOMPoint(100,43).matrixTransform(m);
+    return Math.hypot(c.x-frame.left-area.clientWidth/2,c.y-frame.top-area.clientHeight/2);
+  });
+  assert.ok(distance<2, "Selected resource should be centered: " + distance);
+  assert.ok(Number(await map.locator("rect").last().getAttribute("width"))>0);
+  await page.getByRole("button", {name:"ミニマップ"}).click();
+  await page.getByRole("button", { name:"全体表示",exact:true }).click();
   const badges = page.locator(
     ".canvas g[data-dependency-source], .canvas g[data-dependency-target]",
   );
@@ -423,7 +441,7 @@ async function smoke(browser, files) {
   assert.match(await menu.locator('option[value="3"]').innerText(), /部分/);
   assert.deepEqual(errors, []);
   console.log(
-    "Passed filter, direct dependencies, clear, drag, four HTML round trips and cancelled history refresh",
+    "Passed minimap, center, filter, direct dependencies, clear, drag, four HTML round trips and cancelled history refresh",
   );
   await page.close();
 }

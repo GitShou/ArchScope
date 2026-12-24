@@ -6,15 +6,18 @@ import re
 import yaml
 
 from . import endpoints
+from .integration_sources import application_signals, docker_builds
 from .operations import scan
 
 
-def extract(base, scope, *, php_files=None) -> tuple[dict, list, list]:
+def extract(base, scope, *, php_files=None, application=False) -> tuple[dict, list, list]:
     services: list = []
     workloads: list = []
     nodes: dict = {}
     edges: dict[tuple[str, str, str], dict] = {}
     diagnostics: list = []
+    images: dict[str, list] = {}
+    stages_by_file = {}
 
     def vertex(kind, name, line=None, *, identity=None):
         key = (scope, rel, kind, identity if identity is not None else name)
@@ -110,6 +113,9 @@ def extract(base, scope, *, php_files=None) -> tuple[dict, list, list]:
                         continue
                     raise ValueError
                 text = path.read_text(encoding="utf-8-sig")
+                if path.suffix.lower() in {".sh", ".ps1"} and "docker" in text:
+                    for target, build in docker_builds(rel, text):
+                        images.setdefault(target, []).append(build)
                 if name == "Dockerfile":
                     stages: dict = {}
                     stage_index = 0
@@ -141,6 +147,8 @@ def extract(base, scope, *, php_files=None) -> tuple[dict, list, list]:
                             parent = stages.get(match[1].lower())
                             if parent:
                                 connect(parent, current, "COPY", line)
+                    if current:
+                        stages_by_file[rel] = current
                     continue
                 if not workflow and path.suffix.lower() in {
                     ".js",
@@ -154,6 +162,11 @@ def extract(base, scope, *, php_files=None) -> tuple[dict, list, list]:
                 }:
                     try:
                         endpoints.scan(path, text, vertex, connect, nodes)
+                        if application and (facts := application_signals(rel, text)):
+                            key = vertex("Code::Source", path.name, facts.get("line"))
+                            if "framework" in facts:
+                                nodes[key]["framework"] = facts.pop("framework")
+                            nodes[key]["_app_hints"] = facts
                     except (SyntaxError, ValueError, yaml.YAMLError, RecursionError):
                         diagnostics.append(
                             {"severity": "warning", "code": "ENDPOINT_INCOMPLETE", "scope": rel}
@@ -188,6 +201,9 @@ def extract(base, scope, *, php_files=None) -> tuple[dict, list, list]:
                 diagnostics.append(
                     {"severity": "warning", "code": "PIPELINE_INCOMPLETE", "scope": rel}
                 )
+    for file, stage in stages_by_file.items():
+        if file in images:
+            nodes[stage]["_app_hints"] = {"builds": images[file]}
     for sid, ns, selector in services:
         for wid, namespace, labels in workloads:
             if ns == namespace and selector <= labels:

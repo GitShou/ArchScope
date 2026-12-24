@@ -327,6 +327,8 @@ def compare(nodes, snapshot, mapping, bindings=None, plan=None):
             }
         )
         if key in owners:
+            if "tf_instance_id" in node:
+                rows[-1]["tf_instance_id"] = node["tf_instance_id"]
             parent = owners[key]
             entry = rows.pop()
             if parent not in groups:

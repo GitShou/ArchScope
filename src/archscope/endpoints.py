@@ -131,6 +131,19 @@ def literals(ext, text):
 
 def configuration(ext, text):
     data = json.loads(text) if ext == ".json" else yaml.load(text, Loader=yaml.BaseLoader)
+    if isinstance(data, dict):
+        # A template's metadata, examples and deployment outputs are not application calls.
+        resources = data.get("Resources")
+        if "AWSTemplateFormatVersion" in data or (
+            isinstance(resources, dict)
+            and any(
+                isinstance(item, dict)
+                and isinstance(item.get("Type"), str)
+                and "::" in item["Type"]
+                for item in resources.values()
+            )
+        ):
+            return
     pending = [data]
     seen = set()
     while pending and len(seen) < 1024:
@@ -245,6 +258,8 @@ def extract(path, text):
 
 
 def correlate(graph: dict) -> None:
+    from .integration import integrate
+
     index: dict = {}
     for ident, n in graph["nodes"].items():
         if n.get("dns_key"):
@@ -279,3 +294,4 @@ def correlate(graph: dict) -> None:
                     "evidence_ids": [],
                 }
             )
+    integrate(graph)

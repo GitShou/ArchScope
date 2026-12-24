@@ -110,6 +110,7 @@ export function bundleRoutes(layout: Layout, lines: Link[], selected?: string) {
         vertical,
         sign,
         line.label,
+        line.kind,
         !!line.conditional,
         !!line.inferred,
         !!line.src,
@@ -158,7 +159,34 @@ export function bundleRoutes(layout: Layout, lines: Link[], selected?: string) {
       for (const b of boxes) if (sign < 0) b.x = -b.x - b.w;
       // Try alternate channels if another card blocks a branch or the common section.
       let best: Entry[] = [];
+      let bestCount = 0;
+      let crossings = Infinity;
       let rail = 0;
+      const related = new Set(entries.map((e) => e.index));
+      // Compare channels in the same coordinates as the incoming branches.
+      // Exclude the paths which will be replaced by this bundle.
+      // Keep bundling large graphs, but skip the per-channel crossing score
+      // past the same cutoff as improveRoutes.
+      const others =
+        lines.length > 500
+          ? []
+          : layout.paths.flatMap((path, index) =>
+              related.has(index)
+                ? []
+                : path.slice(1).map((to, i) => {
+                    const from = path[i];
+                    const x1 = sign * (vertical ? from.y : from.x),
+                      x2 = sign * (vertical ? to.y : to.x);
+                    const y1 = vertical ? from.x : from.y,
+                      y2 = vertical ? to.x : to.y;
+                    return {
+                      x: Math.min(x1, x2),
+                      u: Math.max(x1, x2),
+                      y: Math.min(y1, y2),
+                      v: Math.max(y1, y2),
+                    };
+                  }),
+            );
       for (const distance of new Set([
         Math.min(104, gap * 0.62),
         gap * 0.4,
@@ -196,7 +224,8 @@ export function bundleRoutes(layout: Layout, lines: Link[], selected?: string) {
                 b.y + b.h + 4 > start.y,
             ),
         );
-        if (usable.length <= best.length) continue;
+        const count = new Set(usable.map((entry) => entry.source)).size;
+        if (count < 2 || count < bestCount) continue;
         const ys = [end.y, ...usable.map((e) => e.start.y)];
         const minY = Math.min(...ys),
           maxY = Math.max(...ys);
@@ -210,9 +239,35 @@ export function bundleRoutes(layout: Layout, lines: Link[], selected?: string) {
           )
         )
           continue;
+        let hits = 0;
+        for (const line of others) {
+          if (line.x === line.u) {
+            if (
+              line.x > x &&
+              line.x < end.x &&
+              line.y < end.y &&
+              line.v > end.y
+            )
+              hits++;
+            if (line.x < x)
+              for (const { start } of usable)
+                if (line.x > start.x && line.y < start.y && line.v > start.y)
+                  hits++;
+          } else if (
+            line.y === line.v &&
+            line.x < x &&
+            x < line.u &&
+            minY < line.y &&
+            line.y < maxY
+          )
+            hits++;
+        }
+        if (count === bestCount && hits >= crossings) continue;
+        bestCount = count;
+        crossings = hits;
         best = usable;
         rail = x;
-        if (best.length === entries.length) break;
+        if (best.length === entries.length && !crossings) break;
       }
       const members = [...new Set(best.map((e) => e.source))];
       if (members.length < 2) continue;

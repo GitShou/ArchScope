@@ -3,8 +3,15 @@
 import json
 from pathlib import Path
 
+from .policies import POLICY_TYPES
+from .routing import ROUTE_TYPES
+from .services_static import STATIC_TYPES
+
 CATALOG = json.loads(Path(__file__).with_name("services.yaml").read_text(encoding="utf-8"))
 TYPES = {v["terraform"]: k for k, v in CATALOG.items()}
+TYPES.update(STATIC_TYPES)
+TYPES.update(ROUTE_TYPES)
+TYPES.update(POLICY_TYPES)
 TYPES.update(
     aws_route="AWS::EC2::Route",
     aws_route_table_association="AWS::EC2::SubnetRouteTableAssociation",

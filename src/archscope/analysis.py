@@ -70,7 +70,7 @@ def _analyze_single(base, settings, *, preview=False):
     )
     from .pipeline import extract
 
-    ci, edges, warnings = extract(base, scope)
+    ci, edges, warnings = extract(base, scope, application=True)
     if not items and not ci:
         from .workspace import NoAnalysisTargets
 

@@ -6,8 +6,11 @@ from urllib.parse import urlsplit
 
 from template_diagram_generator.expressions import literal
 from template_diagram_generator.loader import TemplateLoader
-from template_diagram_generator.models import ReferenceKind
-from template_diagram_generator.resolver import ResolveOptions, _Resolver
+from template_diagram_generator.models import ReferenceKind, ResolvedValue, ValueKind
+from template_diagram_generator.resolver import ResolveError, ResolveOptions, _Resolver
+
+from .cfn_expressions import StaticExpressions, index_nested_exports, matching_scope
+from .cfn_hints import HintText, dynamic_names, init_commands, startup_reads
 
 
 def fields(n):
@@ -44,6 +47,8 @@ class Loader(TemplateLoader):
     def __init__(self):
         super().__init__()
         self.docs = {}
+        self.conditions = {}
+        self.pseudo = {}
 
     def load(self, path, *, source_name=None):
         if path not in self.docs:
@@ -146,9 +151,43 @@ def descriptors(doc):
 class StackResolver(_Resolver):
     """The pinned resolver only accepts overrides on roots. Keep sibling instances distinct."""
 
-    def __init__(self, options, loader, overrides):
+    def __init__(self, options, loader, overrides, exporter_ids=()):
         super().__init__(options, loader)
         self.overrides = overrides
+        self.exporter_ids = exporter_ids
+        self.evaluator = StaticExpressions(self)
+
+    def _index_exports(self):
+        super()._index_exports()
+        index_nested_exports(self, self.exporter_ids)
+
+    def import_value(self, site, source, name):
+        root = self.scopes[site.stack_id.partition("/")[0]].root_input
+        scope_id = site.stack_id
+        while "/" in scope_id:
+            if not matching_scope(root, self.overrides.get(scope_id, {})):
+                self.issue("IMPORT_SCOPE_UNKNOWN", "Inconsistent stack scope.", site, source)
+                return self._record_reference(
+                    site,
+                    source,
+                    ReferenceKind.IMPORT_VALUE,
+                    None,
+                    None,
+                    ResolvedValue(
+                        ValueKind.UNKNOWN,
+                        state=site.state,
+                        reference_ids=name.reference_ids,
+                        reason="IMPORT_SCOPE_UNKNOWN",
+                    ),
+                )
+            scope_id = scope_id.rpartition("/")[0]
+        return super().import_value(site, source, name)
+
+    def _parameter_value(self, scope, name, declaration, site):
+        # Apply the same boundary as the settings form to nested inputs and defaults.
+        if sensitive_parameter(name):
+            return ResolvedValue(ValueKind.REDACTED, state=site.state, reason="SENSITIVE_PARAMETER")
+        return super()._parameter_value(scope, name, declaration, site)
 
     def _passed_parameter(self, scope, name):
         if scope.parent_id:
@@ -216,57 +255,75 @@ def evaluate(base, roots, inputs):
             "children": {},
         }
     paths = {}
+    exporters = set()
     for _ in range(25):
-        resolver = StackResolver(ResolveOptions(base, nested_stack_paths=paths), loader, inputs)
+        resolver = StackResolver(
+            ResolveOptions(base, nested_stack_paths=paths), loader, inputs, exporters
+        )
         graph = resolver.run(configured)
+        previous = paths, exporters
+        paths = {}
+        exporters = set()
+        has_imports = any(r.kind == ReferenceKind.IMPORT_VALUE for r in graph.references.values())
         # Validate against the actual file, including when a parent condition or URL changed.
         for key, scope in resolver.scopes.items():
+            if (
+                has_imports
+                and scope.parent_id
+                and any("Export" in fields(value) for value in scope.outputs.values())
+            ):
+                exporters.add(key)
             if scope.parent_id and key in inputs:
                 params = descriptors(loader.docs[scope.path])
                 for name, value in inputs[key].get("parameters", {}).items():
                     if name not in params or not valid_parameter(params[name], value):
                         raise ValueError("nested parameter")
-        before = len(paths)
         for r in graph.resources.values():
             if r.type != "AWS::CloudFormation::Stack" or r.condition_state == "false":
                 continue
             key = r.stack_id + "/" + r.logical_id
-            if key in paths:
-                continue
             url = r.evaluated_properties.property("TemplateURL")
             if not url or url.kind != "literal":
                 continue
             mapped = local_template(base, (base / r.source.template).parent, url.value)
             if mapped:
                 paths[key] = mapped
-        if before == len(paths):
+        if previous == (paths, exporters):
             break
+    else:
+        raise ResolveError("Nested stack bindings did not stabilize")
     for key, scope in resolver.scopes.items():
+        root = resolver.scopes[key.partition("/")[0]].root_input
+        custom = inputs.get(key, {})
+        loader.pseudo[key] = {
+            "AWS::Region": custom.get("region") or root.region,
+            "AWS::AccountId": custom.get("account_id") or root.account_id,
+            "AWS::StackName": custom.get("stack_name")
+            or (root.stack_name if not scope.parent_id else None),
+        }
+        loader.conditions[key] = {
+            name: symbol.value
+            for name in scope.conditions
+            if (symbol := resolver.symbols.get((key, "condition", name)))
+            and symbol.kind == "literal"
+            and type(symbol.value) is bool
+        }
         if scope.parent_id:
             root_schema = schema[key.partition("/")[0]]
             root_schema["children"][key] = {
                 "file": scope.path.relative_to(base).as_posix(),
                 "fields": descriptors(loader.docs[scope.path]),
-                "region": root_schema["region"],
+                "region": loader.pseudo[key]["AWS::Region"],
             }
     return graph, schema, {k: v.as_posix() for k, v in paths.items()}, loader
-
-
-def strings(node):
-    if node is None:
-        return
-    if isinstance(node.value, str):
-        yield node.value
-    for item in fields(node).values():
-        yield from strings(item)
-    for item in node.sequence() or ():
-        yield from strings(item)
 
 
 def bootstrap(base, graph, loader, result):
     """Emit conservative startup hints, never command text or resolved parameter values."""
     import collections
     import hashlib
+
+    from .integration import startup_hints
 
     refs = collections.defaultdict(list)
     for ref in graph.references.values():
@@ -276,6 +333,20 @@ def bootstrap(base, graph, loader, result):
             refs[ref.source_entity].append(ref)
     ssm = collections.defaultdict(list)
     secrets = collections.defaultdict(list)
+    parameter_names = collections.defaultdict(dict)
+
+    def deployment(stack_id):
+        # Keep a whole branch separate after an account or region override,
+        # including grandchildren which inherit the root's pseudo parameters.
+        scope = loader.pseudo[stack_id]
+        while "/" in stack_id:
+            parent = stack_id.rpartition("/")[0]
+            if any(scope[k] != loader.pseudo[parent][k] for k in ("AWS::AccountId", "AWS::Region")):
+                break
+            stack_id = parent
+        return stack_id
+
+    boundaries = {key: deployment(key) for key in loader.pseudo}
     for r in graph.resources.values():
         if (
             r.type in {"AWS::SSM::Parameter", "AWS::SecretsManager::Secret"}
@@ -284,7 +355,9 @@ def bootstrap(base, graph, loader, result):
             name = r.evaluated_properties.property("Name")
             if name and name.kind == "literal" and isinstance(name.value, str):
                 store = ssm if r.type == "AWS::SSM::Parameter" else secrets
-                store[r.stack_id.split("/")[0], name.value].append(r.id)
+                store[boundaries[r.stack_id], name.value].append(r.id)
+                if store is ssm:
+                    parameter_names[r.stack_id][r.logical_id] = name.value
     seen = set()
 
     def record(r, target, op, ref=None, config=False):
@@ -311,30 +384,36 @@ def bootstrap(base, graph, loader, result):
             }
         )
 
-    dynamic = re.compile(
-        r"\{\{resolve:(ssm(?:-secure)?|secretsmanager):([A-Za-z0-9/_+=.@-]+)(?::[^{}\r\n]*)?\}\}"
-    )
+    def named(r, service, name, *, config):
+        store = secrets if service == "SecretsManager" else ssm
+        choices = store.get((boundaries[r.stack_id], name), [])
+        if len(choices) == 1 and choices[0] != r.id:
+            record(r, choices[0], service, config=config)
+            return
+        context = "DYNAMIC" if config else "STARTUP"
+        reason = "AMBIGUOUS" if len(choices) > 1 else "UNRESOLVED"
+        code = f"CFN_{context}_{reason}"
+        if (r.id, code) not in seen:
+            seen.add((r.id, code))
+            result["diagnostics"].append({"severity": "warning", "code": code, "scope": r.id})
+
+    renderers = {
+        key: HintText(stack, loader.conditions[key], {**loader.pseudo[key], **parameter_names[key]})
+        for key, stack in graph.stacks.items()
+        if key in loader.conditions
+    }
     for r in graph.resources.values():
         if r.condition_state == "false":
             continue
+        strings = renderers[r.stack_id].strings
         for value in strings(r.properties):
-            for match in dynamic.finditer(value):
-                service, name = match.groups()
-                store = secrets if service == "secretsmanager" else ssm
-                choices = store.get((r.stack_id.split("/")[0], name), [])
-                if len(choices) == 1 and choices[0] != r.id and name != "arn":
-                    record(
-                        r, choices[0], "SecretsManager" if store is secrets else "SSM", config=True
-                    )
-        if (
-            r.type
-            not in {
-                "AWS::EC2::Instance",
-                "AWS::EC2::LaunchTemplate",
-                "AWS::AutoScaling::LaunchConfiguration",
-            }
-            or r.condition_state == "false"
-        ):
+            for service, name in dynamic_names(value):
+                named(r, service, name, config=True)
+        if r.type not in {
+            "AWS::EC2::Instance",
+            "AWS::EC2::LaunchTemplate",
+            "AWS::AutoScaling::LaunchConfiguration",
+        }:
             continue
         props = fields(r.properties)
         if r.type == "AWS::EC2::LaunchTemplate":
@@ -348,6 +427,7 @@ def bootstrap(base, graph, loader, result):
             for line in s.splitlines()
             if not line.lstrip().startswith("#")
         )
+        startup_hints(result["nodes"][r.id], text, script.source.line)
         ops = set()
         if re.search(r"\bmount\s+.*(?:nfs|efs)", text):
             ops.add("EFS")
@@ -355,12 +435,16 @@ def bootstrap(base, graph, loader, result):
             ops.add("S3")
         if re.search(r"\b(?:mysql|psql|DB_HOST|DATABASE_URL)\b", text, re.IGNORECASE):
             ops.add("RDS")
+        region = loader.pseudo[r.stack_id]["AWS::Region"]
+        for service, name in startup_reads(text, region):
+            ops.add(service)
+            named(r, service, name, config=False)
         for ref in refs[r.id]:
             dest = ref.resolved_target_ids[0]
             if dest not in graph.resources:
                 continue
             service = graph.resources[dest].type.partition("::")[2].partition("::")[0]
-            if service in ops:
+            if service in {"EFS", "RDS", "S3"} and service in ops:
                 record(r, dest, service, ref.id)
         if re.search(r"\bcfn-init\b", text):
             ops.add("cfn-init")
@@ -368,23 +452,12 @@ def bootstrap(base, graph, loader, result):
             if doc:
                 resources = fields(fields(doc.root).get("Resources"))
                 meta = fields(fields(resources.get(r.logical_id)).get("Metadata"))
-                for part in strings(meta.get("AWS::CloudFormation::Init")):
-                    for line in part.splitlines():
-                        if line.lstrip().startswith("#"):
-                            continue
-                        for match in re.finditer(
-                            r"\baws\s+ssm\s+get-parameters?\b.*?--names?\s+([/\w{}$.-]+)", line
-                        ):
-                            ops.add("SSM")
-
-                            def sub(m, stack=graph.stacks[r.stack_id]):
-                                val = stack.parameters.get(m[1])
-                                return str(val.value) if val and val.kind == "literal" else m[0]
-
-                            name = re.sub(r"\$\{(\w+)\}", sub, match[1])
-                            choices = ssm.get((r.stack_id.split("/")[0], name), [])
-                            if len(choices) == 1:
-                                record(r, choices[0], "SSM")
+                init = meta.get("AWS::CloudFormation::Init")
+                for part, line in init_commands(init, text, r.logical_id, strings):
+                    startup_hints(result["nodes"][r.id], part, line)
+                    for service, name in startup_reads(part, region):
+                        ops.add(service)
+                        named(r, service, name, config=False)
         if ops:
             result["nodes"][r.id]["bootstrap"] = {
                 "operations": sorted(ops),

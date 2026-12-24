@@ -14,8 +14,8 @@ export const names = [
 ];
 const types: Record<number, RegExp> = {
   1: /^AWS::/,
-  2: /^AWS::(EC2|ElasticLoadBalancingV2?|Route53|CloudFront|NetworkFirewall|GlobalAccelerator|DirectConnect)::/,
-  3: /^CI::(Code|Endpoint|Kubernetes)::|^AWS::(Lambda|Serverless|ECS|EKS|ApiGatewayV2?|AppRunner|StepFunctions|Batch|ElasticBeanstalk|EC2::Instance)/,
+  2: /^AWS::(EC2|ElasticLoadBalancingV2?|Route53|CloudFront|NetworkFirewall|WAFv2|GlobalAccelerator|DirectConnect)::/,
+  3: /^CI::(Code|Endpoint|Kubernetes)::|^AWS::(Lambda|Serverless|ECS|EKS|ApiGatewayV2?|AppRunner|Scheduler|StepFunctions|Batch|ElasticBeanstalk|EC2::Instance)/,
   5: /^AWS::(CloudFront|Route53|ApiGatewayV2?|GlobalAccelerator|DirectConnect|EC2::(InternetGateway|VPNConnection|VPCPeeringConnection))|^External::|^CI::Endpoint::(HTTP|DB)/,
   6: /^AWS::(IAM|SSO|IdentityStore)::/,
   7: /^AWS::(CloudWatch|Logs|XRay|CloudTrail|Config|Grafana|APS|ApplicationInsights|Synthetics)::/,
@@ -38,7 +38,7 @@ export function visible(
     lines = lines.filter(
       (x) =>
         x.src ||
-        /^(条件付き )?(起動時|DATA_ACCESS|TRAFFIC|EVENT|TRIGGER|PUBLISH|HTTP|TCP|UDP|TLS|DB|SQL|サービスDNS|ラベル一致)/.test(
+        /^(条件付き )?(起動時|タスク呼び出し|配置候補|環境変数|DB 接続候補|HTTP 接続候補|DATA_ACCESS|TRAFFIC|EVENT|TRIGGER|PUBLISH|HTTP|TCP|UDP|TLS|DB|SQL|サービスDNS|ラベル一致)/.test(
           x.label,
         ),
     );

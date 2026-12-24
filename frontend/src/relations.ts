@@ -31,54 +31,82 @@ export function positioner(
   nodes: Point[],
   bound = Infinity,
   bottom = Infinity,
+  frames: (Point & { w: number })[] = [],
 ) {
-  const boxes = nodes.map(({ x, y }) => ({ x, y, w: 200, h: 86 }));
+  // Reserve titles as well as card bodies. A path may cross a frame header.
+  const boxes = [
+    ...nodes.map(({ x, y }) => ({ x, y, w: 200, h: 86 })),
+    ...frames.map(({ x, y, w }) => ({ x, y, w, h: 32 })),
+  ];
+  const clamp = (v: number, min: number, max: number) =>
+    Math.max(min, Math.min(max, v));
   return (path: Point[], label: string) => {
-    const w =
-      16 +
-      Array.from(label).reduce(
-        (a, c) => a + (c.charCodeAt(0) > 127 ? 14 : 9),
-        0,
-      );
+    const natural = Array.from(label).reduce(
+      (a, c) => a + (c.charCodeAt(0) > 127 ? 14 : 9),
+      0,
+    );
     const segments = path
       .slice(1)
-      .map((b, i) => ({ a: path[i], b }))
-      .sort((s, t) => Math.abs(t.b.x - t.a.x) - Math.abs(s.b.x - s.a.x));
-    let best = { x: path[0]?.x ?? 0, y: path[0]?.y ?? 0 },
-      score = Infinity;
-    outer: for (const offsets of [
-      [-9, 18, -28, 37],
-      [-43, 51, -56, 68, -80, 90],
-    ])
-      for (const shift of [0, 15, -15, 30, -30, 45, -45, 60, -60, 75, -75])
-        for (const { a, b } of segments)
-          for (const t of [0.5, 0.33, 0.67])
-            for (const d of offsets) {
-              const x = Math.max(
-                  w / 2,
-                  Math.min(bound - w / 2, a.x + (b.x - a.x) * t + shift),
-                ),
-                y = Math.max(
-                  16,
-                  Math.min(bottom - 6, a.y + (b.y - a.y) * t + d),
-                );
-              let n = 0;
-              for (const r of boxes)
-                if (
-                  x + w / 2 > r.x &&
-                  x - w / 2 < r.x + r.w &&
-                  y + 6 > r.y &&
-                  y - 16 < r.y + r.h
-                )
-                  n++;
-              if (n < score) {
-                score = n;
-                best = { x, y };
-              }
-              if (!n) break outer;
-            }
-    boxes.push({ x: best.x - w / 2, y: best.y - 16, w, h: 22 });
-    return best;
+      .map((p, i) => ({
+        x: (path[i].x + p.x) / 2,
+        y: (path[i].y + p.y) / 2,
+        span: Math.abs(path[i].x - p.x),
+      }))
+      .sort((a, b) => b.span - a.span);
+    if (!segments.length)
+      segments.push({ x: path[0]?.x ?? 0, y: path[0]?.y ?? 0, span: 0 });
+    const width = Math.max(16, Math.min(bound, natural + 16));
+    let best: Point | undefined;
+    let distance = Infinity;
+    function candidate(cx: number, cy: number, offset: number) {
+      const y = clamp(cy + offset, 16, bottom - 6);
+      if (Math.abs(y - cy) >= distance) return;
+      const x = clamp(cx, width / 2, bound - width / 2);
+      // Only inspect intervals on this row. Slide to a free side of the
+      // obstruction instead of stepping through its interior pixel by pixel.
+      const spans = boxes.filter((b) => b.y < y + 6 && b.y + b.h > y - 16);
+      const open = (px: number) => {
+        const d = Math.abs(px - cx) + Math.abs(y - cy);
+        if (d < distance) {
+          distance = d;
+          best = { x: px, y };
+        }
+      };
+      if (
+        !spans.some((b) => x + width / 2 > b.x && x - width / 2 < b.x + b.w)
+      ) {
+        open(x);
+        return;
+      }
+      let left = 0;
+      for (const b of spans.sort((a, b) => a.x - b.x)) {
+        if (b.x - left >= width)
+          open(clamp(x, left + width / 2, b.x - width / 2));
+        left = Math.max(left, b.x + b.w);
+      }
+      if (bound - left >= width) open(Math.max(x, left + width / 2));
+    }
+    for (const offset of [-9, 18, -32, 41, -55, 64, -78, 87, -101, 110]) {
+      for (const p of segments) candidate(p.x, p.y, offset);
+      if (distance <= Math.abs(offset)) break;
+    }
+    const first = segments[0];
+    if (!best) {
+      // Dense diagrams sometimes have no free strip beside a line. Only
+      // rows at the edge of an occupied band can expose a new gap.
+      const rows = new Set(boxes.flatMap((b) => [b.y - 6, b.y + b.h + 16]));
+      for (const y of rows) candidate(first.x, first.y, y - first.y);
+    }
+    const { x, y } = best ?? {
+      x: clamp(first.x, width / 2, bound - width / 2),
+      y: clamp(first.y - 9, 16, bottom - 6),
+    };
+    boxes.push({ x: x - width / 2, y: y - 16, w: width, h: 22 });
+    return {
+      x,
+      y,
+      textLength: natural + 16 > width ? Math.max(1, width - 16) : undefined,
+    };
   };
 }
 
@@ -110,13 +138,17 @@ export function links(g: Graph, dep: boolean): Link[] {
         )
         .map((e) => ({
           kind: e.kind,
-          evidence: e.via
-            ? e.via.join(" → ") + " 経由"
-            : e.reference && g.references?.[e.reference]?.source
-              ? g.references[e.reference].source?.template +
-                ":" +
-                (g.references[e.reference].source?.line || "?")
-              : undefined,
+          evidence: e.evidence_sites?.length
+            ? e.evidence_sites
+                .map((site) => site.template + ":" + (site.line || "?"))
+                .join(" → ")
+            : e.via
+              ? e.via.join(" → ") + " 経由"
+              : e.reference && g.references?.[e.reference]?.source
+                ? g.references[e.reference].source?.template +
+                  ":" +
+                  (g.references[e.reference].source?.line || "?")
+                : undefined,
           a: e.source_id,
           b: e.target_id,
           label:
@@ -132,6 +164,17 @@ export function links(g: Graph, dep: boolean): Link[] {
                     BOOTSTRAP: "起動時 " + (e.operation || ""),
                     CONFIG_REFERENCE: "設定参照 " + (e.operation || ""),
                     SERVICE_DNS: "サービスDNS",
+                    INVOKE: "タスク呼び出し",
+                    PROTECTS: "WAF 保護",
+                    DEAD_LETTER: "失敗時の送信先",
+                    APP_DEPLOYMENT: "配置候補",
+                    APP_ENV: "環境変数",
+                    APP_DATABASE: "DB 接続候補",
+                    APP_HTTP: "HTTP 接続候補",
+                    APP_WRAPPER: "呼び出し候補",
+                    ROUTE: "経路 " + (e.operation || ""),
+                    DNS: "名前解決",
+                    SG_RULE: "SG 参照",
                     SELECTOR: "ラベル一致",
                     DECLARES: "コマンド定義",
                     NEEDS: "先行ジョブ",

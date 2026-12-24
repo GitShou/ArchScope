@@ -37,11 +37,16 @@ function role(t: string) {
   if (s === "Endpoint" && ["SQL", "DB"].includes(k)) return 5;
   if (/^(External|Manual|CI::Endpoint)::/.test(t)) return 0;
   if (["Route53", "CloudFront", "GlobalAccelerator"].includes(s)) return 1;
-  if (/^(ELB|ElasticLoadBalancingV2?|ApiGatewayV2?|AppSync|Cognito)$/.test(s))
-    return 2;
-  if (/^(SQS|SNS|MQ|Events|Kinesis|MSK|EventBridge)$/.test(s)) return 4;
   if (
-    /^(RDS|DocDB|ElastiCache|DynamoDB|S3|EFS|FSx|OpenSearchService|Redshift|MemoryDB|Neptune|SSM|SecretsManager)$/.test(
+    /^(ELB|ElasticLoadBalancingV2?|ApiGatewayV2?|AppSync|Cognito|WAFv2)$/.test(
+      s,
+    )
+  )
+    return 2;
+  if (/^(SQS|SNS|MQ|Events|Kinesis|MSK|Scheduler|EventBridge)$/.test(s))
+    return 4;
+  if (
+    /^(RDS|DocDB|ElastiCache|DynamoDB|S3|EFS|FSx|OpenSearchService|OpenSearchServerless|Redshift|MemoryDB|Neptune|SSM|SecretsManager)$/.test(
       s,
     )
   )
@@ -55,6 +60,7 @@ function role(t: string) {
     return 3;
   return 7;
 }
+export { role as resourceTier };
 function logical(n: Item) {
   if (!n.type.startsWith("AWS::")) return role(n.type) !== 7;
   if (role(n.type) >= 6) return false;
@@ -190,6 +196,7 @@ export function tiers(nodes: Data["nodes"]) {
 export function layered(
   columns: Record<string, number>,
   lines: Link[],
+  titles: string[] = roles,
 ): Layout | undefined {
   const keys = [...new Set(Object.values(columns))].sort((a, b) => a - b);
   const cols = keys.map((k) =>
@@ -235,7 +242,7 @@ export function layered(
       w: 248,
       h: height,
       kind: "Layer",
-      label: roles[keys[i]],
+      label: titles[keys[i]],
     });
     col.forEach((id, j) => {
       pos[id] = { x: x + 24, y: 66 + 154 * j };

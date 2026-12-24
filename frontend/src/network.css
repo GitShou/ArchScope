@@ -1,0 +1,243 @@
+.net-panel {
+  --net-text: #17304b;
+  --net-muted: #526a81;
+  --net-deny: #af3430;
+  --net-unknown: #8d5300;
+  width: min(1040px, 95vw);
+  max-height: 92dvh;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 0;
+  background: var(--panel);
+  color: var(--net-text);
+  box-shadow: 0 24px 75px #152d4b40;
+  text-align: left;
+  white-space: normal;
+  font:
+    14px/1.55 system-ui,
+    "Yu Gothic UI",
+    sans-serif;
+}
+.net-panel[open] {
+  display: flex;
+  flex-direction: column;
+}
+.net-panel::backdrop {
+  background: #10233875;
+}
+.night .net-panel {
+  --net-text: #e3eff9;
+  --net-muted: #bbcedf;
+  --net-deny: #ffaaa5;
+  --net-unknown: #ffcc82;
+  color-scheme: dark;
+}
+.net-panel .net-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.net-panel .net-title {
+  padding: 16px 22px 12px;
+  flex: none;
+}
+.net-panel .net-title button {
+  margin-left: auto;
+}
+.net-panel .net-title h2 {
+  font-size: 20px;
+}
+.net-panel p {
+  color: var(--net-muted);
+  margin: 10px 0;
+  font-size: 13px;
+}
+.net-panel .net-row p {
+  flex: 1;
+  min-width: 16em;
+  margin: 0;
+}
+.net-panel .net-tabs {
+  padding: 0 22px;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+}
+.net-panel .net-tabs button {
+  background: transparent;
+  border-radius: 0;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  padding: 10px 14px;
+}
+.net-panel .net-tabs button[aria-pressed="true"] {
+  color: var(--accent);
+  border-bottom-color: currentColor;
+}
+.net-panel .net-body {
+  padding: 16px 22px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.net-panel .net-endpoints {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin: 16px 0;
+}
+.net-panel fieldset {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 14px 14px;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.net-panel legend {
+  color: var(--accent);
+  font-weight: 700;
+  padding: 0 5px;
+}
+.net-panel .net-address {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 100px;
+  gap: 12px;
+}
+.net-panel .net-body label {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  min-width: 0;
+  color: var(--net-muted);
+  font-size: 13px;
+}
+.net-panel .net-body :is(input, select) {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--net-text);
+  font-family: inherit;
+  font-size: 14px;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  padding: 7px 9px;
+  margin: 0;
+}
+.net-panel .net-decision {
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.net-panel .net-decision > div {
+  background: var(--tint);
+  font-size: 15px;
+  font-weight: 600;
+  padding: 10px 14px;
+}
+.net-panel .net-decision > div b {
+  margin-left: 10px;
+}
+.net-panel ol {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.net-panel li {
+  display: grid;
+  grid-template-columns: 12em 5em minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.net-panel li span {
+  font-size: inherit;
+  color: var(--net-text);
+}
+.net-panel li small {
+  display: block;
+  color: var(--net-muted);
+  margin: 3px 0 0;
+}
+.net-panel .net-status {
+  color: var(--accent);
+  white-space: nowrap;
+}
+.net-panel .net-status:is([data-status="deny"], [data-status="blocked"]) {
+  color: var(--net-deny);
+}
+.net-panel .net-status[data-status="unknown"] {
+  color: var(--net-unknown);
+}
+.net-panel .net-filters label:first-child {
+  flex: 1;
+  min-width: 12em;
+}
+.net-panel .net-pager {
+  margin-bottom: 10px;
+}
+.net-panel .net-pager b {
+  margin-right: auto;
+  color: var(--accent);
+}
+.net-panel .net-pager button {
+  padding: 5px 12px;
+}
+.net-panel .net-pager button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.net-panel .net-table {
+  overflow: auto;
+  max-height: 50dvh;
+}
+.net-panel table {
+  font-size: 13px;
+  border-collapse: separate;
+  border-spacing: 0;
+  min-width: 760px;
+}
+.net-panel :is(td, th) {
+  padding: 11px 9px;
+  border-bottom: 1px solid var(--line);
+  white-space: normal;
+  max-width: 16em;
+  overflow-wrap: anywhere;
+}
+.net-panel th {
+  background: var(--tint);
+  top: 0;
+  position: sticky;
+  white-space: nowrap;
+}
+@media (max-width: 700px) {
+  .net-panel .net-endpoints {
+    grid-template-columns: 1fr;
+  }
+  .net-panel .net-title,
+  .net-panel .net-body {
+    padding: 12px;
+  }
+  .net-panel .net-tabs {
+    padding: 0 12px;
+  }
+  .net-panel .net-tabs button {
+    padding: 9px 6px;
+    font-size: 13px;
+  }
+  .net-panel .net-title p {
+    order: 3;
+    flex-basis: 100%;
+  }
+  .net-panel li {
+    grid-template-columns: 1fr auto;
+    gap: 4px;
+  }
+  .net-panel li div {
+    grid-column: 1 / -1;
+  }
+}

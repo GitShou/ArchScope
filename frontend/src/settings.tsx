@@ -1,3 +1,4 @@
+import { planIds } from "./plan";
 import { useEffect, useRef, useState } from "react";
 type Target = {
   account: string;
@@ -691,41 +692,7 @@ export function Settings({
                         try {
                           const root = JSON.parse(await file.text())
                             .planned_values.root_module;
-                          const plan: Record<string, string> = {};
-                          type Module = {
-                            resources?: {
-                              mode: string;
-                              type: string;
-                              address: string;
-                              values?: Record<string, unknown>;
-                              sensitive_values?:
-                                Record<string, unknown> | boolean;
-                            }[];
-                            child_modules?: Module[];
-                          };
-                          function visit(m: Module) {
-                            for (const r of m.resources || []) {
-                              if (
-                                r.mode !== "managed" ||
-                                !r.type.startsWith("aws_") ||
-                                r.sensitive_values === true
-                              )
-                                continue;
-                              for (const k of ["arn", "id"]) {
-                                const v = r.values?.[k];
-                                if (
-                                  typeof v === "string" &&
-                                  v &&
-                                  !(r.sensitive_values && r.sensitive_values[k])
-                                ) {
-                                  plan[r.address] = v;
-                                  break;
-                                }
-                              }
-                            }
-                            m.child_modules?.forEach(visit);
-                          }
-                          visit(root);
+                          const plan = planIds(root);
                           update(index, { plan });
                           alert("");
                         } catch {

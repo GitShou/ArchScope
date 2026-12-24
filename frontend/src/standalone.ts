@@ -4,6 +4,7 @@ import type { Projection } from "./share";
 
 export type View = {
   mode: number;
+  expandTF?: boolean;
   depth?: number;
   dep: boolean;
   inactive: boolean;
@@ -43,12 +44,20 @@ function statuses(rows?: Graph["comparison"]) {
     changes: changes(fields),
     instances: instances?.map((i) => ({
       status: i.status,
+      tf_instance_id: i.tf_instance_id,
       changes: changes(i.changes),
     })),
   }));
 }
 
-const startupOperations = new Set(["EFS", "S3", "RDS", "cfn-init", "SSM"]);
+const startupOperations = new Set([
+  "EFS",
+  "S3",
+  "RDS",
+  "cfn-init",
+  "SSM",
+  "SecretsManager",
+]);
 
 // Copy display fields explicitly. Do not serialize the input graph, settings or inventory.
 export function localGraph(g: Graph): Graph {
@@ -79,6 +88,10 @@ export function localGraph(g: Graph): Graph {
           stack_id: n.stack_id,
           state: n.state,
           instance_count: n.instance_count,
+          tf_instances: n.tf_instances?.map(({ id, index }) => ({ id, index })),
+          framework: n.framework,
+          schedule_state: n.schedule_state,
+          schedule_expression: n.schedule_expression,
           bootstrap: n.bootstrap && {
             operations: n.bootstrap.operations.filter((op) =>
               startupOperations.has(op),
@@ -113,6 +126,9 @@ export function localGraph(g: Graph): Graph {
   );
   return {
     nodes,
+    metadata: g.metadata?.repository_roles
+      ? { repository_roles: g.metadata.repository_roles }
+      : undefined,
     references,
     cfn:
       g.cfn &&
@@ -128,7 +144,15 @@ export function localGraph(g: Graph): Graph {
         operation,
         rule_id,
         reference,
+        tf_pairs,
+        evidence_sites,
       }) => ({
+        evidence_sites: evidence_sites?.map(({ node, template, line }) => ({
+          node,
+          template,
+          line,
+        })),
+        tf_pairs: tf_pairs?.map(({ from, to }) => ({ from, to })),
         source_id,
         target_id,
         kind,

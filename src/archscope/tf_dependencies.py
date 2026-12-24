@@ -1,8 +1,7 @@
-"""Supplement unresolved HCL expressions with block-level dependencies only."""
+"""Load HCL locally and add conditional block and instance dependencies."""
 
 import hashlib
 import json
-from collections import defaultdict
 from pathlib import Path
 
 import hcl2
@@ -10,9 +9,13 @@ from lark import Tree
 from lark.exceptions import LarkError
 
 from .jobs import file_facts
+from .tf_expressions import Evaluation
+from .tf_static import CONSTANTS, Analysis, Module
 
 
 def label(tree):
+    if not isinstance(tree, Tree):
+        return ""
     if tree.data == "identifier":
         return str(tree.children[0])
     if tree.data == "string" and len(tree.children) == 1:
@@ -50,32 +53,6 @@ def traversal(tree):
             ),
         )
     return ()
-
-
-def symbols(expr, stack):
-    for term in expr.iter_subtrees():
-        if term.data not in {"get_attr_expr_term", "attr_splat_expr_term", "full_splat_expr_term"}:
-            continue
-        path = traversal(term)
-        if len(path) < 2:
-            continue
-        first, name = path[:2]
-        if first == "module" and len(path) >= 3:
-            yield (stack + "/" + name, "output", path[2])
-        elif first in {"local", "var"}:
-            yield (stack, first, name)
-        elif first not in {
-            "module",
-            "data",
-            "each",
-            "count",
-            "path",
-            "terraform",
-            "self",
-            "provider",
-            "ephemeral",
-        }:
-            yield (stack, "resource", first + "." + name)
 
 
 def shape(expr):
@@ -136,7 +113,7 @@ def shape(expr):
     return None
 
 
-def var_shapes(folder, result):
+def var_shapes(folder, result, module):
     values = {}
     paths = [
         folder / "terraform.tfvars",
@@ -157,6 +134,7 @@ def var_shapes(folder, result):
                 obj = json.loads(text)
                 if not isinstance(obj, dict):
                     raise ValueError
+                module.inputs.update(obj)
                 for key, v in obj.items():
                     values[key] = (
                         ("count", v)
@@ -168,6 +146,9 @@ def var_shapes(folder, result):
             else:
                 for attr in hcl2.parses(text).children[0].children:
                     if attr.data == "attribute":
+                        module.inputs[label(attr.children[0])] = Evaluation().evaluate(
+                            attr.children[-1], CONSTANTS
+                        )
                         val = shape(attr.children[-1])
                         values[label(attr.children[0])] = val if val and val[0] != "var" else None
                     elif attr.data != "new_line_or_comment":
@@ -177,53 +158,28 @@ def var_shapes(folder, result):
         except (LarkError, ValueError, OSError, RecursionError):
             result["diagnostics"].append({"code": "TF_VARS_SKIPPED", "severity": "warning"})
             result["metadata"]["partial"] = True
+            module.invalid_variables = True
             return {}
     return values
 
 
-def declarations(tree, stack):
+def cardinalities(tree):
+    """Cache only legacy direct cardinality facts, never syntax trees or values."""
     for block in tree.children[0].children:
         if block.data != "block":
             continue
-        parts = [label(x) for x in block.children if x.data in {"string", "identifier"}]
-        if not all(parts):
+        names = [label(x) for x in block.children if x.data in {"string", "identifier"}]
+        if len(names) != 3 or names[0] != "resource":
             continue
-        body = block.children[-1]
-        for item in body.children:
-            if item.data not in {"attribute", "block"}:
-                continue
-            field = label(item.children[0])
-            match parts:
-                case ["resource", kind, name]:
-                    key = (stack, "resource", kind + "." + name)
-                case ["locals"]:
-                    key = (stack, "local", field)
-                case ["module", name] if field not in {
-                    "count",
-                    "for_each",
-                    "source",
-                    "depends_on",
-                    "providers",
-                    "version",
-                }:
-                    key = (stack + "/" + name, "var", field)
-                case ["output", name] if field == "value":
-                    key = (stack, "output", name)
-                case _:
-                    continue
-            cardinality = (
-                shape(item.children[-1])
-                if key[1] == "resource"
-                and field in {"count", "for_each"}
-                and item.data == "attribute"
-                else None
-            )
-            yield key, field, item.meta.line, set(symbols(item, stack)), cardinality
+        for item in block.children[-1].children:
+            if item.data == "attribute":
+                name = label(item.children[0])
+                if name in {"count", "for_each"}:
+                    yield names[1] + "." + names[2], name, shape(item.children[-1])
 
 
 def supplement(base: Path, graph, result) -> None:
-    bindings: dict = defaultdict(set)
-    uses = []
+    modules = {}
     contents: dict = {}
     for sid, stack in sorted(graph.stacks.items()):
         if (
@@ -235,7 +191,8 @@ def supplement(base: Path, graph, result) -> None:
         folder = (base / stack.source.template).resolve()
         if not folder.is_relative_to(base):
             continue
-        variables = var_shapes(folder, result) if "/" not in sid else {}
+        module = modules[sid] = Module()
+        variables = var_shapes(folder, result, module) if "/" not in sid else {}
         for path in sorted(folder.glob("*.tf")):
             if (
                 path.is_symlink()
@@ -250,28 +207,23 @@ def supplement(base: Path, graph, result) -> None:
                         data = f.read(4194305)
                     if len(data) > 4194304:
                         raise ValueError
-                    contents[rel] = data
-                data = contents[rel]
+                    contents[rel] = (
+                        hashlib.sha256(data).digest(),
+                        hcl2.parses(data.decode("utf-8-sig").replace("\r\n", "\n")),
+                    )
+                digest, tree = contents[rel]
+                module.add(tree, rel)
                 facts = file_facts(
-                    ("tf", sid, hashlib.sha256(data).digest()),
-                    lambda data=data, sid=sid: list(
-                        declarations(
-                            hcl2.parses(data.decode("utf-8-sig").replace("\r\n", "\n")), sid
-                        )
-                    ),
+                    ("tf", sid, digest),
+                    lambda tree=tree: list(cardinalities(tree)),
                 )
-                for key, field, line, refs, cardinality in facts:
+                for key, field, cardinality in facts:
                     if cardinality and cardinality[0] == "var":
                         cardinality = variables.get(cardinality[1])
                     if cardinality and cardinality[0] == field:
-                        node = result["nodes"].get(sid + "#" + key[2])
+                        node = result["nodes"].get(sid + "#" + key)
                         if node is not None:
                             node["instance_count"] = cardinality[1]
-                    if key[1] == "resource":
-                        if refs:
-                            uses.append((sid, key[2], field, line, refs, rel))
-                    else:
-                        bindings[key].update(refs)
             except InterruptedError:
                 raise
             except (LarkError, ValueError, OSError, RecursionError):
@@ -279,57 +231,40 @@ def supplement(base: Path, graph, result) -> None:
                     {"code": "TF_DEPENDENCY_SKIPPED", "scope": rel, "severity": "warning"}
                 )
                 result["metadata"]["partial"] = True
-    nodes = result["nodes"]
+    analysis = Analysis(modules, result)
+    analysis.run()
+    analysis.reconcile_dynamic(graph)
     pairs = {(e["source_id"], e["target_id"]) for e in result["edges"]}
-    for sid, name, field, line, refs, rel in uses:
-        a = sid + "#" + name
-        if a not in nodes or nodes[a]["state"] in ("false", "inactive"):
+    for (a, b), (field, line, rel) in analysis.relations.items():
+        if (a, b) in pairs:
             continue
-        seen: set[tuple] = set()
-        pending = sorted(refs)
-        while pending and len(seen) < 1024:
-            target = pending.pop()
-            if target in seen:
-                continue
-            seen.add(target)
-            stack_id, category, address = target
-            if category != "resource":
-                pending.extend(sorted(bindings[target] - seen))
-                continue
-            b = stack_id + "#" + address
-            if (
-                a == b
-                or b not in nodes
-                or nodes[b]["state"] in ("false", "inactive")
-                or (a, b) in pairs
-            ):
-                continue
-            pairs.add((a, b))
-            digest = hashlib.sha256(repr((a, b)).encode()).hexdigest()[:24]
-            rid = "tf-expression-" + digest
-            result["references"][rid] = {
-                "id": rid,
-                "source_entity": a,
-                "source_stack_id": sid,
-                "kind": "TERRAFORM_REFERENCE",
-                "path": "/resource/" + name.replace(".", "/") + "/" + field,
-                "source": {"template": rel, "line": line},
+        sid, _, name = a.partition("#")
+        digest = hashlib.sha256(repr((a, b)).encode()).hexdigest()[:24]
+        rid = "tf-expression-" + digest
+        result["references"][rid] = {
+            "id": rid,
+            "source_entity": a,
+            "source_stack_id": sid,
+            "kind": "TERRAFORM_REFERENCE",
+            "path": "/resource/" + name.replace(".", "/") + "/" + field,
+            "source": {"template": rel, "line": line},
+            "status": "conditional",
+            "resolved_target_ids": [b],
+            "direct_target_id": None,
+            "trace": [],
+        }
+        result["edges"].append(
+            {
+                "id": "edge-" + digest,
+                "kind": "DEPENDENCY",
                 "status": "conditional",
-                "resolved_target_ids": [b],
-                "direct_target_id": None,
-                "trace": [],
+                "source_id": a,
+                "target_id": b,
+                "rule_id": "terraform.expression",
+                "reference": rid,
+                "origin": "automatic",
+                "operation": None,
+                "evidence_ids": [],
             }
-            result["edges"].append(
-                {
-                    "id": "edge-" + digest,
-                    "kind": "DEPENDENCY",
-                    "status": "conditional",
-                    "source_id": a,
-                    "target_id": b,
-                    "rule_id": "terraform.expression",
-                    "reference": rid,
-                    "origin": "automatic",
-                    "operation": None,
-                    "evidence_ids": [],
-                }
-            )
+        )
+    analysis.attach()

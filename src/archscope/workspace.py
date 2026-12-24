@@ -47,6 +47,13 @@ def merge(target, part):
     for group in ("cfn", "nested_templates"):
         if group in part:
             target.setdefault(group, {}).update(part[group])
+    if "network" in part:
+        network = target.setdefault("network", {})
+        for collection, entries in part["network"].items():
+            if isinstance(entries, dict):
+                network.setdefault(collection, {}).update(entries)
+            else:
+                network.setdefault(collection, []).extend(entries)
     meta = target["metadata"]
     for key in ("roots", "templates"):
         meta[key].extend(part["metadata"][key])

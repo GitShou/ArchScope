@@ -1,9 +1,11 @@
 import {
   useLayoutEffect,
+  useState,
   useRef,
   type ReactNode,
   type PointerEvent,
 } from "react";
+import type { Layout } from "./layout";
 import { panAxis, wheelFactor, zoomAxis } from "./zoom";
 
 type Camera = { zoom: number; x: number; y: number; restored?: boolean };
@@ -22,16 +24,116 @@ export function captureCamera() {
 }
 export function ZoomCanvas({
   children,
+  layout,
+  selected,
   camera,
   onBackgroundClick,
 }: {
   children: ReactNode;
+  layout: Layout;
+  selected: string;
   camera?: Camera;
   onBackgroundClick?: () => void;
 }) {
   const diagram = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
   const zoom = useRef(1);
+  const [showMap, toggleMap] = useState(false);
+  const viewport = useRef<SVGRectElement>(null);
+  const card = Object.hasOwn(layout.pos, selected)
+    ? layout.pos[selected]
+    : null;
+
+  // Use the actual SVG transform, including the margins added by preserveAspectRatio.
+  function center(x: number, y: number) {
+    const area = canvas.current;
+    const svg = area?.querySelector("svg");
+    const ct = svg?.getScreenCTM();
+    if (!area || !svg || !ct) return;
+    const image = svg.getBoundingClientRect();
+    const size = area.getBoundingClientRect();
+    const target = new DOMPoint(x, y).matrixTransform(ct);
+    // Centering may add scrollbars. Correct for the new content area once.
+    const apply = () =>
+      position(
+        area,
+        panAxis(
+          size.width,
+          image.left - target.x,
+          area.clientWidth / 2,
+          zoom.current,
+        ),
+        panAxis(
+          size.height,
+          image.top - target.y,
+          area.clientHeight / 2,
+          zoom.current,
+        ),
+      );
+    const { clientWidth, clientHeight } = area;
+    apply();
+    if (area.clientWidth !== clientWidth || area.clientHeight !== clientHeight)
+      apply();
+  }
+
+  function navigate(e: PointerEvent<SVGSVGElement>) {
+    const map = e.currentTarget;
+    if (e.type === "pointerdown" && e.button === 0)
+      map.setPointerCapture(e.pointerId);
+    if (!map.hasPointerCapture(e.pointerId)) return;
+    const ct = map.getScreenCTM();
+    if (!ct) return;
+    const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(ct.inverse());
+    center(
+      Math.max(-20, Math.min(layout.w - 20, p.x)),
+      Math.max(-20, Math.min(layout.h - 20, p.y)),
+    );
+  }
+
+  function track() {
+    const area = canvas.current,
+      box = viewport.current;
+    if (!area || !box) return;
+    const matrix = area.querySelector("svg")?.getScreenCTM();
+    if (!matrix || !matrix.a || !matrix.d) return;
+    const { left, top } = area.getBoundingClientRect();
+    const bounds = new DOMPoint(left, top).matrixTransform(matrix.inverse());
+    const x = Math.max(-20, bounds.x),
+      y = Math.max(-20, bounds.y);
+    box.setAttribute("x", String(x));
+    box.setAttribute("y", String(y));
+    box.setAttribute(
+      "width",
+      String(
+        Math.max(
+          0,
+          Math.min(layout.w - 20, bounds.x + area.clientWidth / matrix.a) - x,
+        ),
+      ),
+    );
+    box.setAttribute(
+      "height",
+      String(
+        Math.max(
+          0,
+          Math.min(layout.h - 20, bounds.y + area.clientHeight / matrix.d) - y,
+        ),
+      ),
+    );
+  }
+  useLayoutEffect(() => {
+    if (!showMap) return;
+    const area = canvas.current!;
+    const observer = new ResizeObserver(track);
+    observer.observe(area);
+    observer.observe(area.querySelector("svg")!);
+    area.addEventListener("scroll", track, { passive: true });
+    track();
+    return () => {
+      observer.disconnect();
+      area.removeEventListener("scroll", track);
+    };
+  }, [showMap, layout]);
 
   const pan = useRef<{
     id: number;
@@ -135,6 +237,7 @@ export function ZoomCanvas({
   ) {
     el.style.padding = `${y.before}px ${x.after}px ${y.after}px ${x.before}px`;
     el.scrollTo(x.scroll, y.scroll);
+    track();
   }
 
   function reset() {
@@ -144,6 +247,7 @@ export function ZoomCanvas({
     el.style.removeProperty("--zoom");
     el.style.removeProperty("padding");
     el.scrollTo(0, 0);
+    track();
   }
 
   useLayoutEffect(() => {
@@ -187,10 +291,73 @@ export function ZoomCanvas({
       >
         {children}
       </div>
+      {showMap && (
+        <svg
+          className="minimap"
+          viewBox={`-20 -20 ${layout.w} ${layout.h}`}
+          role="img"
+          aria-label="構成図の全体と表示範囲"
+          onPointerDown={navigate}
+          onPointerMove={navigate}
+        >
+          <title>クリックまたはドラッグで表示位置を移動</title>
+          {layout.frames.map((f, i) => (
+            <rect
+              key={i}
+              x={f.x}
+              y={f.y}
+              width={f.w}
+              height={f.h}
+              fill="#9baec921"
+              stroke="#9baec9"
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
+          {layout.paths.map((path, i) => (
+            <polyline
+              key={i}
+              points={path.map((p) => p.x + "," + p.y).join(" ")}
+              fill="none"
+              stroke="#8397ae"
+              vectorEffect="non-scaling-stroke"
+              strokeWidth={0.65}
+            />
+          ))}
+          {Object.entries(layout.pos).map(([id, p]) => (
+            <rect
+              key={id}
+              x={p.x}
+              y={p.y}
+              width="200"
+              height="86"
+              rx="9"
+              fill={id === selected ? "#f48a15" : "#516e91"}
+            />
+          ))}
+          <rect
+            ref={viewport}
+            fill="#15b6a826"
+            stroke="#07887e"
+            vectorEffect="non-scaling-stroke"
+            strokeWidth="2"
+          />
+        </svg>
+      )}
       <div
         className="zoom"
         title="余白をドラッグして図を移動。Ctrl＋ホイールで拡大・縮小"
       >
+        <button aria-pressed={showMap} onClick={() => toggleMap(!showMap)}>
+          ミニマップ
+        </button>
+        {card && (
+          <button
+            onClick={() => center(card.x + 100, card.y + 43)}
+            title="選択したリソースを中央に表示"
+          >
+            選択を中央に
+          </button>
+        )}
         <button onClick={() => resize(1 / 1.3)} aria-label="縮小">
           −
         </button>

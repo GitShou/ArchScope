@@ -165,6 +165,37 @@ code {
   bottom: 15px;
   right: 0;
   gap: 5px;
+  max-width: 100%;
+  padding: 0 16px;
+  flex-wrap: wrap;
+  justify-content: end;
+}
+.zoom button {
+  padding: 7px 10px;
+  font-size: 13px;
+}
+.zoom button[aria-pressed="true"] {
+  background: #067a72;
+  color: white;
+}
+.minimap {
+  position: absolute;
+  right: 18px;
+  bottom: 64px;
+  width: min(205px, 42cqw);
+  height: min(138px, 30cqh);
+  background: rgba(250, 253, 255, 0.96);
+  border: 1px solid #afc6d7;
+  box-shadow: 0 3px 14px #15304a24;
+  border-radius: 8px;
+  padding: 6px;
+  cursor: crosshair;
+  touch-action: none;
+}
+@container (max-width: 410px) {
+  .minimap {
+    bottom: 108px;
+  }
 }
 footer {
   height: 38px;

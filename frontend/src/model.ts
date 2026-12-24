@@ -3,6 +3,11 @@ import type { Schema } from "./cloudformation";
 export type Annotation = { label: string; note: string };
 type NodeData = {
   instance_count?: number;
+  tf_instances?: { id: string; index: number }[];
+  tf_block?: string;
+  schedule_state?: string;
+  schedule_expression?: string;
+  framework?: string;
   stack_id?: string;
   bootstrap?: { operations: string[]; line?: number };
   manualGroup?: string;
@@ -29,7 +34,11 @@ export type Link = {
   inferred?: boolean;
   src?: string;
 };
+import type { Network } from "./network";
 export type Graph = {
+  network?: Network;
+  metadata?: { repository_roles?: Record<string, string[]> };
+  unmappedEdges?: number;
   cfn?: Schema;
   nested_templates?: Record<string, string>;
   stackGroups?: boolean;
@@ -94,6 +103,7 @@ export type Graph = {
     via?: string;
     candidates?: string[];
     instances?: {
+      tf_instance_id?: string;
       id?: string;
       status: string;
       changes: Record<string, { design: string; actual: string }>;
@@ -109,6 +119,8 @@ export type Graph = {
     rule_id?: string;
     via?: string[];
     reference?: string;
+    tf_pairs?: { from: string; to: string }[];
+    evidence_sites?: { node: string; template: string; line?: number }[];
     source_id: string;
     target_id: string;
     kind: string;

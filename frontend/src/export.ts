@@ -1,4 +1,5 @@
 import { shortLabel, drawio, type Projection } from "./share";
+import { fitText } from "./layout";
 /** Export the reviewed diagram only, excluding history and inspector data. */
 export async function downloadFigure(
   format: "svg" | "png" | "drawio",
@@ -32,19 +33,44 @@ export async function downloadFigure(
     group.setAttribute("aria-label", node.name);
     group.querySelector("title")!.textContent = node.name;
     const labels = group.querySelectorAll("text");
-    if (!local)
-      labels[0].textContent = node.type.split("::").pop()!.slice(0, 19);
-    labels[1].textContent = shortLabel(node.name);
+    if (!local) {
+      const physical = labels[1].getAttribute("x") === "100";
+      const type = node.type.split("::").pop()!.slice(0, 19);
+      const name = shortLabel(node.name);
+      const replace = (
+        label: SVGTextElement,
+        text: string,
+        max: number,
+        size: number,
+      ) => {
+        label.textContent = text;
+        label.setAttribute("font-size", String(size));
+        const limit = fitText(text, max, size);
+        if (limit) {
+          label.setAttribute("textLength", String(limit));
+          label.setAttribute("lengthAdjust", "spacingAndGlyphs");
+        } else label.removeAttribute("textLength");
+      };
+      replace(labels[0], type, physical ? 186 : 141, 13);
+      // Remove the entire local name, including all wrapped tspan children.
+      replace(labels[1], name, physical ? 182 : 170, 15);
+      labels[1].setAttribute("y", physical ? "63" : "66");
+    }
   });
   edges.forEach((group) => {
-    if (!local)
-      group.querySelector("text")!.textContent =
+    if (!local) {
+      const caption = group.querySelector("text")!;
+      caption.removeAttribute("textLength");
+      caption.textContent =
         data.edges[Number(group.dataset.edge)].label +
         (group.dataset.count ? " ×" + group.dataset.count : "");
+    }
   });
   if (!local)
     svg.querySelectorAll<SVGGElement>("g[data-boundary]").forEach((group) => {
-      group.querySelector("text")!.textContent = group.dataset.boundary!;
+      const caption = group.querySelector("text")!;
+      caption.removeAttribute("textLength");
+      caption.textContent = group.dataset.boundary!;
     });
   const xml = new XMLSerializer().serializeToString(svg);
   let blob = new Blob([xml], { type: "image/svg+xml;charset=utf-8" });

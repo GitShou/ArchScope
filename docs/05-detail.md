@@ -105,3 +105,11 @@ Webの従量APIは推論前に[月額台帳](../src/archscope/limits.py)へ見�
 CloudFormationの条件・ネスト・ExportとTerraformのモジュール・反復キーを保持する。UserData、Dockerfile、ECSタスク定義から配置候補を抽出し、環境変数名・設定キーを介してDBやURLに結ぶ。SSM・Secrets Managerは参照先の識別に留め、秘密値を取得しない。
 
 WordPress・MoodleでPHPのComposer・名前空間・DI、DBラッパー、動的URLを追う。Pythonの継承・デコレーターやJS/TSの非同期呼び出しでも、呼び出し元と提供側の根拠を別々に保存する。候補が複数ある場合は未確定として表示する。
+
+<a id="flow-layout"></a>
+## 配置、候補、ネットワーク判定の実装
+
+- [配置処理](../frontend/src/flowLayout.ts)は、確定した通信の向きと図の用途を使って配置する。96ノード、128接続、12列を上限にグリッドを使い、適用できないときは ELK を使う。500接続を超える場合は交差の比較処理を省く。経路の集約後も詳細で個々の相手を確認できる。
+- [Terraform の静的評価](../src/archscope/tf_static.py)はブロック ID を保ち、展開先の匿名 ID と既知の接続の組を追加する。[個別表示](../frontend/src/instances.ts)だけで各カードに展開し、Plan も同じ ID の照合結果を選ぶ。
+- [アプリの照合](../src/archscope/integration.py)は、ローカルで作成した候補を結合し、根拠を持つ条件付きの辺を作る。ファイルと行はローカルで利用する。照合用の中間データは取り除く。
+- [ルール](../src/archscope/policies.py)と[経路](../src/archscope/routing.py)を分けて読み、[通信判定](../frontend/src/network.ts)で照合する。[SG](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html)では送信元の送信規則と宛先の受信規則を確認する。[ネットワーク ACL](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html)は異なるサブネット間の往復で番号順に照合する。[ルートテーブル](https://docs.aws.amazon.com/vpc/latest/userguide/subnet-route-tables.html)は明示関連を優先し、継承先が不明なら保留する。NAT、IGW、VPC エンドポイント、Transit Gateway、ピアリング、DNS は設定上の候補として一覧に載せる。

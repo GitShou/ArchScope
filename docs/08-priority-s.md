@@ -111,3 +111,18 @@ tree-sitter-php 0.25.2（MIT）でソースを実行せず解析する。既存�
 | Cognito | 認証フロー、連携サービス |
 
 複数タグだけで確定せず、ネストしたスタックの識別子、ARN、Terraform Planのモジュールとインスタンスキーを比較する。曖昧な候補と設定差分を分け、取得範囲外のリソースを管理外と断定しない。[第7優先](03-plan.md#improvements)で複数アカウント・リージョン、ReadOnlyAccess、API制限、部分失敗を実測する。
+
+<a id="static-services"></a>
+## 第2優先で追加した静的解析の対応台帳
+
+[12型と Terraform の対応名](03-plan.md#aws-resource-coverage)を両形式で検証した。下表の Lv.3 に表示する型は7つ。設定を含む全12型は Lv.4 で確認できる。既存の AWS 取得台帳53型は変更していない。以下の全型とも AWS 模擬照合・実機試験は第7優先に残る。
+
+| サービス | Lv.3 の主要な型 | 追加の型・確認できる関係 |
+|---|---|---|
+| Step Functions | StateMachine | 静的にたどれる Task の呼び出しと実行ロールを分ける。動的な宛先は診断に残す |
+| OpenSearch | Domain、Collection | ドメインのサブネットや SG の参照、アプリの接続先候補。旧 Terraform の elasticsearch_domain も対応 |
+| Systems Manager | Parameter、Document | Association と対象。パラメータ値やドキュメント本文は出力しない |
+| WAFv2 | WebACL | WebACLAssociation、RuleGroup、IPSet。リージョン内の関連付けと CloudFront 側の指定を区別 |
+| Scheduler | Schedule | ScheduleGroup、実行条件、状態、起動先、ロール、失敗時の送信先。無効時は起動先への実行線を付けない |
+
+[合成例](../tests/test_static_services.py)と[描画確認](10-benchmarks.md#checks-p1-p4)を参照。

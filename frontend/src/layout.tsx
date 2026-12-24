@@ -1,6 +1,13 @@
 import type { ELK, ElkNode } from "elkjs/lib/elk-api";
 import type { Graph, Link } from "./model";
 import { icons } from "./icons";
+import { applicationGrid, layered } from "./levels";
+import {
+  diagramColumns,
+  networkGrid,
+  improveRoutes,
+  flowOrder,
+} from "./flowLayout";
 // esbuild keeps the module in the single offline bundle. Initialize it on first use.
 let router: Promise<ELK> | undefined;
 type Pos = { x: number; y: number };
@@ -18,6 +25,95 @@ export type Layout = {
   paths: Pos[][];
   frames: Frame[];
 };
+
+// System fonts vary by browser. Reserve a full em for Japanese characters
+// and keep a width cap on labels near the edge of a card.
+function glyph(s: string) {
+  if (s.codePointAt(0)! > 127) return 1;
+  if (/[MW@%#]/.test(s)) return 1;
+  if (/[ .iIl|'-]/.test(s)) return 0.34;
+  return /[A-Z]/.test(s) ? 0.74 : 0.61;
+}
+function ems(text: string) {
+  return Array.from(text).reduce((sum, c) => sum + glyph(c), 0);
+}
+export function fitText(text: string, max: number, size: number) {
+  return ems(text) * size > max * 0.9 ? max : undefined;
+}
+export function nameRows(name: string, physical = false): string[] {
+  const width = physical ? 182 : 170;
+  if (ems(name) * 15 <= width) return [name];
+  const limit = width / (physical ? 12 : 14);
+  const chars = Array.from(name);
+  let best = Infinity,
+    split = 0,
+    left = 0;
+  const total = ems(name);
+  for (let i = 1; i < chars.length; i++) {
+    left += glyph(chars[i - 1]);
+    if (left > limit) break;
+    const right = total - left;
+    if (right > limit) continue;
+    const boundary =
+      /[ _./:-]/.test(chars[i - 1]) ||
+      (/[a-z]/.test(chars[i - 1]) && /[A-Z]/.test(chars[i]));
+    const cost = Math.abs(left - right) + (boundary ? 0 : 2);
+    if (cost < best) {
+      best = cost;
+      split = i;
+    }
+  }
+  if (split)
+    return [chars.slice(0, split).join(""), chars.slice(split).join("")];
+  // Preserve the identifying suffix even if a third line would be needed.
+  let first = "",
+    last = "";
+  for (const c of chars) {
+    if (ems(first + c) > limit) break;
+    first += c;
+  }
+  const used = Array.from(first).length;
+  for (let i = chars.length - 1; i >= used; i--) {
+    if (ems("…" + chars[i] + last) > limit) break;
+    last = chars[i] + last;
+  }
+  return [first, "…" + last];
+}
+export function NodeName({
+  name,
+  physical = false,
+}: {
+  name: string;
+  physical?: boolean;
+}) {
+  const rows = nameRows(name, physical);
+  const single = rows.length === 1;
+  const x = physical ? 100 : 15;
+  const y = physical ? (single ? 63 : 54) : single ? 66 : 55;
+  const size = single ? 15 : physical ? 12 : 14;
+  return (
+    <text
+      x={x}
+      y={y}
+      textAnchor={physical ? "middle" : "start"}
+      fontWeight="600"
+      fontSize={size}
+      fill="#192c45"
+    >
+      {rows.map((row, i) => (
+        <tspan
+          key={i}
+          x={x}
+          y={y + i * (size + 2)}
+          textLength={fitText(row, physical ? 182 : 170, size)}
+          lengthAdjust="spacingAndGlyphs"
+        >
+          {row}
+        </tspan>
+      ))}
+    </text>
+  );
+}
 export function icon(type: string) {
   const [, service, resource] = type.split("::");
   if (service === "EC2" && resource !== "Instance")
@@ -206,11 +302,14 @@ export function groups(g: Graph, placement?: Graph) {
     }
     if (
       g.stackGroups &&
+      !(placement && (vpcs.includes(id) || subnets.includes(id))) &&
       n.stack_id &&
       g.cfn?.[n.stack_id.split("/")[0]] &&
       n.stack_id.includes("/")
     ) {
-      path.splice(1, 0, [
+      // In the physical view one network can span multiple stacks. The full
+      // configuration view instead groups settings by their owning stack.
+      path.splice(placement ? path.length : 1, 0, [
         "Stack",
         n.stack_id.split("/").slice(1).join("/"),
         n.stack_id,
@@ -226,6 +325,65 @@ export function groups(g: Graph, placement?: Graph) {
       if (occupied.has(id)) delete paths[id];
   }
   return paths;
+}
+
+export async function planLayout(
+  paths: Record<string, string[][]>,
+  lines: Link[],
+  columns: Record<string, number> | null,
+  types: Record<string, string>,
+  physical: boolean,
+  mode: number,
+): Promise<Layout> {
+  const groups = Object.values(paths).flat();
+  const scoped = groups.some(([kind]) =>
+    ["VPC", "Stack", "Subnet", "Group", "AZ"].includes(kind),
+  );
+  const grid = applicationGrid(types, lines);
+  if (grid) return grid;
+  if (!groups.some(([kind]) => kind === "Group")) {
+    const profile = columns
+      ? { columns, titles: undefined }
+      : !scoped
+        ? diagramColumns(types, lines, mode)
+        : undefined;
+    const simple = profile && layered(profile.columns, lines, profile.titles);
+    if (simple) return improveRoutes(simple, lines);
+    const network = networkGrid(paths, types, lines, physical);
+    if (network) return improveRoutes(network, lines);
+  }
+  const rank = flowOrder(types, lines);
+  // A creation dependency can point back along a traffic path. Let ELK
+  // place the traffic first and restore every original arrow afterwards.
+  const active = new Set(
+    lines
+      .filter(
+        (x) =>
+          x.kind &&
+          [
+            "TRAFFIC",
+            "EVENT",
+            "TRIGGER",
+            "PUBLISH",
+            "DATA_ACCESS",
+            "code",
+          ].includes(x.kind) &&
+          !x.inferred &&
+          !x.conditional,
+      )
+      .map((x) => JSON.stringify([x.a, x.b])),
+  );
+  const routes = lines.map((line) =>
+    line.kind === "DEPENDENCY" &&
+    rank[line.a] > rank[line.b] &&
+    active.has(JSON.stringify([line.b, line.a]))
+      ? { ...line, a: line.b, b: line.a }
+      : line,
+  );
+  const layout = await arrange(paths, routes, physical);
+  for (let i = 0; i < routes.length; i++)
+    if (routes[i] !== lines[i]) layout.paths[i]?.reverse();
+  return improveRoutes(layout, lines);
 }
 export async function arrange(
   pathsById: Record<string, string[][]>,
@@ -372,11 +530,33 @@ export function Frames({
   return (
     <>
       {frames.map((f) => {
+        const heading =
+          physical && f.kind === "Account"
+            ? "AWS Cloud"
+            : f.kind === "Public" || f.kind === "Private"
+              ? f.kind + " Subnet"
+              : f.kind;
+        const offset = icons[f.kind] ? 40 : 10;
+        const max = f.w - offset - 10;
+        const label =
+          !f.label || ["AWS Account", "Region"].includes(f.label)
+            ? ""
+            : f.label;
+        const chars = Array.from(label);
+        const caption =
+          heading +
+          (label
+            ? " · " +
+              (chars.length > 24
+                ? chars.slice(0, 13).join("") + "…" + chars.slice(-10).join("")
+                : label)
+            : "");
         const stroke: Record<string, string> = {
           Layer: "#177b78",
           Account: "#232f3e",
           Region: "#0878b7",
           VPC: "#24825b",
+          Stack: "#786195",
           AZ: "#3185ab",
           ...(physical ? { Subnet: "#48779c", Subnets: "#48779c" } : {}),
           Private: "#2582ac",
@@ -395,7 +575,7 @@ export function Frames({
                 height={f.h}
                 stroke={stroke[f.kind] || "#8394a6"}
                 strokeDasharray={
-                  ["AZ", "Region", "Subnets"].includes(f.kind)
+                  ["AZ", "Region", "Subnets", "Stack"].includes(f.kind)
                     ? "6 5"
                     : undefined
                 }
@@ -424,20 +604,15 @@ export function Frames({
                 stroke={physical ? "white" : undefined}
                 strokeWidth={physical ? 4 : undefined}
                 paintOrder="stroke"
-                x={f.x + (physical && !icons[f.kind] ? 10 : 40)}
+                x={f.x + offset}
                 y={f.y + 22}
                 fontSize="13"
+                textLength={fitText(caption, max, 13)}
+                lengthAdjust="spacingAndGlyphs"
                 fontWeight="600"
                 fill={stroke[f.kind] || "#43546a"}
               >
-                {physical && f.kind === "Account"
-                  ? "AWS Cloud"
-                  : f.kind === "Public" || f.kind === "Private"
-                    ? f.kind + " Subnet"
-                    : f.kind}
-                {!f.label || ["AWS Account", "Region"].includes(f.label)
-                  ? ""
-                  : " · " + f.label.slice(0, 24)}
+                {caption}
               </text>
             )}
           </g>
