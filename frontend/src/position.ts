@@ -24,7 +24,7 @@ function clampToFrame(base: Layout, id: string, p: Pos) {
   return { x, y };
 }
 
-function overlaps(a: Pos, b: Pos) {
+export function overlaps(a: Pos, b: Pos) {
   return Math.abs(a.x - b.x) < 200 && Math.abs(a.y - b.y) < 86;
 }
 

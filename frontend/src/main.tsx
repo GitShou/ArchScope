@@ -1,3 +1,5 @@
+import { DiagramWorkspace } from "./DiagramWorkspace";
+import { layoutSignature, calculateLayout } from "./diagramScene";
 import { componentLabel, settingsFor } from "./physical";
 import { dashPattern, project, type Level } from "./share";
 import {
@@ -12,16 +14,7 @@ import { NetworkPanel } from "./NetworkPanel";
 import { ZoomCanvas } from "./ZoomCanvas";
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { createRoot } from "react-dom/client";
-import {
-  planLayout,
-  NodeName,
-  fitText,
-  groups,
-  Frames,
-  icon,
-  color,
-  type Layout,
-} from "./layout";
+import { NodeName, fitText, Frames, icon, color, type Layout } from "./layout";
 import "./style.css";
 import { Settings, request as api, type Options } from "./settings";
 import { ordinaryRun, providers, type ActiveSettings } from "./settingsDraft";
@@ -45,7 +38,7 @@ import { useEdits } from "./edit";
 import { selectCards, type Pos } from "./editModel";
 import { position, pinSelectionAt } from "./position";
 import { Parameters, type Inputs } from "./cloudformation";
-import { levels, tiers } from "./levels";
+import { levels } from "./levels";
 import { bundleRoutes } from "./bundles";
 import { positioner } from "./relations";
 import { instanceGraph } from "./instances";
@@ -186,6 +179,7 @@ function Diagram({
   selected,
   selectedCards,
   clearSelection,
+  rendered,
   editor,
   lines,
 }: {
@@ -197,6 +191,7 @@ function Diagram({
   selected: string;
   selectedCards: string[];
   clearSelection?: () => void;
+  rendered?: Layout;
   editor: ReturnType<typeof useEdits>;
   lines: Link[];
 }) {
@@ -216,7 +211,7 @@ function Diagram({
   );
   const layout = drag?.preview
     ? position(base, lines, { ...editor.pins, ...drag.preview })
-    : fixed;
+    : (rendered ?? fixed);
   function dragPoint(e: React.PointerEvent<SVGGElement>, id: string) {
     if (
       !drag ||
@@ -253,29 +248,15 @@ function Diagram({
   );
   const signature = useMemo(
     () =>
-      JSON.stringify([
-        groups(graph, placement),
-        lines,
-        depth <= 2 ? tiers(graph.nodes) : null,
-        Object.fromEntries(
-          Object.values(graph.nodes).map((n) => [
-            n.id,
-            n.manualGroup ? "" : n.type,
-          ]),
-        ),
-        !!placement,
-        mode,
-      ]),
-    [graph, lines, depth, placement, mode],
+      rendered ? "" : layoutSignature(graph, lines, mode, depth, placement),
+    [graph, lines, depth, placement, mode, rendered],
   );
   useEffect(() => {
+    if (!signature) return;
     let alive = true;
     set(undefined);
     fail(false);
-    const [ids, connections, columns, types, physical, mode] =
-      JSON.parse(signature);
-    Promise.resolve()
-      .then(() => planLayout(ids, connections, columns, types, physical, mode))
+    calculateLayout(signature)
       .then((g) => {
         if (alive) set(g);
       })
@@ -1674,6 +1655,48 @@ function App() {
                 !filtered?.summary &&
                 depth !== 1 &&
                 editor.tools(subset || g, lines, selectedCards, () => pick(""))}
+              {diagram &&
+                h.server_edits &&
+                !snapshot &&
+                !shared &&
+                id > 0 &&
+                !filtered?.summary &&
+                depth > 1 && (
+                  <DiagramWorkspace
+                    key={JSON.stringify([
+                      editScope,
+                      id,
+                      depth,
+                      diagramFilter,
+                      stack,
+                      inactive,
+                      inferred,
+                      dep,
+                      nearby,
+                      targetIndex,
+                    ])}
+                    run={id}
+                    graph={g}
+                    options={options}
+                    instances={instanceView}
+                    ready={editor.synced && !busy}
+                    initial={selectedCards}
+                    render={(scene, ids, choose) => (
+                      <Diagram
+                        mode={mode}
+                        placement={scene.placement}
+                        depth={scene.depth}
+                        graph={scene.graph}
+                        rendered={scene.layout}
+                        editor={{ ...editor, ready: false }}
+                        selected={ids[0] ?? ""}
+                        selectedCards={ids}
+                        select={choose}
+                        lines={scene.lines}
+                      />
+                    )}
+                  />
+                )}
               {tab === 0 && (
                 <ResourceTools
                   diagram

@@ -20,7 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import history, layout_store, project_scope, projects
+from . import diagram_store, history, layout_store, project_scope, projects
 from .adapters import ANALYSIS_ERRORS
 from .analysis import analyze_project, analyze_single
 from .aws import ERRORS
@@ -181,6 +181,7 @@ def create_app(
 
     if project_id:
         layout_store.register(app, db, scope, view_key, begin_write)
+        diagram_store.register(app, db, scope, view_key, begin_write)
     saved = preferences(app, db, scope, env, begin_write)
     ledger = Ledger(db, budget_scope)
     inventory_cache: dict = {}
@@ -309,7 +310,9 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
-        if request.url.path.endswith("/api/edits"):
+        if request.url.path.endswith("/api/edits") or any(
+            part in request.url.path for part in ("/api/diagrams/", "/api/diagram-actions/")
+        ):
             return JSONResponse({"detail": "図の編集データを確認してください"}, status_code=422)
         if request.url.path.startswith("/api/projects/"):
             return JSONResponse(

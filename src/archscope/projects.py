@@ -588,6 +588,12 @@ class Catalog:
             scope = storage.scope(c)
             if expected != scope:
                 raise HTTPException(409, "プロジェクトが変更されました。再起動してください")
+            # Existing databases may not have opened a diagram yet.
+            for table in ("diagram_actions", "diagrams"):
+                if c.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                ).fetchone():
+                    c.execute(f"DELETE FROM {table} WHERE scope=?", (scope,))
             for table in ("runs", "annotations", "reviews", "layouts", "preferences"):
                 c.execute(f"DELETE FROM {table} WHERE scope=?", (scope,))
             c.execute(

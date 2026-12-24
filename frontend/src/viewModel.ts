@@ -10,7 +10,7 @@ import {
   type ResourceFilter,
 } from "./resourceFilter";
 
-type ViewOptions = {
+export type ViewOptions = {
   diagram: boolean;
   mode: number;
   depth: number;

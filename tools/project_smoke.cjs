@@ -68,12 +68,34 @@ const root = "http://127.0.0.1:" + process.argv[2];
     assert.equal(await label("AWS プロファイル").inputValue(), "test");
     await label("AWS プロファイル").fill("changed");
     await button("設定を保存").click();
-    await page.getByText("設定を保存しました。通常の解析では AI を使いません。").waitFor();
+    await page
+      .getByText("設定を保存しました。通常の解析では AI を使いません。")
+      .waitFor();
     await button("閉じる").click();
     await first().click();
     await label("構成図の詳細度").selectOption("4");
     await waitCount(cards(), 4);
     console.log("created, first analysis, 4 cards ok");
+    const work = page.getByRole("dialog", { name: "図の調整" });
+    const adjust = (name) => button(name, work);
+    await button("図を調整").click();
+    await waitCount(work.locator(".canvas g[data-index]"), 4);
+    await adjust("全選択").click();
+    await adjust("固定").click();
+    await adjust("調整前を表示").click();
+    await adjust("調整後を表示").click();
+    await adjust("案を破棄").click();
+    await adjust("固定").click();
+    await adjust("まとめて保存").click();
+    await work.getByText("まとめて保存しました。").waitFor();
+    await adjust("閉じる").click();
+    await page.reload();
+    await label("構成図の詳細度").selectOption("4");
+    await button("図を調整").click();
+    await adjust("適用前に戻す").click();
+    await work.getByText("適用前に戻しました。").waitFor();
+    await adjust("閉じる").click();
+    console.log("proposal, discard, apply, reload and restore ok");
     for (const tab of ["リソース一覧", "構成図"]) {
       await button(tab).click();
       const results =

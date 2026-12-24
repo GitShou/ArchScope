@@ -369,6 +369,7 @@ export function useEdits(
   return {
     status,
     available: session.available,
+    synced: ready && state !== "saving" && !session.failedElsewhere,
     loading: session.loading,
     ready,
     read: session.read,

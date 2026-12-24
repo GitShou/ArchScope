@@ -1,0 +1,84 @@
+dialog.diagram-workspace {
+  width: min(96vw, 1800px);
+  max-width: 96vw;
+  height: 92vh;
+  max-height: 92vh;
+  padding: 0;
+  background: var(--panel, Canvas);
+  color: inherit;
+  border: 1px solid #8996a8;
+  border-radius: 12px;
+}
+.diagram-workspace[open] {
+  display: flex;
+  flex-direction: column;
+}
+.diagram-workspace::backdrop {
+  background: #0b173c66;
+}
+.diagram-workspace > header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  gap: 10px;
+}
+.diagram-workspace > header span {
+  flex: 1;
+  font-size: 13px;
+}
+.workspace-grid {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr) min(35%, 360px);
+  border-top: 1px solid #8996a855;
+}
+.workspace-grid > section {
+  padding: 14px;
+  overflow: auto;
+  border-left: 1px solid #8996a855;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.workspace-grid fieldset {
+  min-width: 0;
+  margin: 10px 0;
+  padding: 10px;
+  border: 1px solid #8996a888;
+  border-radius: 8px;
+}
+.workspace-grid fieldset label {
+  display: block;
+}
+.workspace-grid [role="alert"] {
+  color: #c0392b;
+}
+.workspace-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.workspace-grid input {
+  max-width: 100%;
+}
+.workspace-canvas {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.workspace-canvas > div {
+  height: 100%;
+}
+.workspace-grid details {
+  margin-block: 6px;
+}
+@media (max-width: 760px) {
+  .workspace-grid {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr 1fr;
+  }
+}

@@ -74,6 +74,16 @@ class Update(Model):
     edit: Edit
 
 
+def decode(raw):
+    try:
+        value = json.loads(raw)
+        if value["version"] != 1 or type(value["version"]) is not int:
+            raise ValueError
+        return Edit.model_validate(value["edit"])
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
+        raise HTTPException(409, "保存済みの図の形式を確認してください") from exc
+
+
 def register(app, db, scope, view_key, begin_write):
     with closing(sqlite3.connect(db)) as c, c:
         c.execute(
@@ -81,15 +91,6 @@ def register(app, db, scope, view_key, begin_write):
             "instances INTEGER,revision INTEGER,content TEXT,"
             "PRIMARY KEY(scope,mode,repository,instances))"
         )
-
-    def decode(raw):
-        try:
-            value = json.loads(raw)
-            if value["version"] != 1 or type(value["version"]) is not int:
-                raise ValueError
-            return Edit.model_validate(value["edit"])
-        except (ValueError, KeyError, TypeError) as exc:
-            raise HTTPException(409, "保存済みの図の形式を確認してください") from exc
 
     @app.get("/api/edits")
     def read(mode: Annotated[Mode, Query()], repository: Repository = "", instances: bool = False):

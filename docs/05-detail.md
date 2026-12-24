@@ -160,7 +160,7 @@ PHP の Composer・名前空間・DI、Python の継承・デコレーター、J
 直接起動の旧識別子（`personal:` を含む）と、登録時の環境・保存場所・フォルダー選択範囲・登録世代を照合する。Git の取得済みデータはホスト、公開範囲、取得元と権限の対応を維持し、同名だけで共有しない。移行結果と参照関係を検証してから切り替える。失敗時は旧データで再開できるようにする。
 
 <a id="diagram-proposals"></a>
-## D09 図の編集案と保存（第10〜12優先の計画）
+## D09 図の編集案と保存（第10〜12優先）
 
 | 現在の処理 | 最初に分ける責務 |
 |---|---|
@@ -171,6 +171,8 @@ PHP の Composer・名前空間・DI、Python の継承・デコレーター、J
 | [history.py](../src/archscope/history.py)、[investigation_plan.py](../src/archscope/investigation_plan.py) | 解析、調査候補、採否、ユーザーの補足、図の編集を区別する。図を調整しても解析差分や AI の採否に影響させない |
 
 ### 作業用コピーと既定の図
+
+[表示と計測](../frontend/src/diagramScene.ts)、[共通の操作と差分](../frontend/src/diagramProposal.ts)、[作業画面](../frontend/src/DiagramWorkspace.tsx)、[保存](../src/archscope/diagram_store.py)で役割を分けた。登録先の履歴 DB 内で既定の layouts と作業用の diagrams を分離し、diagram_actions に一括操作と適用前の状態を照合する情報を残す。作業用コピーは編集形式 v1 を読み、破損した版は空に置換しない。画面での制約判定に加え、保存時には変更を許された ID とグループ構成を照合する。
 
 現行では登録プロジェクトの編集は図種・リポジトリ選択・Terraform 個別展開の有無で分かれ、位置は詳細度ごとに保持される。非表示やグループは複数の詳細度で共有され、保存キーに解析回は含まれない。表示名やコメントは解析回をまたぐ。
 
