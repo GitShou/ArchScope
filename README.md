@@ -8,7 +8,9 @@ Windows / Python 3.12 / Git / uv。初回セットアップには依存取得の
 
 ## 利用目的から選ぶ
 
-[**画像付き操作ガイド**](docs/ArchScope-Guide.html)（HTML、約5.3 MB）をブラウザーで開くと、19枚の画面と練習用サンプルを使ってオフラインで操作を確認できます。GitHub ではリンク先の「Download raw file」から保存してください。
+画面上部の **「操作ガイド」** を選ぶと、作業中の画面を残して別タブで使い方を確認できます。Windows 版は 0.1.1 から同梱しています。ガイドの画像は 0.1.0 の画面を基にしています。
+
+[単独で使える操作ガイド](docs/ArchScope-Guide.html)（HTML、約5.3 MB）には、19枚の画面と練習用サンプルが入っています。GitHub から取得する場合はリンク先の「Download raw file」で保存し、ブラウザーで開いてください。
 
 - 初めて使う場合は[Windows オフライン版](docs/13-distribution.md)または[ソース版](#windows-start)を導入します。配布版の Web 操作に Python、Node.js の個別インストールは不要です。
 - 設計と実態を比べる場合は[プロジェクトの AWS 照合](docs/03-plan.md#project-aws)を有効にします。照合済みで詳細画面を特定できる実体だけ AWS コンソールを開けます。ブラウザー側のアカウントも確認してください。
@@ -304,7 +306,7 @@ uv run --frozen archscope-web --repo "$env:TEMP\archscope-md-demo" --port 8774
 uv build --wheel --out-dir diagram-output/wheel
 uv export --frozen --no-dev --no-emit-project --output-file diagram-output/wheel/deps.txt
 uv venv --python 3.12 .venv-check
-uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.0-py3-none-any.whl
+uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.1-py3-none-any.whl
 uv pip check --python .venv-check/Scripts/python.exe
 ```
 

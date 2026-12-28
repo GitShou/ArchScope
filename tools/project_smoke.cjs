@@ -75,6 +75,37 @@ const root = "http://127.0.0.1:" + process.argv[2];
     );
   const first = () => button(/最初の解析/);
   const filter = () => button(/^絞り込み/).first();
+  async function checkGuide(scope = page) {
+    const link = scope.getByRole("link", { name: "操作ガイド", exact: true });
+    assert.equal(await link.getAttribute("href"), "/guide.html");
+    assert.equal(await link.getAttribute("rel"), "noopener noreferrer");
+    const original = page.url();
+    const [guide] = await Promise.all([
+      page.waitForEvent("popup"),
+      link.click(),
+    ]);
+    try {
+      await guide.waitForLoadState("load");
+      assert.equal(guide.url(), root + "/guide.html");
+      assert.equal(await guide.evaluate(() => window.opener === null), true);
+      assert.equal(await guide.locator('meta[name="session"]').count(), 0);
+      // Exercise the inline script with the HTTP response policy in force.
+      await guide.locator("#find").click();
+      await guide.locator("#query").fill("全解除");
+      await guide.locator("#hits a").first().click();
+      await guide.locator("#how-except .opengallery").click();
+      await guide.locator("#viewer[open] #close").click();
+      const [sample] = await Promise.all([
+        guide.waitForEvent("download"),
+        guide.locator("#sample").click(),
+      ]);
+      assert.equal(sample.suggestedFilename(), "orders.zip");
+      assert.equal(await sample.failure(), null);
+    } finally {
+      await guide.close();
+    }
+    assert.equal(page.url(), original);
+  }
   async function checkOperations() {
     const dialog = page.getByRole("dialog", { name: "プロジェクトの運用" });
     const action = (name) => button(name, dialog);
@@ -183,6 +214,8 @@ const root = "http://127.0.0.1:" + process.argv[2];
     await page.locator(".project-id input").fill("alpha");
     await label("リポジトリ ID").fill("site");
     await page.getByPlaceholder(/examples\/orders/).fill("site");
+    await checkGuide();
+    assert.equal(await page.locator(".project-id input").inputValue(), "alpha");
     await label("解析時に AWS と照合する").check();
     await page.getByPlaceholder("12桁").fill("123456789012");
     await page.getByPlaceholder("ap-northeast-1").fill("ap-northeast-1");
@@ -224,6 +257,8 @@ const root = "http://127.0.0.1:" + process.argv[2];
       .waitFor();
     await first().click();
     await label("構成図の詳細度").selectOption("4");
+    await waitCount(cards(), 4);
+    await checkGuide();
     await waitCount(cards(), 4);
     await checkVerification();
     console.log(
@@ -780,7 +815,8 @@ const root = "http://127.0.0.1:" + process.argv[2];
     await button("閉じる", editedPage.locator(".diagram-workspace")).click();
     await button("プロジェクト").click();
     await row("alpha").getByText("解析済み", { exact: true }).waitFor();
-    console.log("server re-open and dashboard ok");
+    await checkGuide(page.locator("dialog.project-screen"));
+    console.log("server re-open, dashboard and guide in new tabs ok");
     const [download] = await Promise.all([
       page.waitForEvent("download"),
       button("設定をエクスポート", row("alpha")).click(),

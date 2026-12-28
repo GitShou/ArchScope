@@ -57,6 +57,7 @@ import {
 } from "./InvestigationPanel";
 import "./investigation.css";
 import type { Annotation, Graph, Link } from "./model";
+import { GuideLink } from "./GuideLink";
 import { Projects } from "./projects";
 import { SourcePanel } from "./SourcePanel";
 import { sourceLocation, type SourceStep } from "./sourceAnalysis";
@@ -1088,7 +1089,7 @@ function App() {
         />
       )}
       {!snapshot && (
-        <header>
+        <header className="app-header">
           <strong>◇ ArchScope</strong>
           <button
             aria-label="ダークモード"
@@ -1106,6 +1107,7 @@ function App() {
               </span>
             )}
           </small>
+          <GuideLink />
           <button disabled={busy || saving} onClick={() => manage(true)}>
             プロジェクト
           </button>

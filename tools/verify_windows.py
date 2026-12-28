@@ -81,8 +81,13 @@ def check_disconnected(package, scratch, previous=None):
         graph = json.loads((output / "architecture.json").read_text("utf-8"))
         assert [n["type"] for n in graph["nodes"].values()] == ["AWS::S3::Bucket"]
 
+    def check_ui(*, check_guide: bool):
+        exe = root / "versions" / active()["release"] / "ArchScopeApp.exe"
+        verify_server(exe, env, source, scratch, check_guide=check_guide)
+
     check_cli()
-    verify_server(root / "versions" / first["release"] / "ArchScopeApp.exe", env, source, scratch)
+    # A previous release may predate the guide or ship different content.
+    check_ui(check_guide=previous is None)
     print("Local UI, manual edits and document output verified", flush=True)
 
     run(setup, *args, "--with-mcp")
@@ -111,7 +116,8 @@ def check_disconnected(package, scratch, previous=None):
     assert len(replies[-1]["result"]["tools"]) == 5
     run(launcher, "--check-runtime")
     check_cli()
-    print("Upgrade, optional MCP handshake and analysis verified", flush=True)
+    check_ui(check_guide=True)
+    print("Upgrade, offline guide, optional MCP handshake and analysis verified", flush=True)
     run(setup, *args, "--rollback")
     assert active() == first
     run(mcp, fail=True)
@@ -125,7 +131,7 @@ def check_disconnected(package, scratch, previous=None):
     print("Rollback and refusal of a truncated update verified", flush=True)
 
 
-def verify_server(exe, env, source, scratch):
+def verify_server(exe, env, source, scratch, *, check_guide: bool):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -150,6 +156,8 @@ def verify_server(exe, env, source, scratch):
                     page = reply.read()
                     assert reply.status == 200 and b"app.js" in page
                     token = re.search(b'name="session" content="(.*?)"', page)[1]
+                    if check_guide:
+                        verify_guide(conn)
                     verify_manual(port, token.decode("ascii"))
                     return
                 except ConnectionRefusedError:
@@ -161,6 +169,14 @@ def verify_server(exe, env, source, scratch):
             if app.poll() is None:
                 app.terminate()
                 app.wait(timeout=10)
+
+
+def verify_guide(conn: http.client.HTTPConnection) -> None:
+    guide = Path(__file__).resolve().parents[1] / "docs" / "ArchScope-Guide.html"
+    conn.request("GET", "/guide.html")
+    reply = conn.getresponse()
+    assert reply.status == 200 and reply.headers.get_content_type() == "text/html"
+    assert reply.read() == guide.read_bytes(), "Offline guide differs from source"
 
 
 def verify_manual(port, token):

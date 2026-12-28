@@ -138,3 +138,7 @@ tree-sitter-php 0.25.2（MIT）でソースを実行せず解析する。既存�
 - [ソース解析](04-screen-design.md#source-analysis)で言語別の件数、前回との接続差分、API 単位の経路を確認できる。解析に成功しても、実装に接続を特定できる記述がない場合は接続数が増えない。
 - 変数の上書き、同名の API、Compose の公開ポートと待受ポートの違い、DB のアドレスとポートの違いを[合成例で検査](10-benchmarks.md#checks-p7)した。複数候補の自動確定を避け、推定は静的な根拠と別に表示する。
 - 実際の通信、実行中のコンテナ、AWS 上の配置は未確認。実環境との照合は[第13優先](03-plan.md#aws-live)で扱う。
+
+## 配布後の追加対応
+
+0.1.1 で[操作ガイド](ArchScope-Guide.html)の画面内リンクと Windows 版への同梱を追加した。[配信とアクセス制限](../tests/test_guide.py)、[更新検知](../tests/test_frontend_build.py)、[ブラウザー操作](../tools/project_smoke.cjs)、[配布物の更新](../tools/verify_windows.py)を検査する。

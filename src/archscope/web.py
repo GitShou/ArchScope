@@ -290,8 +290,9 @@ def create_app(
         else:
             res = await call_next(request)
         res.headers["Cache-Control"] = "no-store"
-        res.headers["Content-Security-Policy"] = (
-            "default-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'"
+        res.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'",
         )
         return res
 
@@ -301,6 +302,28 @@ def create_app(
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="project-view" content="{view_key}"><meta name="session" content="{token}"><title>ArchScope</title><link href="/app.css" rel="stylesheet">
 <div id="root" data-launcher="{int(launcher)}"></div><script src="/app.js"></script></html>""")
+
+    if not project_id:
+
+        @app.get("/guide.html", include_in_schema=False)
+        def user_guide() -> FileResponse:
+            # Only the standalone guide's embedded script is allowed on this page.
+            guide = dist / "ArchScope-Guide.html"
+            if not guide.is_file() or guide.is_symlink() or guide.stat().st_size == 0:
+                raise HTTPException(404, "操作ガイドがありません。セットアップを確認してください。")
+            return FileResponse(
+                guide,
+                media_type="text/html",
+                headers={
+                    "Content-Security-Policy": (
+                        "default-src 'none'; img-src data:; style-src 'unsafe-inline'; "
+                        "script-src 'sha256-90mIt69FMnZzM6h64TS4jaiY9bHdbXe5uklKgrZymXQ='; "
+                        "connect-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+                    ),
+                    "Referrer-Policy": "no-referrer",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
 
     @app.get("/favicon.ico")
     def favicon():

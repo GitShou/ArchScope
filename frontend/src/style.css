@@ -38,6 +38,37 @@ header small {
   color: #c3d6e5;
   margin-left: auto;
 }
+.app-header {
+  padding-block: 10px;
+  row-gap: 8px;
+}
+.app-header > :is(span, small) {
+  overflow-wrap: anywhere;
+}
+.guide-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 8px 4px;
+  border-radius: 5px;
+  font-weight: 600;
+  text-decoration: none;
+}
+header a.guide-link {
+  color: #d5f6f2;
+}
+.launcher header .guide-link {
+  margin-left: auto;
+}
+.guide-link:is(:hover, :focus-visible) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.guide-link:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
 button,
 select,
 input[type="search"] {

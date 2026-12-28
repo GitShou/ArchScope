@@ -32,6 +32,9 @@ def ensure_ui(dist: Path, *, force=False) -> None:
     policy = dist.parent / "share_policy.json"
     if policy.is_file():
         files.append(policy)
+    guide = frontend.parent / "docs" / "ArchScope-Guide.html"
+    files.append(guide)
+    assets.append(dist / guide.name)
     inputs = digest(files, frontend.parent)
     stamp = dist / "build.sha256"
     if (
@@ -44,6 +47,8 @@ def ensure_ui(dist: Path, *, force=False) -> None:
     print("Building updated ArchScope Web UI...", flush=True)
     npm = "npm.cmd" if os.name == "nt" else "npm"
     subprocess.run([npm, "run", "build"], cwd=frontend, check=True)
+    if (dist / guide.name).read_bytes() != guide.read_bytes():
+        raise OSError("Built user guide differs from docs/ArchScope-Guide.html")
     stamp.write_bytes((inputs + digest(assets, dist)).encode())
 
 

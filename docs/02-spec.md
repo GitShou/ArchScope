@@ -4,6 +4,8 @@
 
 ## 1. 実行契約
 
+起動後の「操作ガイド」はローカルサーバーの固定 URL `/guide.html` を別タブで開く。配信対象は同梱した[単一 HTML](ArchScope-Guide.html)に限定する。プロジェクト登録や外部接続は不要。解析対象内の同名ファイルは配信しない。利用者が出力する構成図 HTML にはガイドのリンクを表示しない。
+
 個人・チーム内向けWindowsアプリ。Python 3.12以上の[共通エンジン](../src/archscope/analysis.py)をローカルWeb画面とCLIから利用する。ローカル作業ツリーは未コミット変更を含む。次の例は [orders](../examples/orders/architecture.yaml) で実行する。3行目はモックを使い、実際のAIに送信しない。
 
 ```powershell

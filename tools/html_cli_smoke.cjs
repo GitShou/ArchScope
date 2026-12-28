@@ -32,6 +32,7 @@ async function verify(browser, file, level) {
     );
   const label = (name) => page.getByLabel(name, { exact: true });
   await cards.first().waitFor();
+  assert.equal(await page.locator(".guide-link").count(), 0);
   const depth = label("構成図の詳細度");
   const mode = label("構成図の種類");
   assert.equal(await depth.inputValue(), level === "local" ? "2" : "4");

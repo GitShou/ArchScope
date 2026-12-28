@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { request } from "./settings";
+import { GuideLink } from "./GuideLink";
 import { PrimaryAwsFields } from "./PrimaryAwsFields";
 import {
   ProjectDashboard,
@@ -209,6 +210,7 @@ export function Projects({ close }: { close?: () => void }) {
           </h2>
         </div>
         <div className="project-actions">
+          {close && <GuideLink />}
           {(page === "dashboard" || page === "new") && (
             <>
               <input
@@ -474,6 +476,7 @@ export function Projects({ close }: { close?: () => void }) {
         <header>
           <strong>◇ ArchScope</strong>
           <span>プロジェクト</span>
+          <GuideLink />
         </header>
         <div className="settings project-screen">{content}</div>
       </div>

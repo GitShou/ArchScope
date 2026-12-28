@@ -87,8 +87,13 @@ def assemble(folder, release, version):
     import hcl2
 
     assets = ROOT / "src" / "archscope"
+    guide = ROOT / "docs" / "ArchScope-Guide.html"
+    if guide.resolve() != guide or not guide.is_file() or not guide.stat().st_size:
+        raise ValueError("Missing or invalid docs/ArchScope-Guide.html")
     include = [
         "--onedir",
+        "--add-data",
+        f"{guide}:archscope/static",
         "--collect-data",
         "reportlab",
         "--collect-data",
@@ -114,6 +119,9 @@ def assemble(folder, release, version):
     include.extend(["--add-data", str(Path(hcl2.__file__).parent / "hcl2.lark") + ":hcl2"])
     freeze("ArchScopeApp", ROOT / "tools" / "windows_entry.py", folder, include)
     app = folder / "bin" / "ArchScopeApp"
+    bundled = app / "_internal" / "archscope" / "static" / guide.name
+    if not bundled.is_file() or digest(bundled) != digest(guide):
+        raise ValueError("The Windows application must include the exact offline guide")
     notices(app)
     payload = release / "payload.zip"
     files = {}

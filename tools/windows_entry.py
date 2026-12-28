@@ -58,8 +58,11 @@ def check_runtime():
     from archscope import web
     from archscope.catalog import SOURCES
 
-    if not (Path(web.__file__).parent / "static/app.js").is_file():
-        raise RuntimeError("UI unavailable")
+    static = Path(web.__file__).parent / "static"
+    for name in ("app.js", "app.css", "ArchScope-Guide.html"):
+        asset = static / name
+        if not asset.is_file() or not asset.stat().st_size:
+            raise RuntimeError(f"UI asset unavailable: {name}")
     sdk = Session()
     for service in {v[0] for v in SOURCES.values()} | {"sts", "bedrock-runtime"}:
         sdk.get_service_model(service)
@@ -81,7 +84,7 @@ def check_runtime():
     pdf = Canvas(BytesIO())
     pdf.drawString(0, 0, "test")
     pdf.save()
-    print(f"OK: UI, {len(SOURCES)} AWS types (offline), HCL, syntax parsers, Office, PDF")
+    print(f"OK: UI, guide, {len(SOURCES)} AWS types (offline), HCL, syntax parsers, Office, PDF")
 
 
 if __name__ == "__main__":

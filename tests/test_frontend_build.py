@@ -8,6 +8,9 @@ from archscope.frontend import ensure_ui
 def test_refresh_checkout_only(tmp_path, monkeypatch):
     dist = tmp_path / "src/archscope/static"
     frontend = tmp_path / "frontend"
+    guide = tmp_path / "docs/ArchScope-Guide.html"
+    guide.parent.mkdir()
+    guide.write_text("first guide")
     (frontend / "src").mkdir(parents=True)
     for name in ("package.json", "package-lock.json", "tsconfig.json"):
         (frontend / name).write_text("{}")
@@ -24,6 +27,7 @@ def test_refresh_checkout_only(tmp_path, monkeypatch):
         assert cwd == frontend and cmd[1:] == ["run", "build"] and check
         calls.append(cmd)
         bundle.write_bytes(source.read_bytes())
+        (dist / guide.name).write_bytes(guide.read_bytes())
         css.touch()
         if (frontend / "cli.mjs").exists():
             (dist / "cliSnapshot.js").write_bytes((frontend / "cli.mjs").read_bytes())
@@ -63,6 +67,18 @@ def test_refresh_checkout_only(tmp_path, monkeypatch):
     ensure_ui(dist)
     ensure_ui(dist)
     assert len(calls) == 9
+
+    guide.write_text("updated guide")
+    ensure_ui(dist)
+    bundled = dist / guide.name
+    assert bundled.read_bytes() == guide.read_bytes()
+    bundled.write_text("stale")
+    ensure_ui(dist)
+    assert bundled.read_bytes() == guide.read_bytes()
+    bundled.unlink()
+    ensure_ui(dist)
+    ensure_ui(dist)
+    assert len(calls) == 12 and bundled.read_bytes() == guide.read_bytes()
 
     def fail(*args, **kwargs):
         raise subprocess.CalledProcessError(1, "npm")

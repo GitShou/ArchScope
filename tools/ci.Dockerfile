@@ -5,6 +5,7 @@ COPY frontend/package-lock.json frontend/package.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY frontend/src/ src/
 COPY src/archscope/share_policy.json /build/src/archscope/share_policy.json
+COPY docs/ArchScope-Guide.html /build/docs/ArchScope-Guide.html
 COPY frontend/tsconfig.json frontend/cli.mjs ./
 RUN npm run build && test -s ../src/archscope/static/cliSnapshot.js
 
