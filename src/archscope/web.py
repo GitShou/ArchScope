@@ -19,7 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import diagram_store, history, layout_store, project_scope, projects
+from . import data_paths, diagram_store, history, layout_store, project_scope, projects
 from .adapters import ANALYSIS_ERRORS
 from .analysis import analyze_project, analyze_single
 from .aws import ERRORS
@@ -310,7 +310,7 @@ def create_app(
             # Only the standalone guide's embedded script is allowed on this page.
             guide = dist / "ArchScope-Guide.html"
             if not guide.is_file() or guide.is_symlink() or guide.stat().st_size == 0:
-                raise HTTPException(404, "操作ガイドがありません。セットアップを確認してください。")
+                raise HTTPException(404, "操作ガイドがありません。配布ファイルまたはビルド結果を確認してください。")
             return FileResponse(
                 guide,
                 media_type="text/html",
@@ -743,11 +743,7 @@ def main():
     parser.add_argument("--config", type=Path)
     parser.add_argument("--environment", choices=ENVIRONMENTS, help=argparse.SUPPRESS)
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument(
-        "--db",
-        type=Path,
-        default=Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ArchScope/history.sqlite",
-    )
+    parser.add_argument("--db", type=Path, default=data_paths.data_dir() / "history.sqlite")
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--mapping", type=Path)
     args = parser.parse_args()
@@ -764,7 +760,7 @@ def main():
         parser.error("--config and --snapshot require --repo")
     if args.workspace and not args.workspace.is_dir():
         parser.error("Invalid workspace")
-    repo = args.repo or args.workspace or Path.cwd()
+    repo = args.repo or args.workspace or data_paths.launcher_root()
     if not repo.is_dir() or not 1024 <= args.port <= 65535:
         parser.error("Invalid repository or port")
     try:

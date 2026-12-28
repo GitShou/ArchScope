@@ -554,3 +554,12 @@ Ruff、mypy（73ファイル）、pytest（790件）、ESLint、TypeScript の�
 - ソース版と [Windows 版 0.1.1](13-distribution.md) で、プロジェクト選択画面と解析画面から別タブでガイドを開いた。Edge で幅 320・390・640・1024・1360 px、ダークモード、画像19枚の読み込み、検索、画像の拡大、練習用 ZIP の保存を確認した。ガイドの操作中に外部への通信は発生しなかった。
 - [画面操作試験](../tools/project_smoke.cjs)でプロジェクト管理ダイアログのリンクと作業内容の保持を確認した。[単体 HTML の試験](../tools/html_cli_smoke.cjs)では、出力した図を Chrome で開き、ローカルのガイドへのリンクが含まれないことを確認した。
 - Ruff、mypy（86ファイル）、ESLint、TypeScript、pytest（997件）、Node.js（209件）が合格した。npm が使えないため、導入済みの Node.js と esbuild で package.json のビルド処理を直接実行した。wheel と Windows 配布版にそれぞれ同梱した HTML は、ビルド元の正本と一致した。
+
+<a id="checks-portable"></a>
+## Windows ポータブル版 0.1.2（2026年12月29日）
+
+- Windows 11 x64、Python 3.12.16、PyInstaller 6.22.3 で [配布 ZIP](13-distribution.md) を作成。画面は npm の代わりに導入済みの Node.js と esbuild で package.json のビルド処理を実行した。
+- [配布試験](../tools/verify_windows.py)では一時プロファイルの PATH を System32 に限定し、日本語と空白を含むパスで展開と移動を試した。CLI、Web、操作ガイド、手動編集、設計書出力、移動後の履歴と注釈、MCP の初期化、破損した画面資産の拒否を確認。旧インストール先や旧データ領域は作られなかった。
+- 別の一時環境で本体を引数なしで起動した。既定ブラウザーへの起動要求の URL を記録し、Edge で画面を検査した。幅 320〜1360 px の5条件、ダークモード、ガイドの検索と画像拡大、練習用 ZIP の保存を確認。外部通信の要求はなかった。終了して本体フォルダーを移動した後に再度起動し、プロジェクトと解析履歴を確認した。
+- [保存先の試験](../tests/test_portable_data.py)で新しいフォルダーに `data` をコピーし、登録・設定・履歴・月額台帳・取得済み Git の参照の継続と別の新規展開先との分離を確認。手動のローカル登録や直接解析に本体、内部資産、他プロジェクトの取得済み入力を混ぜない条件も検査した。
+- Ruff、mypy（87ファイル）、pytest（1,004件）、ESLint、TypeScript、Node.js（209件）、Edge の[プロジェクト操作試験](../tools/project_smoke.cjs)が合格した。実 AWS・外部 AI・開発ツールを導入したことのない別端末・コード署名は対象外。

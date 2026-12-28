@@ -503,10 +503,10 @@ const root = "http://127.0.0.1:" + process.argv[2];
     });
     const example = work.getByText("MCP の起動例", { exact: true });
     await example.click();
-    await work.getByText(/ArchScopeSetup\.exe --with-mcp/).waitFor();
-    const launch = label("MCP の導入方法");
+    await work.getByText(/展開したフォルダーでの起動例/).waitFor();
+    const launch = label("MCP の起動環境");
     for (const [choice, command] of [
-      ["windows", '"%LOCALAPPDATA%\\Programs\\ArchScope\\ArchScope-MCP.exe"'],
+      ["windows", ".\\ArchScope.exe --mcp"],
       ["python", "python -m archscope.diagram_mcp"],
     ]) {
       await launch.selectOption(choice);

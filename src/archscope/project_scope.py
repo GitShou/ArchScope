@@ -7,7 +7,7 @@ from pathlib import Path
 REGISTERED_PREFIX = "registered:"
 
 
-def workspace_key(resolved_base: Path, env: str, *, allow_external: bool) -> str:
+def workspace_key(resolved_base: Path | str, env: str, *, allow_external: bool) -> str:
     """Project catalog and Git snapshots share the same workspace boundary."""
     prefix = "picker:" if allow_external else ""
     return hashlib.sha256((prefix + env + str(resolved_base)).encode()).hexdigest()

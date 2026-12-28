@@ -1,9 +1,7 @@
 """Bedrock Runtime with optional AWS PrivateLink override."""
 
 import json
-import os
 import sqlite3
-from pathlib import Path
 
 import boto3
 from botocore.config import Config
@@ -14,6 +12,7 @@ from .aws import ERRORS
 from .bedrock_check import explain, https_check
 from .connections import bedrock_defaults
 from .connections import bedrock_endpoint as endpoint
+from .data_paths import data_dir
 from .limits import Usage, metered, prices, request_cost
 
 
@@ -140,7 +139,7 @@ def enrich(result, runtime, intent=()):
     rows = result.pop("candidates")
     result["inferred"] = []
     try:
-        cache_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ArchScope"
+        cache_dir = data_dir()
         cache_dir.mkdir(parents=True, exist_ok=True)
         result["inferred"], result["ai_usage"] = assist(
             rows,

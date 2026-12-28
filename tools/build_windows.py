@@ -1,17 +1,17 @@
-"""Build an offline Windows setup in a fresh dist subdirectory. No publications."""
+"""Build an offline portable Windows ZIP in a fresh dist subdirectory. No publications."""
 
 import argparse
-import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from zipfile import ZIP_DEFLATED, ZipFile
+
+from archscope.portable import MANIFEST, VERSION, digest, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -44,11 +44,6 @@ def freeze(name, entry, folder, extra):
         cwd=ROOT,
         check=True,
     )
-
-
-def digest(path):
-    with path.open("rb") as blob:
-        return hashlib.file_digest(blob, "sha256").hexdigest()
 
 
 def notices(app):
@@ -117,49 +112,45 @@ def assemble(folder, release, version):
             raise ValueError(f"Missing {file}. Build the UI first.")
         include.extend(["--add-data", str(source) + ":archscope/" + Path(file).parent.as_posix()])
     include.extend(["--add-data", str(Path(hcl2.__file__).parent / "hcl2.lark") + ":hcl2"])
-    freeze("ArchScopeApp", ROOT / "tools" / "windows_entry.py", folder, include)
-    app = folder / "bin" / "ArchScopeApp"
+    freeze("ArchScope", ROOT / "tools" / "windows_entry.py", folder, include)
+    app = folder / "bin" / "ArchScope"
     bundled = app / "_internal" / "archscope" / "static" / guide.name
     if not bundled.is_file() or digest(bundled) != digest(guide):
         raise ValueError("The Windows application must include the exact offline guide")
     notices(app)
-    payload = release / "payload.zip"
-    files = {}
-    with ZipFile(payload, "x", compression=ZIP_DEFLATED, compresslevel=6) as archive:
-        for path in sorted(app.rglob("*")):
-            if path.is_file():
-                name = path.relative_to(app).as_posix()
-                files[name] = digest(path)
-                archive.write(path, name)
-        archive.writestr(
-            "manifest.json", json.dumps({"version": version, "files": files}, sort_keys=True)
-        )
-    fingerprint = digest(payload)
-    setup = folder / "setup_entry.py"
-    setup.write_text(
-        "from archscope.offline_install import main\n"
-        f"raise SystemExit(main({version!r},{fingerprint!r}))\n",
-        encoding="utf-8",
+    note = ROOT / "docs" / "windows-start.txt"
+    (app / "はじめに.txt").write_bytes(note.read_bytes())
+    files = {
+        path.relative_to(app).as_posix(): digest(path)
+        for path in sorted(app.rglob("*"))
+        if path.is_file()
+    }
+    (app / MANIFEST).write_text(
+        json.dumps({"version": version, "files": files}, sort_keys=True), encoding="utf-8"
     )
-    freeze("ArchScopeSetup", setup, folder, ["--onefile"])
-    executable = release / "ArchScopeSetup.exe"
-    shutil.copyfile(folder / "bin" / executable.name, executable)
-    checks = "".join(f"{digest(path)}  {path.name}\n" for path in (executable, payload))
-    (release / "SHA256SUMS.txt").write_text(checks, encoding="ascii")
+    verify(app)
+    archive = release / f"ArchScope-Portable-{version}-win-x64.zip"
+    with ZipFile(archive, "x", compression=ZIP_DEFLATED, compresslevel=6) as package:
+        for name in [*files, MANIFEST]:
+            package.write(app / name, f"ArchScope/{name}")
+    (release / "SHA256SUMS.txt").write_text(
+        f"{digest(archive)}  {archive.name}\n", encoding="ascii"
+    )
+    return archive
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
     args = parser.parse_args()
-    if os.name != "nt" or not re.fullmatch(r"[0-9][A-Za-z0-9._-]{0,40}", args.version):
+    if os.name != "nt" or not re.fullmatch(VERSION, args.version):
         parser.error("Use Windows and a version like 1.0.0")
     base = ROOT / "dist"
     base.mkdir(exist_ok=True)
     release = Path(mkdtemp(prefix=f"ArchScope-{args.version}-", dir=base))
     with TemporaryDirectory(prefix="archscope-build-") as tmp:
-        assemble(Path(tmp), release, args.version)
-    print(release)
+        archive = assemble(Path(tmp), release, args.version)
+    print(archive)
 
 
 if __name__ == "__main__":

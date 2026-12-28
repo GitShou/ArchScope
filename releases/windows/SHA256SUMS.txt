@@ -1,0 +1,1 @@
+bf4c17f3cf8a213c68e8b347045dc8720ed308ae1827e2f1c84da07d35dba545  ArchScope-Portable-0.1.2-win-x64.zip

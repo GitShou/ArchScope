@@ -3,10 +3,7 @@ import test from "node:test";
 import { mcpLaunch } from "../src/mcpLaunch.ts";
 
 test("MCP startup examples use the current loopback port and never contain a credential", () => {
-  assert.equal(
-    mcpLaunch("9876", false),
-    '"%LOCALAPPDATA%\\Programs\\ArchScope\\ArchScope-MCP.exe" --port 9876',
-  );
+  assert.equal(mcpLaunch("9876", false), ".\\ArchScope.exe --mcp --port 9876");
   assert.equal(
     mcpLaunch("9876", true),
     "python -m archscope.diagram_mcp --port 9876",

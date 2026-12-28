@@ -34,16 +34,16 @@ function LaunchExample() {
     <details className="mcp-launch">
       <summary>MCP の起動例</summary>
       <label>
-        導入方法
+        起動環境
         <select
-          aria-label="MCP の導入方法"
+          aria-label="MCP の起動環境"
           value={python ? "python" : "windows"}
           onChange={(e) => {
             choose(e.target.value === "python");
             show("");
           }}
         >
-          <option value="windows">Windows 配布版</option>
+          <option value="windows">Windows ポータブル版</option>
           <option value="python">Python ソース版</option>
         </select>
       </label>
@@ -51,8 +51,9 @@ function LaunchExample() {
         <p>ArchScope を導入した Python 環境を指定してください。</p>
       ) : (
         <p>
-          未導入の場合は配布先で <code>.\ArchScopeSetup.exe --with-mcp</code>{" "}
-          を実行します。下記はコマンドプロンプト用の例です。クライアントには実際のパスと引数を指定してください。
+          展開したフォルダーでの起動例です。MCP クライアントには{" "}
+          <code>ArchScope.exe</code> の絶対パスと、下記の <code>--mcp</code>{" "}
+          以降の引数を指定してください。フォルダーを移動したらパスも更新してください。
         </p>
       )}
       {command && (
@@ -75,7 +76,7 @@ function LaunchExample() {
       )}
       {status && <p role="status">{status}</p>}
       <p>
-        自動でインストールや接続は行いません。共有後の「接続情報」で一時キーを確認できます。
+        自動では接続しません。共有後の「接続情報」で一時キーを確認できます。
       </p>
     </details>
   );
@@ -154,7 +155,7 @@ export function DiagramSharing({
       </p>
       {!sharing ? (
         <>
-          <p>MCP を導入せずに、手動で図の調整を続けられます。</p>
+          <p>共有せずに、手動で図の調整を続けられます。</p>
           <p>
             選択したカードの分類・位置・接続を仮IDで共有します。図の名前・役割名・注釈は渡しません。接続先が外部に情報を送信する場合があります。
           </p>

@@ -6,12 +6,15 @@ from pathlib import Path
 import yaml
 
 from .adapters import ANALYSIS_ERRORS, parse
+from .data_paths import overlaps_package
 from .discover import discover, root_id
 
 
 def analyze_project(
     base: Path, config: Path | None, *, preview: bool = False, cfn_inputs=None, source_map=None
 ) -> dict:
+    if overlaps_package(base):
+        raise ValueError("Select a repository separate from the portable application")
     settings = yaml.safe_load(config.read_text(encoding="utf-8-sig")) if config else {}
     if cfn_inputs and isinstance(settings, dict):
         settings["cfn_inputs"] = cfn_inputs

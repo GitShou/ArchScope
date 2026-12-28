@@ -2,9 +2,17 @@
 
 ArchScope は CloudFormation、Terraform、アプリケーションのコードや設定を静的に読み取り、リソースと依存関係を構成図にします。手元のサンプルは AWS への接続や AI の利用なしで解析できます。
 
-[Windows で起動](#windows-start) · [画面の使い方](docs/04-screen-design.md) · [共有前の確認](#sharing) · [実装状況・残課題](docs/11-status.md) · [関連文書](#documents)
+[Windows ポータブル版](docs/13-distribution.md) · [ソース版で起動](#windows-start) · [画面の使い方](docs/04-screen-design.md) · [共有前の確認](#sharing) · [実装状況・残課題](docs/11-status.md) · [関連文書](#documents)
 
-Windows / Python 3.12 / Git / uv。初回セットアップには依存取得の通信が必要です。作業ディレクトリはこのリポジトリのルートです。
+以下のコマンド例は、特記がなければリポジトリのルートで実行します。
+
+## Windows ですぐに使う
+
+[ポータブル版 0.1.2 をダウンロード](releases/windows/ArchScope-Portable-0.1.2-win-x64.zip) · [SHA-256](releases/windows/SHA256SUMS.txt) · [起動・更新手順](docs/13-distribution.md)
+
+Windows x64 では ZIP を右クリックして **「すべて展開」** を選び、展開先の `ArchScope` フォルダーで **`ArchScope.exe`** をダブルクリックします。ブラウザーが開きます。インストールや管理者権限は不要です。
+
+履歴と設定は実行ファイルの隣の `data` に保存されます。終了は起動元で Ctrl+C を押します。ほかの人には、履歴を含まない配布元の ZIP を渡してください。
 
 ## 利用目的から選ぶ
 
@@ -12,7 +20,7 @@ Windows / Python 3.12 / Git / uv。初回セットアップには依存取得の
 
 [単独で使える操作ガイド](docs/ArchScope-Guide.html)（HTML、約5.3 MB）には、19枚の画面と練習用サンプルが入っています。GitHub から取得する場合はリンク先の「Download raw file」で保存し、ブラウザーで開いてください。
 
-- 初めて使う場合は[Windows オフライン版](docs/13-distribution.md)または[ソース版](#windows-start)を導入します。配布版の Web 操作に Python、Node.js の個別インストールは不要です。
+- ソースから使う場合は[ソース版の起動手順](#windows-start)を参照してください。Windows ポータブル版には Python・Node.js の個別インストールは不要です。
 - 設計と実態を比べる場合は[プロジェクトの AWS 照合](docs/03-plan.md#project-aws)を有効にします。照合済みで詳細画面を特定できる実体だけ AWS コンソールを開けます。ブラウザー側のアカウントも確認してください。
 - [解析の内訳](docs/04-screen-design.md#解析後の判断)で結果と未判定の候補を確認します。解析を補う場合は内蔵 AI、配置を調整する場合は[図の調整と MCP](docs/04-screen-design.md#diagram-workflow)を選びます。どちらも単独で使えます。
 - [設計資料](docs/04-screen-design.md#design-download)では Excel、PowerPoint、PDF、Word と一括 ZIP を選べます。配布用の情報範囲を確認してから出力します。
@@ -62,7 +70,7 @@ uv run archscope generate --repo examples/orders --ai assist --provider bedrock 
 
 構成取得用の --profile と --bedrock-profile は独立しています。VPC 接続先は --bedrock-endpoint に直接指定します。独自CNAMEと通常の公開ホスト名は対象外です。TLS証明書検証を維持し、通常はConverseのみを使います。任意のCountTokensも同じ接続先を使います。失敗しても公開先への切替は行いません。認証情報の取得元やVPNルーティングの制御は環境側で行います。
 
---preview は外部通信なしで候補を表示します。Python・PHP・JavaScript・TypeScriptで対応するSDK操作と一意の環境参照を照合します。--review-relations で条件付きIaC参照と動的PHP接続の確認を追加できます。確定済みの例は候補0件になります。通常の補助解析では固定指示に加え、送信元と宛先の仮ID、操作名、根拠ID、指定があれば追加指示の分類を送ります。自律調査で使う要約情報は[送信範囲](docs/09-providers.md)を参照してください。既定ではCountTokensを呼びません。送信前にメッセージのJSONのUTF-8バイト数に512を加えた入力トークン見積もりと最大出力1024トークンで予算を確認します。予算超過が見込まれる場合は送信を止めます。概算のため、早めに停止したり、実際の費用が予算を超えたりする場合があります。Webの月額予算は応答の使用量と設定単価で精算します。使用量不明の場合は予約額を残します。推定結果はinferredに分離し、検証済み候補のキャッシュはローカルの %LOCALAPPDATA%/ArchScope/assist.sqlite に保存します。
+--preview は外部通信なしで候補を表示します。Python・PHP・JavaScript・TypeScriptで対応するSDK操作と一意の環境参照を照合します。--review-relations で条件付きIaC参照と動的PHP接続の確認を追加できます。確定済みの例は候補0件になります。通常の補助解析では固定指示に加え、送信元と宛先の仮ID、操作名、根拠ID、指定があれば追加指示の分類を送ります。自律調査で使う要約情報は[送信範囲](docs/09-providers.md)を参照してください。既定ではCountTokensを呼びません。送信前にメッセージのJSONのUTF-8バイト数に512を加えた入力トークン見積もりと最大出力1024トークンで予算を確認します。予算超過が見込まれる場合は送信を止めます。概算のため、早めに停止したり、実際の費用が予算を超えたりする場合があります。Webの月額予算は応答の使用量と設定単価で精算します。使用量不明の場合は予約額を残します。推定結果はinferredに分離し、検証済み候補のキャッシュはポータブル版で `data/assist.sqlite`、ソース版で `%LOCALAPPDATA%/ArchScope/assist.sqlite` に保存します。
 
 ### Bedrockの接続テストが502になる場合
 
@@ -79,7 +87,9 @@ uv run archscope generate --repo examples/orders --ai assist --provider bedrock 
 ## ローカルWebアプリ
 
 <a id="windows-start"></a>
-### Windowsでの初期セットアップと起動
+### ソース版のセットアップと起動（Windows）
+
+ソース版では Python 3.12、Git、uv を使います。初回セットアップには依存取得の通信が必要です。
 
 1. Git、uv、Node.js 24（npm同梱）をPATHに登録する。Python 3.12がない場合、uvの設定で許可されていれば初回に取得される。社内環境では事前導入を推奨する。
 2. 初回と依存関係の更新後は **Setup.bat** をダブルクリックする。GitHub、Pythonとnpmのパッケージ取得先への通信が必要。完了表示を確認する。
@@ -119,7 +129,7 @@ uv run archscope generate --repo examples/orders --ai assist --provider bedrock 
 
 任意のローカルリポジトリでは .venv\Scripts\python.exe -m archscope.web --repo PATH を使用します。--config で入力設定、--snapshot と --mapping の組で照合用の保存済みデータ、--port でポート、--db で履歴ファイルを指定できます。通常の解析ボタンでは外部へ接続しません。AWS・AI 設定から別途実行できます。
 
-履歴は %LOCALAPPDATA%/ArchScope/history.sqlite に保存します。機密情報を含み得るため社外共有は避けてください。履歴比較は同じ起動対象内でノード、比較対象の設定項目、関係、コード操作を比較します。部分解析を含む比較は行いません。通常・ローカル用の JSON には、選択した回の全対象が含まれます。注釈は含みません。[共有用の範囲](#sharing)も確認してください。ローカルのアプリは実行中のみ利用可能です。
+履歴はポータブル版で `data/history.sqlite`、ソース版で `%LOCALAPPDATA%/ArchScope/history.sqlite` に保存します。機密情報を含み得るため社外共有は避けてください。履歴比較は同じ起動対象内でノード、比較対象の設定項目、関係、コード操作を比較します。部分解析を含む比較は行いません。通常・ローカル用の JSON には、選択した回の全対象が含まれます。注釈は含みません。[共有用の範囲](#sharing)も確認してください。ローカルのアプリは実行中のみ利用可能です。
 
 ### AWS・AI 設定
 
@@ -306,7 +316,7 @@ uv run --frozen archscope-web --repo "$env:TEMP\archscope-md-demo" --port 8774
 uv build --wheel --out-dir diagram-output/wheel
 uv export --frozen --no-dev --no-emit-project --output-file diagram-output/wheel/deps.txt
 uv venv --python 3.12 .venv-check
-uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.1-py3-none-any.whl
+uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.2-py3-none-any.whl
 uv pip check --python .venv-check/Scripts/python.exe
 ```
 
@@ -331,7 +341,7 @@ $env:ARCHSCOPE_GITLAB_URL = "https://gitlab.example.co.jp:8443"
 .\Start.bat
 ```
 
-取得時はWindowsの証明書ストアと登録済みのGit Credential Managerを利用する。対話認証、SSH、HTTP、リダイレクト、個人のGit設定によるURL書き換えや独自ヘルパーには対応しない。取得できない場合は社内CA、VPN、認証とブランチ名を確認する。社内のGit設定が必須なら、別途クローンした作業フォルダーを選択できる。取得したGit履歴と解析用ファイルは `%LOCALAPPDATA%\ArchScope\sources` に保存される。
+取得時はWindowsの証明書ストアと登録済みのGit Credential Managerを利用する。対話認証、SSH、HTTP、リダイレクト、個人のGit設定によるURL書き換えや独自ヘルパーには対応しない。取得できない場合は社内CA、VPN、認証とブランチ名を確認する。社内のGit設定が必須なら、別途クローンした作業フォルダーを選択できる。取得したGit履歴と解析用ファイルはポータブル版では `data\sources`、ソース版では `%LOCALAPPDATA%\ArchScope\sources` に保存される。
 
 <a id="公開github・社内gitlabのコミット指定"></a>
 ### GitHub・社内GitLabのブランチとコミット

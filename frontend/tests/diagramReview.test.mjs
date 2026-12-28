@@ -100,8 +100,10 @@ test("MCP panel discloses scope and exclusions before sharing without showing no
   assert.match(html, /選択外のカード 1 件は件数のみ/);
   assert.match(html, /選択範囲を共有/);
   assert.match(html, /手動で図の調整を続けられます/);
-  assert.match(html, /ArchScopeSetup\.exe --with-mcp/);
-  assert.match(html, /ArchScope-MCP\.exe&quot; --port 8765/);
+  assert.match(html, /Windows ポータブル版/);
+  assert.match(html, /絶対パス/);
+  assert.match(html, /\.\\ArchScope\.exe --mcp --port 8765/);
+  assert.doesNotMatch(html, /ArchScopeSetup|ArchScope-MCP\.exe|LOCALAPPDATA/);
   assert.match(html, /起動例をコピー/);
   assert.match(html, /Python ソース版/);
   assert.doesNotMatch(html, /private-|MCP 一時キー|共有を解除/);

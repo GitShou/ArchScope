@@ -141,4 +141,6 @@ tree-sitter-php 0.25.2（MIT）でソースを実行せず解析する。既存�
 
 ## 配布後の追加対応
 
+0.1.2 で [Windows ポータブル版](13-distribution.md)に切り替えた。展開した本体の[整合性](../tests/test_portable.py)、[保存先の分離と移動](../tests/test_portable_data.py)、[配布 ZIP での起動](../tools/verify_windows.py)を検査する。
+
 0.1.1 で[操作ガイド](ArchScope-Guide.html)の画面内リンクと Windows 版への同梱を追加した。[配信とアクセス制限](../tests/test_guide.py)、[更新検知](../tests/test_frontend_build.py)、[ブラウザー操作](../tools/project_smoke.cjs)、[配布物の更新](../tools/verify_windows.py)を検査する。

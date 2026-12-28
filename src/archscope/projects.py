@@ -14,7 +14,7 @@ from threading import Lock
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import git_source, migration, project_scope
+from . import data_paths, git_source, migration, project_scope
 from .cloud import Options
 from .connections import ACCOUNT, REGION, bedrock_endpoint, provider_name, valid_profile
 
@@ -143,10 +143,11 @@ class Catalog:
         self.picker = Lock()
         self.db = db
         self.base = base.resolve(strict=True)
-        self.key = project_scope.workspace_key(self.base, env, allow_external=allow_external)
+        identity = data_paths.workspace_identity(db, self.base, allow_external=allow_external)
+        self.key = project_scope.workspace_key(identity, env, allow_external=allow_external)
         self.origins = (
             {
-                project_scope.workspace_key(self.base, mode, allow_external=allow_external): mode
+                project_scope.workspace_key(identity, mode, allow_external=allow_external): mode
                 for mode in ("company", "personal")
             }
             if env == "unified"
@@ -250,6 +251,8 @@ class Catalog:
             path = Path(selected).resolve(strict=True)
             if not path.is_dir() or path == path.parent or excluded(path):
                 raise HTTPException(422, "リポジトリのフォルダーを選択してください")
+            if data_paths.overlaps_package(path):
+                raise HTTPException(422, "配布フォルダーを含まない解析対象を選択してください")
             if path.is_relative_to(self.base):
                 return {"path": str(path.relative_to(self.base))}
             if not self.external:
@@ -298,6 +301,8 @@ class Catalog:
             rel = self.local_path(item["location"], remote=bool(item["url"]))
             absolute = rel.is_absolute()
             path = (base / rel).resolve(strict=True)
+            if not item["url"] and data_paths.overlaps_package(path):
+                raise HTTPException(422, "配布フォルダーを含まない解析対象を選択してください")
             if (
                 not path.is_dir()
                 or path == path.parent
