@@ -95,6 +95,25 @@ test("switching connections cannot transfer a private URL or accidentally pin a 
   assert.equal(validateSource(legacy), undefined);
 });
 
+test("local folders require a project ID but no selected Git branch or commit", () => {
+  const draft = projectDraft();
+  const folder = draft.repositories[0];
+  folder.path = "C:\\案件\\受注 システム";
+  folder.branch = "";
+  assert.match(projectError(draft, [], false), /プロジェクト ID を入力/);
+  draft.id = "orders";
+  assert.equal(projectError(draft, [], false), undefined);
+  const saved = savePayload(draft, false).repositories[0];
+  assert.equal(saved.path, folder.path);
+  assert.equal(saved.branch, "main");
+  assert.equal(saved.commit, "");
+  const remote = changeSource(folder, { connection: "github" });
+  remote.url = "https://github.com/demo/shop";
+  remote.branch = "";
+  draft.repositories[0] = remote;
+  assert.match(projectError(draft, [], false), /ブランチ/);
+});
+
 test("an invalid remote is blocked before branch lookup or project save", () => {
   for (const url of [
     "https://user:NEVER_SEND@github.com/demo/shop",

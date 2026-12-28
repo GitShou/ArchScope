@@ -135,6 +135,7 @@ export function scopeError({ account, region, profile, enabled }: PrimaryAws) {
     return "AWS リージョンは ap-northeast-1 などの形式で指定してください。";
 }
 export function idError(id: string, projects: SavedProject[]) {
+  if (!id.trim()) return "プロジェクト ID を入力してください。";
   if (!projectId.test(id.trim()))
     return "プロジェクト ID は英字で始まる英数字・ハイフン・下線で60文字以内にしてください。";
   if (projects.some((p) => p.id === id.trim()))

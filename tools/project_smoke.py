@@ -63,6 +63,7 @@ if __name__ == "__main__":
         TemporaryDirectory() as temp,
         patch("boto3.Session", side_effect=AssertionError("AWS")) as aws,
         patch("archscope.cloud.collect", side_effect=sample_inventory) as inventory,
+        patch("archscope.projects.choose_folder") as pick,
     ):
         repo = Path(temp).resolve()
         os.environ["LOCALAPPDATA"] = temp
@@ -108,6 +109,26 @@ if __name__ == "__main__":
                 workspace_root=repo,
                 launcher=True,
             )
+            # Only substitute the native dialog. Wait for a real disconnect
+            # from Edge on both abort and reload before allowing another pick.
+            dialog_open = threading.Event()
+
+            def choose(cancel):
+                if pick.call_count == 1:
+                    return ""
+                if pick.call_count == 4:
+                    return str(repo / "site")
+                dialog_open.set()
+                assert cancel.wait(8), "browser left a native picker behind"
+                dialog_open.clear()
+                return ""
+
+            pick.side_effect = choose
+
+            @app.get("/test-picker-open")
+            def picker_open():
+                return dialog_open.is_set()
+
             server = uvicorn.Server(
                 uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
             )
@@ -139,6 +160,7 @@ if __name__ == "__main__":
         assert not audit.leaked, "unexpected private value in logs"
         assert not aws.called
         if result.returncode == 0:
+            assert pick.call_count == (4 if os.name == "nt" and not args.workflow else 0)
             # Alpha's initial run and reanalysis, then beta's opted-in reanalysis.
             assert inventory.call_count == (0 if args.workflow else 3), inventory.call_count
         sys.exit(result.returncode)

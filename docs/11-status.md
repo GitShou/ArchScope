@@ -2,7 +2,7 @@
 
 ## 現在の対応状況
 
-Windows 版 0.1.2 は [配布 ZIP](../releases/windows/ArchScope-Portable-0.1.2-win-x64.zip) から展開してそのまま起動できる。利用中のデータは `data` に集約し、移動や更新時に引き継ぐ。外部リポジトリや認証情報は別途用意する。
+Windows 版 0.1.3 は [配布 ZIP](../releases/windows/ArchScope-Portable-0.1.3-win-x64.zip) から展開してそのまま起動できる。利用中のデータは `data` に集約し、移動や更新時に引き継ぐ。外部リポジトリや認証情報は別途用意する。
 
 0.1.1 から画面上部の「操作ガイド」で[画像付き手順書](ArchScope-Guide.html)を開ける。Windows 配布版とビルド済み Web 版で利用できる。[配布と更新](13-distribution.md)を参照。
 

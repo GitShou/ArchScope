@@ -8,7 +8,7 @@ ArchScope は CloudFormation、Terraform、アプリケーションのコード�
 
 ## Windows ですぐに使う
 
-[ポータブル版 0.1.2 をダウンロード](releases/windows/ArchScope-Portable-0.1.2-win-x64.zip) · [SHA-256](releases/windows/SHA256SUMS.txt) · [起動・更新手順](docs/13-distribution.md)
+[ポータブル版 0.1.3 をダウンロード](releases/windows/ArchScope-Portable-0.1.3-win-x64.zip) · [SHA-256](releases/windows/SHA256SUMS.txt) · [起動・更新手順](docs/13-distribution.md)
 
 Windows x64 では ZIP を右クリックして **「すべて展開」** を選び、展開先の `ArchScope` フォルダーで **`ArchScope.exe`** をダブルクリックします。ブラウザーが開きます。インストールや管理者権限は不要です。
 
@@ -95,6 +95,7 @@ uv run archscope generate --repo examples/orders --ai assist --provider bedrock 
 2. 初回と依存関係の更新後は **Setup.bat** をダブルクリックする。GitHub、Pythonとnpmのパッケージ取得先への通信が必要。完了表示を確認する。
 3. **Start.bat** でローカルサーバーを起動する。ブラウザーが開かない場合は [選択画面](http://127.0.0.1:8765/) を開く。起動中は黒いウィンドウを残し、停止時は Ctrl+C を押す。
 4. 「フォルダーを選択」で解析対象を選ぶか、ローカルフォルダー欄に絶対パス（例 `C:\project\MySystem`）または相対パスを入力する。エクスプローラーの「パスのコピー」で付いた二重引用符もそのまま貼り付けられる。プロジェクトIDは英字で始まる英数字・ハイフン・下線の60文字以内。入力例は `orders`。リポジトリIDは1件なら `main` のままでよい。「保存して開く」→「最初の解析を開始」を選ぶ。
+   フォルダー選択中は保存を一時停止する。取り消すには Windows の選択画面を閉じるか、ブラウザーで「選択をキャンセル」を押す。ローカルのブランチ・コミット取得は任意で、Git 管理外のフォルダーも登録できる。
 5. 次回は **Start.bat** だけで登録済みプロジェクトを開ける。初回確認には相対パス `examples/orders` も使える。外部連携はプロジェクトごとに有効にしたものだけを使う。
 
 選択画面は `uv run archscope-web` でも利用可能。`--open-browser` でブラウザーを開く。Windowsのフォルダー選択にはWindows PowerShellとWindows Formsを使用する。Start.batでは別ドライブのローカル絶対パスも指定できる。ドライブ直下とUNCパスは対象外。`--workspace` を明示した場合は、絶対パス・相対パスともにその配下に限定する。登録一覧は起動フォルダー・環境・作業範囲の指定別に分かれる。従来の `--repo` での直接起動、デモ用スクリプトも利用可能。
@@ -316,7 +317,7 @@ uv run --frozen archscope-web --repo "$env:TEMP\archscope-md-demo" --port 8774
 uv build --wheel --out-dir diagram-output/wheel
 uv export --frozen --no-dev --no-emit-project --output-file diagram-output/wheel/deps.txt
 uv venv --python 3.12 .venv-check
-uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.2-py3-none-any.whl
+uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.3-py3-none-any.whl
 uv pip check --python .venv-check/Scripts/python.exe
 ```
 

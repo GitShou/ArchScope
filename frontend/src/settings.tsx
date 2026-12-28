@@ -105,6 +105,7 @@ export async function response(
   path: string,
   method = "GET",
   payload?: unknown,
+  signal?: AbortSignal,
 ): Promise<Response> {
   if (document.getElementById("archscope-snapshot"))
     throw Error("オフライン表示です");
@@ -114,6 +115,7 @@ export async function response(
       : location.pathname.match(/^\/p\/[a-zA-Z0-9_-]+\//)?.[0] || "/";
   const res = await fetch(prefix + "api/" + path, {
     method,
+    signal,
     body: payload ? JSON.stringify(payload) : undefined,
     headers: {
       "Content-Type": "application/json",
@@ -135,8 +137,9 @@ export async function request<T>(
   path: string,
   method = "GET",
   payload?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
-  return (await response(path, method, payload)).json();
+  return (await response(path, method, payload, signal)).json();
 }
 let draft: SettingsDraft | undefined;
 export async function stackConnections() {

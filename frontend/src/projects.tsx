@@ -58,6 +58,9 @@ async function downloadSettings(project: SavedProject) {
 export function Projects({ close }: { close?: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const chooser = useRef<HTMLInputElement>(null);
+  const projectIdField = useRef<HTMLInputElement>(null);
+  const picker = useRef<AbortController | null>(null);
+  const [picking, setPicking] = useState<number>();
   const [catalog, setCatalog] = useState<Catalog>();
   const [page, setPage] = useState<Page>("new");
   const [form, setForm] = useState(() => projectDraft());
@@ -82,6 +85,7 @@ export function Projects({ close }: { close?: () => void }) {
     else window.scrollTo(0, 0);
   }
   async function perform(status: string, run: () => Promise<void>) {
+    picker.current?.abort();
     wait(status);
     warn("");
     setNotice("");
@@ -111,20 +115,41 @@ export function Projects({ close }: { close?: () => void }) {
     });
     warn("");
   }
-  function pick(i: number) {
-    return perform("Windows の画面でフォルダーを選択してください", async () => {
+  // Editing the form, leaving this page, or saving makes any pending result stale.
+  useEffect(() => () => picker.current?.abort(), [form, page]);
+  async function pick(i: number) {
+    if (picker.current) {
+      picker.current.abort();
+      return;
+    }
+    const ctrl = new AbortController();
+    picker.current = ctrl;
+    setPicking(i);
+    warn("");
+    setNotice("");
+    try {
       const { path } = await request<{ path: string }>(
         "projects/folder",
         "POST",
+        undefined,
+        ctrl.signal,
       );
-      if (path) changeSource(i, { ...form.repositories[i], path }, true);
-    });
+      if (path && !ctrl.signal.aborted)
+        changeSource(i, { ...form.repositories[i], path }, true);
+    } catch (e) {
+      if (!ctrl.signal.aborted) warn(message(e));
+    } finally {
+      picker.current = null;
+      setPicking(undefined);
+    }
   }
   function save() {
     if (!catalog) return;
     const err = projectError(form, catalog.projects, existing);
     if (err) {
       warn(err);
+      if (!existing && idError(form.id, catalog.projects))
+        projectIdField.current?.focus();
       return;
     }
     return perform(remote ? "Git 取得・保存中…" : "保存中…", async () => {
@@ -301,6 +326,8 @@ export function Projects({ close }: { close?: () => void }) {
               <label className="project-id">
                 プロジェクト ID
                 <input
+                  ref={projectIdField}
+                  aria-required="true"
                   placeholder="英字で始まる英数字・ハイフン・下線"
                   disabled={existing}
                   value={form.id}
@@ -326,6 +353,7 @@ export function Projects({ close }: { close?: () => void }) {
                     gitlab={catalog.gitlab}
                     perform={perform}
                     pick={catalog.picker ? () => pick(i) : undefined}
+                    picking={picking}
                     change={(source) => changeSource(i, source)}
                     remove={
                       i === 0 || registered
@@ -434,7 +462,7 @@ export function Projects({ close }: { close?: () => void }) {
                 className="primary"
                 disabled={
                   locked ||
-                  !form.id ||
+                  picking !== undefined ||
                   form.repositories.some((r) => !r.id || !(r.path || r.url))
                 }
                 onClick={save}

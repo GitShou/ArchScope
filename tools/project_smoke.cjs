@@ -209,11 +209,110 @@ const root = "http://127.0.0.1:" + process.argv[2];
     assert.equal(await link.getAttribute("href"), href);
     await button("構成図").click();
   }
+  async function checkFolderPicker() {
+    const path = page.getByPlaceholder(/examples\/orders/);
+    const id = page.locator(".project-id input");
+    const choose = async (expected) => {
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (r) =>
+            r.request().method() === "POST" &&
+            r.url() === root + "/api/projects/folder",
+        ),
+        button("フォルダーを選択").click(),
+      ]);
+      assert.equal(response.status(), 200);
+      assert.deepEqual(await response.json(), { path: expected });
+      await button("フォルダーを選択").waitFor();
+    };
+    await path.fill("入力済みのパス");
+    const opened = Promise.withResolvers();
+    const close = Promise.withResolvers();
+    await page.route(
+      "**/api/projects/folder",
+      async (route) => {
+        opened.resolve();
+        await close.promise;
+        await route.fulfill({ json: { path: "" } });
+      },
+      { times: 1 },
+    );
+    await button("フォルダーを選択").click();
+    await opened.promise;
+    try {
+      await button("選択をキャンセル").waitFor();
+      assert(await button("保存して開く").isDisabled());
+    } finally {
+      close.resolve();
+    }
+    await button("フォルダーを選択").waitFor();
+    assert(await button("保存して開く").isEnabled());
+    await choose("");
+    assert.equal(await path.inputValue(), "入力済みのパス");
+    assert.equal(await id.inputValue(), "");
+    const waitPicker = (visible) =>
+      page.waitForFunction(
+        async (state) =>
+          (await (await fetch("/test-picker-open")).json()) === state,
+        visible,
+      );
+    for (const refresh of [false, true]) {
+      await button("フォルダーを選択").click();
+      await waitPicker(true);
+      assert(await button("保存して開く").isDisabled());
+      if (refresh) await page.reload();
+      else await button("選択をキャンセル").click();
+      await waitPicker(false);
+      await button("フォルダーを選択").waitFor();
+      if (!refresh) {
+        assert.equal(await path.inputValue(), "入力済みのパス");
+        assert(await button("保存して開く").isEnabled());
+      }
+    }
+    await choose("site");
+    assert.equal(await path.inputValue(), "site");
+    assert.equal(await id.inputValue(), "site");
+    console.log("folder picker cancel, path and project ID autofill ok");
+  }
+  async function checkLocalGitFailure() {
+    // "site" contains a template but has no .git directory. Optional lookups
+    // must not invalidate the local path or prevent the subsequent real save.
+    const refs = page.locator(".project-refs");
+    await refs.locator("summary").click();
+    for (const kind of ["コミット", "ブランチ"]) {
+      const start = errors.length;
+      await button(kind + "一覧を取得", refs).click();
+      await refs
+        .getByRole("status")
+        .filter({ hasText: kind + "一覧を取得できませんでした" })
+        .waitFor();
+      assert.deepEqual(errors.splice(start), ["/api/projects/git 422"]);
+      assert.equal(
+        await page.locator(".project-id input").inputValue(),
+        "alpha",
+      );
+      assert.equal(await label("リポジトリ ID").inputValue(), "site");
+      assert.equal(
+        await page.getByPlaceholder(/examples\/orders/).inputValue(),
+        "site",
+      );
+      assert(await button("保存して開く").isEnabled());
+    }
+  }
   try {
     await open();
-    await page.locator(".project-id input").fill("alpha");
+    if (process.platform === "win32") await checkFolderPicker();
+    const projectId = page.locator(".project-id input");
     await label("リポジトリ ID").fill("site");
     await page.getByPlaceholder(/examples\/orders/).fill("site");
+    await projectId.fill("");
+    await button("保存して開く").click();
+    await page
+      .getByRole("alert")
+      .filter({ hasText: "プロジェクト ID を入力してください。" })
+      .waitFor();
+    await page.locator(".project-id input:focus").waitFor();
+    await projectId.fill("alpha");
     await checkGuide();
     assert.equal(await page.locator(".project-id input").inputValue(), "alpha");
     await label("解析時に AWS と照合する").check();
@@ -233,8 +332,17 @@ const root = "http://127.0.0.1:" + process.argv[2];
       },
       { times: 1 },
     );
-    await button("保存して開く").click();
+    await checkLocalGitFailure();
+    const [saved] = await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.request().method() === "POST" && r.url() === root + "/api/projects",
+      ),
+      button("保存して開く").click(),
+    ]);
+    assert(saved.ok());
     await responseReady.promise;
+    console.log("local project opens after optional Git lookup failures");
     await button("AWS・AI 設定").click();
     await page.getByPlaceholder("プロファイル名").waitFor();
     assert.equal(

@@ -1,6 +1,7 @@
 """Loopback-only workspace for explicit local and cloud analysis."""
 
 import argparse
+import asyncio
 import os
 import secrets
 import sqlite3
@@ -8,7 +9,7 @@ import subprocess
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from typing import Literal
 
 import uvicorn
@@ -194,7 +195,24 @@ def create_app(
         catalog = Catalog(db, workspace_root or repo, env, allow_external=allow_external)
 
         if launcher and os.name == "nt":
-            app.post("/api/projects/folder")(catalog.pick)
+
+            @app.post("/api/projects/folder")
+            async def pick_folder(request: Request):
+                # A refresh, tab close or abort must release the desktop dialog.
+                cancel = Event()
+
+                async def watch_disconnect():
+                    while (await request.receive())["type"] != "http.disconnect":
+                        pass
+                    cancel.set()
+
+                watcher = asyncio.create_task(watch_disconnect())
+                try:
+                    return await asyncio.to_thread(catalog.pick, cancel)
+                finally:
+                    cancel.set()
+                    watcher.cancel()
+                    await asyncio.gather(watcher, return_exceptions=True)
 
         def build_child(key):
             return create_app(

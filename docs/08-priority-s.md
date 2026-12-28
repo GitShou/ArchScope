@@ -141,6 +141,8 @@ tree-sitter-php 0.25.2（MIT）でソースを実行せず解析する。既存�
 
 ## 配布後の追加対応
 
+0.1.3 で [Windows のフォルダー選択](../src/archscope/windows_picker.py)の表示と切断時の終了を修正した。[選択と保存の試験](../tests/test_launcher.py)と[ブラウザー試験](../tools/project_smoke.cjs)では、再読み込みと再選択、Git 管理外の保存を検査する。
+
 0.1.2 で [Windows ポータブル版](13-distribution.md)に切り替えた。展開した本体の[整合性](../tests/test_portable.py)、[保存先の分離と移動](../tests/test_portable_data.py)、[配布 ZIP での起動](../tools/verify_windows.py)を検査する。
 
 0.1.1 で[操作ガイド](ArchScope-Guide.html)の画面内リンクと Windows 版への同梱を追加した。[配信とアクセス制限](../tests/test_guide.py)、[更新検知](../tests/test_frontend_build.py)、[ブラウザー操作](../tools/project_smoke.cjs)、[配布物の更新](../tools/verify_windows.py)を検査する。

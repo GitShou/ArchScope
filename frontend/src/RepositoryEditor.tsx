@@ -29,18 +29,23 @@ function GitChoices({
   const [branches, listBranches] = useState<Refs>();
   const [history, listCommits] = useState<{ branch: string; result: Refs }>();
   const [localBranch, chooseLocalBranch] = useState("main");
+  const [localBusy, setLocalBusy] = useState(false);
+  const [localNotice, setLocalNotice] = useState("");
   const branch = local ? localBranch : source.branch;
   const commits = history?.branch === branch ? history.result : undefined;
   const selectedCommit = source.commit.trim().toLowerCase();
   const changeBranch = (next: string) => {
     listCommits(undefined);
+    setLocalNotice("");
     if (local) chooseLocalBranch(next);
     else update({ branch: next });
   };
-  function inspect(kind: "branches" | "commits") {
+  async function inspect(kind: "branches" | "commits") {
     const list = kind === "branches";
-    void perform(list ? "ブランチを取得中…" : "コミットを取得中…", async () => {
-      const issue = validateSource(source, kind);
+    const label = list ? "ブランチ" : "コミット";
+    const status = label + "を取得中…";
+    const issue = validateSource(source, kind);
+    async function load() {
       if (issue) throw Error(issue);
       if (list) listBranches(undefined);
       listCommits(undefined);
@@ -54,7 +59,28 @@ function GitChoices({
         if (local && data.branches.length && !data.branches.includes(branch))
           chooseLocalBranch(data.branches[0]);
       } else listCommits({ branch, result: data });
-    });
+      if (local)
+        setLocalNotice(
+          data[kind].length
+            ? ""
+            : label + "がありません。Git の履歴がなくても保存できます。",
+        );
+    }
+    if (!local) return perform(status, load);
+    // Local history is optional and never changes the working folder being saved.
+    if (issue) return setLocalNotice(issue);
+    setLocalBusy(true);
+    setLocalNotice(status);
+    try {
+      await load();
+    } catch {
+      setLocalNotice(
+        label +
+          "一覧を取得できませんでした。Git 管理外のフォルダーも保存できます。",
+      );
+    } finally {
+      setLocalBusy(false);
+    }
   }
   return (
     <>
@@ -64,19 +90,24 @@ function GitChoices({
             {local ? "閲覧するブランチ" : "ブランチ"}
             <input
               value={branch}
+              disabled={localBusy}
               autoComplete="off"
               spellCheck={false}
               onChange={(e) => changeBranch(e.target.value)}
             />
           </label>
-          <button type="button" onClick={() => inspect("branches")}>
+          <button
+            type="button"
+            disabled={localBusy}
+            onClick={() => inspect("branches")}
+          >
             ブランチ一覧を取得
           </button>
           {branches && (
             <label>
               ブランチ一覧（{branches.branches.length} 件）
               <select
-                disabled={!branches.branches.length}
+                disabled={localBusy || !branches.branches.length}
                 value={branches.branches.includes(branch) ? branch : ""}
                 onChange={(e) => changeBranch(e.target.value)}
               >
@@ -112,7 +143,7 @@ function GitChoices({
           )}
           <button
             type="button"
-            disabled={!branch.trim()}
+            disabled={localBusy || !branch.trim()}
             onClick={() => inspect("commits")}
           >
             コミット一覧を取得
@@ -144,6 +175,7 @@ function GitChoices({
           )}
         </div>
       </div>
+      {local && localNotice && <p role="status">{localNotice}</p>}
       {local && commits && (
         <div className="local-commits">
           <p>
@@ -175,6 +207,7 @@ type RepositoryProps = {
   gitlab: boolean;
   perform: Perform;
   pick?: () => void;
+  picking?: number;
   change: (source: DraftSource) => void;
   remove?: () => void;
 };
@@ -185,6 +218,7 @@ export function RepositoryEditor({
   gitlab,
   perform,
   pick,
+  picking,
   change,
   remove,
 }: RepositoryProps) {
@@ -253,11 +287,21 @@ export function RepositoryEditor({
               />
             </label>
             {pick && (
-              <button type="button" onClick={pick}>
-                フォルダーを選択
+              <button
+                type="button"
+                onClick={pick}
+                disabled={picking !== undefined && picking !== index}
+              >
+                {picking === index ? "選択をキャンセル" : "フォルダーを選択"}
               </button>
             )}
           </div>
+          {picking === index && (
+            <p role="status">
+              Windows
+              の選択画面でフォルダーを指定するか、パスを直接入力してください。
+            </p>
+          )}
           {row.path.trim() && (
             <details className="project-refs">
               <summary>ローカル Git のブランチ・コミットを確認</summary>

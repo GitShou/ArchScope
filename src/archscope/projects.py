@@ -9,7 +9,7 @@ import subprocess
 import zipfile
 from contextlib import closing, contextmanager
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -104,36 +104,11 @@ def store_settings(c, scope, data):
     c.execute("INSERT OR REPLACE INTO preferences VALUES(?,?)", (scope, json.dumps(data)))
 
 
-def choose_folder():
-    """Open the native folder picker on the local Windows desktop."""
-    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    script = """
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$dialog = New-Object Windows.Forms.FolderBrowserDialog
-$dialog.Description = 'ArchScope - Select repository'
-$dialog.ShowNewFolderButton = $false
-$owner = New-Object Windows.Forms.Form
-$owner.TopMost = $true
-try {
-    if ($dialog.ShowDialog($owner) -eq 'OK') {
-        [Console]::Write($dialog.SelectedPath)
-    }
-} finally {
-    $dialog.Dispose()
-    $owner.Dispose()
-}
-"""
-    return subprocess.run(
-        [str(shell), "-NoProfile", "-STA", "-NonInteractive", "-Command", script],
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        check=True,
-        timeout=300,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    ).stdout
+def choose_folder(cancel: Event | None = None) -> str:
+    # Other platforms never register this endpoint.
+    from .windows_picker import choose_folder as pick
+
+    return pick(cancel)
 
 
 class Catalog:
@@ -241,12 +216,16 @@ class Catalog:
         finally:
             self.lock.release()
 
-    def pick(self):
-        if not self.picker.acquire(False):
+    def pick(self, cancel: Event | None = None):
+        # A previous HTTP request may still be closing its native dialog after
+        # a reload or cancellation. Allow it to release the lock before retrying.
+        if not self.picker.acquire(timeout=0.8 if cancel is not None else 0):
             raise HTTPException(409, "フォルダー選択画面が既に開いています")
         try:
-            selected = choose_folder()
-            if not selected:
+            if cancel is not None and cancel.is_set():
+                return {"path": ""}
+            selected = choose_folder(cancel)
+            if not selected or (cancel is not None and cancel.is_set()):
                 return {"path": ""}
             path = Path(selected).resolve(strict=True)
             if not path.is_dir() or path == path.parent or excluded(path):

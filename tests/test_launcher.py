@@ -77,9 +77,9 @@ def test_folder_scope(tmp_path, monkeypatch):
     catalog = projects.Catalog(db, root, "company", allow_external=True)
     item = projects.Project(id="test", repositories=[projects.Source(id="main", path=str(outside))])
     assert catalog.save(item)
-    monkeypatch.setattr(projects, "choose_folder", lambda: "")
+    monkeypatch.setattr(projects, "choose_folder", lambda cancel: "")
     assert catalog.pick() == {"path": ""}
-    monkeypatch.setattr(projects, "choose_folder", lambda: str(outside))
+    monkeypatch.setattr(projects, "choose_folder", lambda cancel: str(outside))
     assert catalog.pick()["path"] == str(outside)
     assert not catalog.save(item)
     restored = projects.Catalog(db, root, "company", allow_external=True)
@@ -96,7 +96,61 @@ def test_folder_scope(tmp_path, monkeypatch):
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows folder picker")
 def test_folder_api(tmp_path, monkeypatch):
     client = launch(tmp_path, monkeypatch)
-    monkeypatch.setattr(projects, "choose_folder", lambda: str(tmp_path))
+    monkeypatch.setattr(projects, "choose_folder", lambda cancel: str(tmp_path))
     url = "/api/projects/folder"
     assert client.post(url, headers={"X-Archscope": "bad"}).status_code == 403
+    assert client.post(url).json() == {"path": "."}
+
+
+def test_folder_picker_does_not_lock_saving_or_return_stale_path(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    root = tmp_path / "app"
+    root.mkdir()
+    (root / "repo").mkdir()
+    catalog = projects.Catalog(tmp_path / "db", root, "unified")
+    cancel, opened = Event(), Event()
+
+    def pending(stop):
+        opened.set()
+        assert stop.wait(5)
+        return str(root / "repo")
+
+    monkeypatch.setattr(projects, "choose_folder", pending)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(catalog.pick, cancel)
+        try:
+            assert opened.wait(5)
+            with pytest.raises(web.HTTPException) as busy:
+                catalog.pick()
+            assert busy.value.status_code == 409
+            item = projects.Project(
+                id="test", repositories=[projects.Source(id="main", path="repo")]
+            )
+            assert catalog.save(item)
+        finally:
+            cancel.set()
+        assert result.result(timeout=5) == {"path": ""}
+    monkeypatch.setattr(projects, "choose_folder", lambda stop: str(root / "repo"))
+    assert catalog.pick() == {"path": "repo"}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows folder picker")
+def test_refresh_cancels_picker_and_allows_retry(tmp_path, monkeypatch):
+    client = launch(tmp_path, monkeypatch)
+    url = "/api/projects/folder"
+
+    def pending(cancel):
+        assert cancel.wait(5)
+        return ""
+
+    async def disconnected():
+        return {"type": "http.disconnect"}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(projects, "choose_folder", pending)
+        patch.setattr(web.Request, "receive", property(lambda request: disconnected))
+        assert client.post(url).json() == {"path": ""}
+    monkeypatch.setattr(projects, "choose_folder", lambda stop: str(tmp_path))
     assert client.post(url).json() == {"path": "."}
