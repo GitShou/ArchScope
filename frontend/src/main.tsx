@@ -45,9 +45,9 @@ import {
   ListIcon,
   ResourceIcon,
 } from "./ResourceList";
-import { defaultResourceSort, sortResources } from "./resourceSort";
+import { resourceRows } from "./resourceRows";
+import { defaultResourceSort } from "./resourceSort";
 import {
-  filterResources,
   filterCount,
   noFilter,
   type ResourceFilter,
@@ -921,12 +921,14 @@ function App() {
     lines,
     members: groupsById,
   } = useMemo(() => prepareView(g, options), [g, options]);
+  const listing = useMemo(
+    () => (tab === 1 ? resourceRows(nodes, listFilter) : undefined),
+    [tab, nodes, listFilter],
+  );
+  const exportRows = listing?.exportRows ?? nodes;
   const rows = useMemo(
-    () =>
-      tab === 1
-        ? sortResources(filterResources(nodes, listFilter), listSort)
-        : nodes,
-    [tab, nodes, listFilter, listSort],
+    () => listing?.display(listSort) ?? nodes,
+    [listing, listSort, nodes],
   );
   const navigation = useRef(0);
   useEffect(() => {
@@ -1085,7 +1087,7 @@ function App() {
     if (!outputOpen || level === "local") return;
     if (diagram) return project(nodes, lines, level);
     if (tab === 1 && g && !documents.items.length)
-      return project(rows, listLinks(g, rows), level);
+      return project(exportRows, listLinks(g, exportRows), level);
   }, [
     outputOpen,
     level,
@@ -1095,7 +1097,7 @@ function App() {
     tab,
     g,
     documents.items.length,
-    rows,
+    exportRows,
   ]);
   const previewText = useMemo(
     () => preview && JSON.stringify(preview, null, 2),
@@ -1115,7 +1117,7 @@ function App() {
   }
   const downloads = useDownload(
     JSON.stringify([h.view_key, id, targetIndex, level, tab]),
-    rows,
+    exportRows,
     documents.items,
   );
   function saveHtml() {
@@ -1391,8 +1393,8 @@ function App() {
                     tab === 1
                       ? drawing(
                           g,
-                          rows,
-                          listLinks(g, rows),
+                          exportRows,
+                          listLinks(g, exportRows),
                           level,
                           "リソース一覧",
                           4,

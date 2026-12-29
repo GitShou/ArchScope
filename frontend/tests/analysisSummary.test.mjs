@@ -6,7 +6,8 @@ import { buildSync } from "esbuild";
 
 const code = buildSync({
   stdin: {
-    contents: 'export * from "./documentData"; export * from "./analysisSummary"; export * from "./resourceRows";',
+    contents:
+      'export * from "./documentData"; export * from "./analysisSummary"; export * from "./resourceRows";',
     resolveDir: fileURLToPath(new URL("../src/", import.meta.url)),
     loader: "ts",
   },
@@ -107,7 +108,10 @@ test("list filters select the Excel scope; display sorting never renumbers resou
   const view = resourceRows(input, { ids: ["a", "b"], query: "", types: [] });
   for (const direction of ["ascending", "descending"]) {
     const rows = view.display({ column: "name", direction });
-    assert.deepEqual(rows.map(n => n.id), direction === "ascending" ? ["a", "b"] : ["b", "a"]);
+    assert.deepEqual(
+      rows.map((n) => n.id),
+      direction === "ascending" ? ["a", "b"] : ["b", "a"],
+    );
     const links = listLinks(graph, view.exportRows);
     for (const [level, names] of Object.entries({
       local: ["Beta", "Alpha"],
@@ -116,8 +120,14 @@ test("list filters select the Excel scope; display sorting never renumbers resou
       public: ["Lambda", "S3"],
     })) {
       const sheet = drawing(graph, view.exportRows, links, level, "一覧", 4);
-      assert.deepEqual(sheet.nodes.map(n => [n.id, n.name]), [["n1", names[0]], ["n2", names[1]]]);
-      const dependency = sheet.edges.find(e => e.conditional);
+      assert.deepEqual(
+        sheet.nodes.map((n) => [n.id, n.name]),
+        [
+          ["n1", names[0]],
+          ["n2", names[1]],
+        ],
+      );
+      const dependency = sheet.edges.find((e) => e.conditional);
       assert.deepEqual([dependency.from, dependency.to], ["n2", "n1"]);
     }
   }
