@@ -1,0 +1,48 @@
+{
+  "types": [
+    "AWS::ElasticLoadBalancingV2::Listener",
+    "AWS::ElasticLoadBalancingV2::ListenerRule",
+    "AWS::ElasticLoadBalancingV2::TargetGroup",
+    "AWS::ApiGateway::Method",
+    "AWS::ApiGateway::Resource",
+    "AWS::ApiGatewayV2::Route",
+    "AWS::ApiGatewayV2::Integration"
+  ],
+  "cases": [
+    {
+      "incoming": ["from", "via"],
+      "outgoing": ["via", "to"],
+      "kind": "TRAFFIC",
+      "status": "confirmed",
+      "path": ["from", "to"]
+    },
+    {
+      "incoming": ["via", "from"],
+      "outgoing": ["to", "via"],
+      "kind": "TRAFFIC",
+      "status": "conditional",
+      "path": ["to", "from"]
+    },
+    {
+      "incoming": ["from", "via"],
+      "outgoing": ["to", "via"],
+      "kind": "TRAFFIC",
+      "status": "confirmed",
+      "path": null
+    },
+    {
+      "incoming": ["from", "via"],
+      "outgoing": ["via", "to"],
+      "kind": "DEPENDENCY",
+      "status": "confirmed",
+      "path": null
+    },
+    {
+      "incoming": ["from", "via"],
+      "outgoing": ["via", "to"],
+      "kind": "TRAFFIC",
+      "status": "inactive",
+      "path": null
+    }
+  ]
+}

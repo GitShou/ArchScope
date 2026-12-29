@@ -1,6 +1,7 @@
 import type { ELK, ElkNode } from "elkjs/lib/elk-api";
 import type { Graph, Link } from "./model";
 import { icons } from "./icons";
+import { networkPlacement } from "./networkPlacement";
 import { applicationGrid, layered } from "./levels";
 import {
   diagramColumns,
@@ -140,35 +141,17 @@ export function groups(
   g: Graph,
   placement?: Graph & { omitEmptyNetworks?: boolean },
 ) {
-  // Layout sees only the displayed nodes, but classification still needs route
-  // tables, gateway attachments, subnets and confirmed membership evidence.
-  const nodes = placement?.nodes ?? g.nodes;
-  const refs = Object.values(g.references || {}).filter(
-    (r) =>
-      r.status === "resolved" &&
-      r.resolved_target_ids.length === 1 &&
-      nodes[r.source_entity]?.state !== "false",
-  );
-  const bySource = new Map<string, typeof refs>();
-  for (const r of refs) {
-    if (!bySource.has(r.source_entity)) bySource.set(r.source_entity, []);
-    bySource.get(r.source_entity)!.push(r);
-  }
-  const lookup = (id: string, field: RegExp) =>
-    (bySource.get(id) || [])
-      .filter((r) => field.test(r.path))
-      .map((r) => r.resolved_target_ids[0])
-      .filter((k) => nodes[k]);
-  const byType = (kind: string) =>
-    Object.keys(nodes).filter(
-      (k) => nodes[k].type === "AWS::EC2::" + kind && nodes[k].state === "true",
-    );
-  const targets = (id: string, kind: string) =>
-    lookup(id, /.*/).filter(
-      (t) => nodes[t].type === "AWS::EC2::" + kind && nodes[t].state === "true",
-    );
-  const subnets = byType("Subnet");
-  const vpcs = byType("VPC");
+  const {
+    nodes,
+    subnets,
+    vpcs,
+    lookup,
+    targets,
+    associations,
+    containers,
+    attached,
+    subnetKind,
+  } = networkPlacement(g, placement);
   const paths: Record<string, string[][]> = {};
   const occupied = new Set<string>();
   const contents = { ...g.nodes };
@@ -211,27 +194,19 @@ export function groups(
     )
       path.push(["Region", g.inventory?.region || "Region"]);
     if (!/^AWS::(S3|DynamoDB|IAM|CloudFront|Route53)::/.test(n.type)) {
-      const subs = subnets.includes(id)
+      const subs = subnets.has(id)
         ? [id]
         : lookup(
             id,
             /\/(SubnetId|SubnetIds|Subnets|subnet_id|subnet_ids|subnets)(\/\d+)?$/,
-          ).filter((k) => subnets.includes(k));
+          ).filter((k) => subnets.has(k));
       if (placement) {
-        for (const e of placement.edges) {
-          if (
-            e.status === "confirmed" &&
-            e.kind === "ASSOCIATION" &&
-            e.source_id === id &&
-            subnets.includes(e.target_id)
-          )
-            subs.push(e.target_id);
-        }
+        for (const sub of associations.get(id) ?? []) subs.push(sub);
         for (const k of lookup(
           id,
           /\/(VPCZoneIdentifier|vpc_zone_identifier)(\/\d+)?$/,
         ))
-          if (subnets.includes(k)) subs.push(k);
+          if (subnets.has(k)) subs.push(k);
         for (const group of lookup(
           id,
           /\/(DBSubnetGroupName|db_subnet_group_name|CacheSubnetGroupName|subnet_group_name)$/,
@@ -241,23 +216,14 @@ export function groups(
       }
       const vs = new Set(
         [
-          ...(vpcs.includes(id) ? [id] : lookup(id, /\/(VpcId|vpc_id)$/)),
+          ...(vpcs.has(id) ? [id] : lookup(id, /\/(VpcId|vpc_id)$/)),
           ...(placement && n.type === "AWS::EC2::InternetGateway"
-            ? byType("VPCGatewayAttachment")
-                .filter((k) => targets(k, "InternetGateway").includes(id))
-                .flatMap((k) => targets(k, "VPC"))
+            ? (attached.get(id) ?? [])
             : []),
-          ...(placement ?? g).edges
-            .filter(
-              (e) =>
-                e.kind === "CONTAINS" &&
-                e.status === "confirmed" &&
-                e.target_id === id,
-            )
-            .map((e) => e.source_id),
+          ...(containers.get(id) ?? []),
           ...targets(id, "RouteTable").flatMap((k) => targets(k, "VPC")),
           ...subs.flatMap((k) => lookup(k, /\/(VpcId|vpc_id)$/)),
-        ].filter((k) => vpcs.includes(k)),
+        ].filter((k) => vpcs.has(k)),
       );
       if (vs.size === 1) {
         const v = [...vs][0];
@@ -270,28 +236,7 @@ export function groups(
         const sub = subs[0],
           az = nodes[sub].expected?.AvailabilityZone;
         if (az) path.push(["AZ", String(az)]);
-        const tables = byType("SubnetRouteTableAssociation")
-          .filter((k) => lookup(k, /\/(SubnetId|subnet_id)$/).includes(sub))
-          .flatMap((k) => targets(k, "RouteTable"));
-        const routes = byType("Route").filter(
-          (k) =>
-            tables.length === 1 &&
-            targets(k, "RouteTable").includes(tables[0]) &&
-            nodes[k].expected?.DestinationCidrBlock === "0.0.0.0/0",
-        );
-        const gateways = routes.flatMap((k) => [
-          ...targets(k, "InternetGateway"),
-          ...targets(k, "NatGateway"),
-        ]);
-        const kind =
-          gateways.length === 1 &&
-          byType("InternetGateway").includes(gateways[0])
-            ? "Public"
-            : gateways.length === 1 &&
-                byType("NatGateway").includes(gateways[0])
-              ? "Private"
-              : "Subnet";
-        path.push([kind, nodes[sub].logical_id, sub]);
+        path.push([subnetKind(sub), nodes[sub].logical_id, sub]);
       } else if (placement && subs.length > 1 && vs.size === 1) {
         const ids = subs.sort();
         const names = ids.map((k) => nodes[k].logical_id).join(" / ");
@@ -305,7 +250,7 @@ export function groups(
     }
     if (
       g.stackGroups &&
-      !(placement && (vpcs.includes(id) || subnets.includes(id))) &&
+      !(placement && (vpcs.has(id) || subnets.has(id))) &&
       n.stack_id &&
       g.cfn?.[n.stack_id.split("/")[0]] &&
       n.stack_id.includes("/")

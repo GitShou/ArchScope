@@ -1,3 +1,4 @@
+import { listChunks } from "./listChunks";
 import { memo, useEffect, useId, useRef, useState } from "react";
 import { icon } from "./layout";
 import { resourceContext, type StackLabels } from "./stackLabels";
@@ -66,8 +67,14 @@ export function ResourceIcon({ type }: { type: string }) {
         <ListIcon name="shield" />
       </i>
     );
+  // A decorative bundled image can skip loading and painting until its chunk
+  // is visible, without registering a lazy-loading observer per row.
   return typeof src === "string" ? (
-    <img className="resource-symbol" src={src} loading="lazy" alt="" />
+    <i
+      className="resource-symbol"
+      style={{ content: "url(" + src + ")" }}
+      aria-hidden="true"
+    />
   ) : (
     <i className="resource-symbol">
       <ListIcon name={type.startsWith("CI::") ? "code" : "cube"} />
@@ -468,17 +475,23 @@ export function ResourceTable({
               {heading("type", "リソース種別")}
             </tr>
           </thead>
-          <tbody>
-            {rows.map((n) => (
-              <ResourceRow
-                stackLabels={stackLabels}
-                key={n.id}
-                n={n}
-                selected={selected === n.id}
-                pick={pick}
-              />
-            ))}
-          </tbody>
+          {listChunks(rows, 60).map(({ items, style }, i) => (
+            <tbody
+              key={i}
+              style={style}
+              className={style ? "list-chunk" : undefined}
+            >
+              {items.map((n) => (
+                <ResourceRow
+                  stackLabels={stackLabels}
+                  key={n.id}
+                  n={n}
+                  selected={selected === n.id}
+                  pick={pick}
+                />
+              ))}
+            </tbody>
+          ))}
         </table>
       ) : (
         <div className="resource-empty">

@@ -1,3 +1,4 @@
+import { listChunks } from "./listChunks";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { connectedView, withinHops } from "./connected";
@@ -267,28 +268,32 @@ function Explorer({
             このリソースを起点にする
           </button>
           <div className="connection-items" key={root}>
-            {matches.map(({ node: n, hops }) => (
-              <button
-                key={n.id}
-                aria-pressed={selected.includes(n.id)}
-                onClick={(e) =>
-                  selectFromList(n.id, e.ctrlKey || e.shiftKey || e.metaKey)
-                }
-              >
-                <ResourceIcon type={n.type} />
-                <span>
-                  {hops === 0
-                    ? "起点"
-                    : hops === 1
-                      ? "直接"
-                      : "間接・" + hops + "段先"}
-                </span>
-                {resourceName(n)}
-                <small>
-                  {n.type}
-                  {n.repository && " / " + n.repository}
-                </small>
-              </button>
+            {listChunks(matches, 75).map(({ items, style }, i) => (
+              <div key={i} style={style}>
+                {items.map(({ node: n, hops }) => (
+                  <button
+                    key={n.id}
+                    aria-pressed={selected.includes(n.id)}
+                    onClick={(e) =>
+                      selectFromList(n.id, e.ctrlKey || e.shiftKey || e.metaKey)
+                    }
+                  >
+                    <ResourceIcon type={n.type} />
+                    <span>
+                      {hops === 0
+                        ? "起点"
+                        : hops === 1
+                          ? "直接"
+                          : "間接・" + hops + "段先"}
+                    </span>
+                    {resourceName(n)}
+                    <small>
+                      {n.type}
+                      {n.repository && " / " + n.repository}
+                    </small>
+                  </button>
+                ))}
+              </div>
             ))}
             {!matches.length && (
               <p>

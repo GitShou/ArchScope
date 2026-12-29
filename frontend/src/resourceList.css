@@ -365,3 +365,25 @@
     gap: 6px;
   }
 }
+
+/* Block containment lets the browser skip offscreen row groups. Each row
+   keeps the same two fixed-width columns as the sticky header. */
+@supports (content-visibility: auto) and selector(table:has(tbody)) {
+  .resource-table table:has(.list-chunk) {
+    display: block;
+  }
+  .resource-table table:has(.list-chunk) thead,
+  .resource-table .list-chunk tr {
+    display: table;
+    table-layout: fixed;
+    width: 100%;
+  }
+  .resource-table table:has(.list-chunk) thead {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+  .resource-table .list-chunk {
+    display: block;
+  }
+}
