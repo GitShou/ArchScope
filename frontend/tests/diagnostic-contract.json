@@ -78,25 +78,191 @@
     "sts_failed",
     "timeout"
   ],
+  "emitted": {
+    "AI_SETTINGS_INVALID": [
+      "warning"
+    ],
+    "APPLICATION_INCOMPLETE": [
+      "warning"
+    ],
+    "APPLICATION_LIMIT": [
+      "warning"
+    ],
+    "AWS_TARGET_FAILED": [
+      "warning"
+    ],
+    "DIAGNOSTIC_INVALID": [
+      "warning"
+    ],
+    "ENDPOINT_INCOMPLETE": [
+      "warning"
+    ],
+    "IAC_FILE_SKIPPED": [
+      "warning"
+    ],
+    "IAC_OMISSIONS_INCOMPLETE": [
+      "warning"
+    ],
+    "IAC_SCAN_INCOMPLETE": [
+      "warning"
+    ],
+    "INVESTIGATION_STOPPED": [
+      "warning"
+    ],
+    "NETWORK_ROUTES_LIMIT": [
+      "warning"
+    ],
+    "NETWORK_RULE_LIMIT": [
+      "warning"
+    ],
+    "NETWORK_RULE_OWNER_UNRESOLVED": [
+      "info"
+    ],
+    "PHP_INCOMPLETE": [
+      "warning"
+    ],
+    "PIPELINE_INCOMPLETE": [
+      "warning"
+    ],
+    "REPOSITORY_EMPTY": [
+      "warning"
+    ],
+    "REPOSITORY_SKIPPED": [
+      "warning"
+    ],
+    "REVIEW_LIMIT": [
+      "warning"
+    ],
+    "ROOT_SKIPPED": [
+      "warning"
+    ],
+    "TF_DEPENDENCY_SKIPPED": [
+      "warning"
+    ],
+    "TF_DIAGNOSTICS_TRUNCATED": [
+      "warning"
+    ],
+    "TF_EXPRESSION_UNRESOLVED": [
+      "info"
+    ],
+    "TF_MODULE_UNREACHABLE": [
+      "error"
+    ],
+    "TF_VARS_SKIPPED": [
+      "warning"
+    ],
+    "WORKFLOW_TARGET_UNRESOLVED": [
+      "info"
+    ]
+  },
   "mcp": {
-    "AI_CONFLICT": "info",
-    "AMBIGUOUS_REFERENCE": "warning",
-    "APPLICATION_LIMIT": "warning",
-    "CFN_DYNAMIC_AMBIGUOUS": "warning",
-    "CFN_DYNAMIC_UNRESOLVED": "warning",
-    "CFN_STARTUP_AMBIGUOUS": "warning",
-    "CFN_STARTUP_UNRESOLVED": "warning",
-    "INVALID_RESOURCE": "important",
-    "NETWORK_ROUTES_LIMIT": "warning",
-    "NETWORK_RULE_LIMIT": "warning",
-    "NETWORK_RULE_OWNER_UNRESOLVED": "info",
-    "PARAMETER_MISSING": "warning",
-    "REFERENCE_UNRESOLVED": "warning",
-    "SOURCE_UNSUPPORTED": "info",
-    "TERRAFORM_MODULE_UNAVAILABLE": "important",
-    "TF_EXPRESSION_UNRESOLVED": "info",
-    "UNRESOLVED_REFERENCE": "warning",
-    "UNSUPPORTED_RESOURCE_TYPE": "info",
-    "WORKFLOW_TARGET_UNRESOLVED": "info"
+    "AI_CONFLICT": {
+      "area": "ai",
+      "severity": "info",
+      "reason": "conflict"
+    },
+    "AMBIGUOUS_REFERENCE": {
+      "area": "reference",
+      "severity": "warning",
+      "reason": "ambiguous"
+    },
+    "APPLICATION_LIMIT": {
+      "area": "source",
+      "severity": "warning",
+      "reason": "limit"
+    },
+    "CFN_DYNAMIC_AMBIGUOUS": {
+      "area": "cloudformation",
+      "severity": "warning",
+      "reason": "ambiguous"
+    },
+    "CFN_DYNAMIC_UNRESOLVED": {
+      "area": "cloudformation",
+      "severity": "warning",
+      "reason": "unresolved"
+    },
+    "CFN_STARTUP_AMBIGUOUS": {
+      "area": "cloudformation",
+      "severity": "warning",
+      "reason": "ambiguous"
+    },
+    "CFN_STARTUP_UNRESOLVED": {
+      "area": "cloudformation",
+      "severity": "warning",
+      "reason": "unresolved"
+    },
+    "INVALID_RESOURCE": {
+      "area": "reference",
+      "severity": "important",
+      "reason": "missing_input"
+    },
+    "NETWORK_ROUTES_LIMIT": {
+      "area": "network",
+      "severity": "warning",
+      "reason": "limit"
+    },
+    "NETWORK_RULE_LIMIT": {
+      "area": "network",
+      "severity": "warning",
+      "reason": "limit"
+    },
+    "NETWORK_RULE_OWNER_UNRESOLVED": {
+      "area": "network",
+      "severity": "info",
+      "reason": "unresolved"
+    },
+    "PARAMETER_MISSING": {
+      "area": "cloudformation",
+      "severity": "warning",
+      "reason": "missing_input"
+    },
+    "REFERENCE_UNRESOLVED": {
+      "area": "reference",
+      "severity": "warning",
+      "reason": "unresolved"
+    },
+    "SOURCE_UNSUPPORTED": {
+      "area": "source",
+      "severity": "info",
+      "reason": "unsupported"
+    },
+    "TERRAFORM_MODULE_UNAVAILABLE": {
+      "area": "terraform",
+      "severity": "important",
+      "reason": "missing_input"
+    },
+    "TF_EXPRESSION_UNRESOLVED": {
+      "area": "terraform",
+      "severity": "info",
+      "reason": "unresolved"
+    },
+    "UNRESOLVED_REFERENCE": {
+      "area": "reference",
+      "severity": "warning",
+      "reason": "unresolved"
+    },
+    "UNSUPPORTED_RESOURCE_TYPE": {
+      "area": "reference",
+      "severity": "info",
+      "reason": "unsupported"
+    },
+    "WORKFLOW_TARGET_UNRESOLVED": {
+      "area": "reference",
+      "severity": "info",
+      "reason": "unresolved"
+    }
+  },
+  "mcpTerraform": {
+    "conflicting_iteration": "conflict",
+    "cycle": "cycle",
+    "evaluation_limit": "limit",
+    "expansion_limit": "limit",
+    "missing_local": "missing_input",
+    "missing_output": "missing_input",
+    "missing_resource": "missing_input",
+    "missing_variable": "missing_input",
+    "module_unavailable": "missing_input",
+    "unsupported_expression": "unsupported",
+    "unsupported_function": "unsupported"
   }
 }

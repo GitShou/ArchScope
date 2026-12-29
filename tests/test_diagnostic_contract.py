@@ -18,9 +18,14 @@ contract = runpy.run_path(str(Path(__file__).parents[1] / "tools/diagnostic_cont
     ],
 )
 def test_literal_diagnostic_variants(source):
-    assert contract["literal_codes"](ast.parse(source)) == {"EXAMPLE_NEW_CODE"}
+    assert contract["emitted_codes"](ast.parse(source)) == {("EXAMPLE_NEW_CODE", "")}
 
 
 def test_dynamic_and_unrelated_values_are_not_vocabulary():
     src = "dict(name='PRIVATE', code=source); {'value': 'UNKNOWN', 'code': 'invalid status'}"
-    assert not contract["literal_codes"](ast.parse(src))
+    assert not contract["emitted_codes"](ast.parse(src))
+
+
+def test_static_severity_comes_from_the_producer():
+    src = "dict(code='PROBE', severity='info'); {'code': 'PROBE', 'severity': 'error'}"
+    assert contract["emitted_codes"](ast.parse(src)) == {("PROBE", "info"), ("PROBE", "error")}

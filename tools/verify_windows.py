@@ -163,6 +163,13 @@ def verify_server(exe, env, source, scratch, *, saved_run: int | None = None) ->
                     raise RuntimeError(app.stderr.read()[-1200:])
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
                 try:
+                    # A cold Windows start may time out before the port is listening.
+                    # Retry connection setup only. Never replay an HTTP operation.
+                    try:
+                        conn.connect()
+                    except (ConnectionRefusedError, TimeoutError):
+                        time.sleep(0.3)
+                        continue
                     conn.request("GET", "/")
                     reply = conn.getresponse()
                     page = reply.read()
@@ -170,8 +177,6 @@ def verify_server(exe, env, source, scratch, *, saved_run: int | None = None) ->
                     token = re.search(b'name="session" content="(.*?)"', page)[1]
                     verify_guide(conn)
                     return verify_manual(port, token.decode("ascii"), saved_run)
-                except ConnectionRefusedError:
-                    time.sleep(0.3)
                 finally:
                     conn.close()
             raise TimeoutError("local UI did not start")

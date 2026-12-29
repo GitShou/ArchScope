@@ -18,7 +18,7 @@ jobs:
           node-version: 24
       - run: npm ci
         working-directory: frontend
-      - run: npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
+      - run: npm install --no-save --ignore-scripts --no-audit playwright@1.62.1
         working-directory: frontend
       - name: Check diagnosis, visibility and generated Excel sheets in Edge
         shell: pwsh

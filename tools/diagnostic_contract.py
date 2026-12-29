@@ -29,28 +29,28 @@ def literal(node: ast.AST | None) -> str:
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
 
 
-def literal_codes(tree: ast.Module) -> set[str]:
-    codes: set[str] = set()
+def emitted_codes(tree: ast.Module) -> set[tuple[str, str]]:
+    emitted: set[tuple[str, str]] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Dict):
-            values = [v for k, v in zip(node.keys, node.values) if literal(k) == "code"]
+            row = {literal(k): literal(v) for k, v in zip(node.keys, node.values)}
         elif (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
             and node.func.id == "dict"
         ):
-            values = [k.value for k in node.keywords if k.arg == "code"]
+            row = {k.arg: literal(k.value) for k in node.keywords if k.arg}
         else:
             continue
-        for value in values:
-            code = literal(value)
-            if code.isidentifier() and code.isupper():
-                codes.add(code)
-    return codes
+        code = row.get("code", "")
+        if code.isidentifier() and code.isupper():
+            emitted.add((code, row.get("severity", "")))
+    return emitted
 
 
 def contract() -> dict:
     codes = DYNAMIC.copy()
+    levels: dict[str, set[str]] = {}
     reasons = set(_TF_REASONS) | {
         "missing_local",
         "missing_output",
@@ -61,7 +61,10 @@ def contract() -> dict:
         if path.stem in {"jobs", "job_journal", "ci_cloud"}:
             continue  # Runtime and CI exit codes have a different audience.
         tree = ast.parse(path.read_bytes())
-        codes.update(literal_codes(tree))
+        for code, level in emitted_codes(tree):
+            codes.add(code)
+            if level in {"info", "warning", "error"}:
+                levels.setdefault(code, set()).add(level)
         if path.stem not in {"tf_expressions", "tf_static"}:
             continue
         for node in ast.walk(tree):
@@ -78,7 +81,12 @@ def contract() -> dict:
         "codes": sorted(codes),
         "terraform": sorted(reasons),
         "cli": sorted(_MESSAGES),
-        "mcp": {name: data[1] for name, data in sorted(RULES.items())},
+        "emitted": {code: sorted(values) for code, values in sorted(levels.items())},
+        "mcp": {
+            name: {"area": area, "severity": severity, "reason": reason}
+            for name, (area, severity, reason) in sorted(RULES.items())
+        },
+        "mcpTerraform": dict(sorted(_TF_REASONS.items())),
     }
 
 

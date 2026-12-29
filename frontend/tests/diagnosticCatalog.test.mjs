@@ -16,11 +16,29 @@ test("Terraform, CLI and permitted MCP diagnostics have matching explanations", 
   }
   for (const key of contract.cli)
     assert.ok(Object.hasOwn(reasons, key), key);
-  for (const [code, severity] of Object.entries(contract.mcp)) {
+  for (const [code, { severity }] of Object.entries(contract.mcp)) {
     if (!["UNRESOLVED_REFERENCE", "AMBIGUOUS_REFERENCE"].includes(code))
       assert.ok(Object.hasOwn(diagnosticRules, code), code);
     const tier = { important: "重要", warning: "警告", info: "情報" }[severity];
-    assert.equal(explain({ code, severity }).severity, tier, code);
+    // Feed the producer's severity, not the value we are checking against.
+    // UNSUPPORTED_RESOURCE_TYPE is emitted by the pinned IaC dependency.
+    const levels = contract.emitted[code] ??
+      (code === "UNSUPPORTED_RESOURCE_TYPE" ? ["info"] : [undefined]);
+    for (const level of levels)
+      assert.equal(explain({ code, severity: level }).severity, tier, code);
+  }
+});
+test("MCP allows specific summaries independently of UI explanations", () => {
+  assert.deepEqual(contract.mcp.TF_EXPRESSION_UNRESOLVED, {
+    area: "terraform",
+    severity: "info",
+    reason: "unresolved",
+  });
+  assert.equal(contract.mcpTerraform.missing_variable, "missing_input");
+  assert.equal(contract.mcpTerraform.cycle, "cycle");
+  for (const code of ["AWS_MATCH_UNKNOWN", "REPOSITORY_SKIPPED"]) {
+    assert.ok(Object.hasOwn(diagnosticRules, code));
+    assert.ok(!Object.hasOwn(contract.mcp, code));
   }
 });
 test("generic fallback never prompts for a secret or confuses unknown references with collection", () => {
