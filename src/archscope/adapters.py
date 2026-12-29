@@ -25,7 +25,7 @@ def parse(base, roots, *, preview=False, cfn_inputs=None):
         model, schema, mapped, loader = evaluate(base, cf, cfn_inputs or {})
         graphs.append(model)
     if tf:
-        from .iac_cache import TerraformResolver
+        from .iac_resolvers import TerraformResolver
 
         graphs.append(TerraformResolver(base.resolve()).run(tf))
     graph = graphs[0]

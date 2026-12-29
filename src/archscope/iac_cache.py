@@ -7,12 +7,8 @@ Bindings, references, conditions and stack/module relations are always rebuilt.
 
 import hashlib
 import json
-from dataclasses import dataclass, replace
-from io import BytesIO
-from pathlib import Path
 
 from template_diagram_generator.models import AstNode, SourceLocation
-from template_diagram_generator.terraform import _TerraformResolver
 
 from .analysis_cache import current
 
@@ -98,7 +94,7 @@ def _unpack(text: str, name: str, raw: bytes):
     return [[restore(node) for node in section] for section in blocks]
 
 
-def _sections(kind, name, text, parse):
+def cached_sections(kind, name, text, parse):
     ctx = current.get()
     if not ctx or len(text) > MAX_SOURCE:
         return parse()
@@ -119,68 +115,4 @@ def _sections(kind, name, text, parse):
 
 
 def template(kind, limit, text, source, load):
-    return _sections((kind, limit), source.template, text, lambda: [[load(text, source)]])[0][0]
-
-
-@dataclass(frozen=True)
-class _Input:
-    """Bind the parser to the exact bytes hashed, including across concurrent edits."""
-
-    path: Path
-    data: bytes
-
-    def resolve(self):
-        return self.path.resolve()
-
-    def relative_to(self, base):
-        return self.path.relative_to(base)
-
-    def open(self, mode):
-        assert mode == "rb"
-        return BytesIO(self.data)
-
-
-class TerraformResolver(_TerraformResolver):
-    def _read(self, module, path, calls):
-        # Keep all path, encoding, size and declaration errors with the pinned
-        # resolver. Reuse only one file's declarations, never a resolved module.
-        read = super()._read
-        if not current.get() or self._path(path) is None or path.is_symlink():
-            return read(module, path, calls)
-        try:
-            with path.open("rb") as stream:
-                data = stream.read(MAX_SOURCE + 1)
-            if len(data) > MAX_SOURCE:
-                return read(module, path, calls)
-            text = data.decode("utf-8-sig")
-        except (OSError, UnicodeError):
-            return read(module, path, calls)
-        snapshot = _Input(path, data)
-
-        def declarations():
-            isolated = replace(module, resources={}, variables={}, outputs={}, locals={})
-            children: dict[str, AstNode] = {}
-            read(isolated, snapshot, children)
-            return [
-                list(items.values())
-                for items in (
-                    isolated.resources,
-                    isolated.variables,
-                    isolated.outputs,
-                    isolated.locals,
-                    children,
-                )
-            ]
-
-        name = path.relative_to(self.base).as_posix()
-        blocks = _sections("tf", name, text, declarations)
-        targets = module.resources, module.variables, module.outputs, module.locals, calls
-        additions = []
-        for target, section in zip(targets, blocks, strict=True):
-            for node in section:
-                key = ".".join(node.source.path[1:])
-                if key in target:
-                    return read(module, snapshot, calls)
-                additions.append((target, key, node))
-        for target, key, node in additions:
-            target[key] = node
+    return cached_sections((kind, limit), source.template, text, lambda: [[load(text, source)]])[0][0]

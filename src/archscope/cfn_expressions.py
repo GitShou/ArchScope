@@ -35,8 +35,8 @@ class StaticExpressions(ExpressionEvaluator):
     def _intrinsic(self, key, arg, site, source):
         if key != "Fn::Split":
             return super()._intrinsic(key, arg, site, source)
-        args = arg.sequence() or ()
-        if len(args) != 2 or not isinstance(args[0].value, str) or not args[0].value:
+        args = arg.sequence()
+        if not args or len(args) != 2 or not isinstance(args[0].value, str) or not args[0].value:
             return self._invalid(site, source)
         value = self.evaluate(args[1], site.child(key, 1))
         if value.kind in (ValueKind.UNKNOWN, ValueKind.REDACTED):

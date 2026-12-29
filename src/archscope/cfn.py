@@ -4,13 +4,12 @@ import re
 from dataclasses import replace
 from urllib.parse import urlsplit
 
-from template_diagram_generator.expressions import literal
 from template_diagram_generator.loader import TemplateLoader
-from template_diagram_generator.models import ReferenceKind, ResolvedValue, ValueKind
-from template_diagram_generator.resolver import ResolveError, ResolveOptions, _Resolver
+from template_diagram_generator.models import ReferenceKind
+from template_diagram_generator.resolver import ResolveError, ResolveOptions
 
-from .cfn_expressions import StaticExpressions, index_nested_exports, matching_scope
 from .cfn_hints import HintText, dynamic_names, init_commands, startup_reads
+from .iac_resolvers import StackResolver, sensitive_parameter
 
 
 def fields(n):
@@ -104,16 +103,6 @@ def local_template(base, parent, url):
     return None
 
 
-def sensitive_parameter(name):
-    return bool(
-        re.search(
-            r"secret|password|passwd|token|privatekey|accesskey|apikey|credential",
-            name,
-            re.IGNORECASE,
-        )
-    )
-
-
 def supported_type(kind):
     if not isinstance(kind, str):
         return False
@@ -156,70 +145,6 @@ def descriptors(doc):
         )
         result[key] = {"type": d["Type"].value, "required": "Default" not in d, "choices": allowed}
     return result
-
-
-class StackResolver(_Resolver):
-    """The pinned resolver only accepts overrides on roots. Keep sibling instances distinct."""
-
-    def __init__(self, options, loader, overrides, exporter_ids=()):
-        super().__init__(options, loader)
-        self.overrides = overrides
-        self.exporter_ids = exporter_ids
-        self.evaluator = StaticExpressions(self)
-
-    def _index_exports(self):
-        super()._index_exports()
-        index_nested_exports(self, self.exporter_ids)
-
-    def import_value(self, site, source, name):
-        root = self.scopes[site.stack_id.partition("/")[0]].root_input
-        scope_id = site.stack_id
-        while "/" in scope_id:
-            if not matching_scope(root, self.overrides.get(scope_id, {})):
-                self.issue("IMPORT_SCOPE_UNKNOWN", "Inconsistent stack scope.", site, source)
-                return self._record_reference(
-                    site,
-                    source,
-                    ReferenceKind.IMPORT_VALUE,
-                    None,
-                    None,
-                    ResolvedValue(
-                        ValueKind.UNKNOWN,
-                        state=site.state,
-                        reference_ids=name.reference_ids,
-                        reason="IMPORT_SCOPE_UNKNOWN",
-                    ),
-                )
-            scope_id = scope_id.rpartition("/")[0]
-        return super().import_value(site, source, name)
-
-    def _parameter_value(self, scope, name, declaration, site):
-        # Apply the same boundary as the settings form to nested inputs and defaults.
-        if sensitive_parameter(name):
-            return ResolvedValue(ValueKind.REDACTED, state=site.state, reason="SENSITIVE_PARAMETER")
-        return super()._parameter_value(scope, name, declaration, site)
-
-    def _passed_parameter(self, scope, name):
-        if scope.parent_id:
-            values = self.overrides.get(scope.id, {}).get("parameters", {})
-            if name in values:
-                return literal(values[name], scope.state)
-        return super()._passed_parameter(scope, name)
-
-    def _target(self, scope, name, kind, attribute, site, source):
-        if (
-            scope.parent_id
-            and attribute is None
-            and kind not in (ReferenceKind.CONDITION, ReferenceKind.DEPENDS_ON)
-        ):
-            key = {
-                "AWS::StackName": "stack_name",
-                "AWS::Region": "region",
-                "AWS::AccountId": "account_id",
-            }.get(name)
-            if key and (value := self.overrides.get(scope.id, {}).get(key)):
-                return name, literal(value)
-        return super()._target(scope, name, kind, attribute, site, source)
 
 
 def _stack_name(name: str | None) -> str | None:
