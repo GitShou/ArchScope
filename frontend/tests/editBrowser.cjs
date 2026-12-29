@@ -748,13 +748,14 @@ async function longConnectionRow(browser) {
   await button(dialog, "全体表示").click();
   await card(dialog, name).click();
 
-  // A wrapped row taller than the list must reveal its top and whole icon.
+  // Scroll manually to the first line of a tall row to inspect the icon.
   const row = dialog
     .locator(".connection-items button[aria-pressed=true]")
     .filter({ hasText: name });
   const bounds = await row.evaluate((item) => {
     const list = item.closest(".connection-items");
     const top = list.getBoundingClientRect().top + list.clientTop;
+    list.scrollTop += item.getBoundingClientRect().top - top;
     const box = item.getBoundingClientRect();
     const icon = item.querySelector(".resource-symbol").getBoundingClientRect();
     return {
@@ -772,87 +773,50 @@ async function longConnectionRow(browser) {
     JSON.stringify(bounds),
   );
   await page.close();
-  console.log("Connected resources: a tall row reveals its heading and icon");
+  console.log(
+    "Connected resources: a tall row keeps its icon beside the first line",
+  );
 }
 
 async function checkConnectionRows(dialog, rows, search, manual) {
   const items = dialog.locator(".connection-items");
   const top = () => items.evaluate((el) => el.scrollTop);
-  const rewind = () => items.evaluate((el) => el.scrollTo(0, 0));
   const middle = rows.filter({ hasText: "card-125" });
-  const other = rows.filter({ hasText: "card-100" });
   const target = card(dialog, "card-125");
-  const outer = () => dialog.evaluate((el) => [window.scrollY, el.scrollTop]);
-  const before = await outer();
-  async function checkView() {
-    assert.deepEqual(await connectionCamera(dialog, "card-0"), manual);
-    assert.deepEqual(await outer(), before);
-  }
-  // Inspect the list directly. Clicking a row to test its visibility would
-  // scroll the list automatically and hide a missing diagram-to-list update.
-  function visible(row) {
-    return row.evaluate((button) => {
-      const list = button.closest(".connection-items");
-      const top = list.getBoundingClientRect().top + list.clientTop;
-      const box = button.getBoundingClientRect();
-      return box.top >= top - 1 && box.bottom <= top + list.clientHeight + 1;
-    });
-  }
-  assert.equal(await visible(middle), false);
-  await target.click();
-  await checkView();
-  assert.equal(await middle.getAttribute("aria-pressed"), "true");
-  assert.ok(await visible(middle));
+  const extra = card(dialog, "card-100");
   assert.equal(await rows.locator(".resource-symbol").count(), 251);
   assert.ok(await middle.locator(".resource-symbol").isVisible());
   assert.equal(await middle.locator("span").innerText(), "間接・125段先");
 
-  // A repeated choice leaves a visible row in place, but reveals it again
-  // after the user has scrolled away, including via keyboard activation.
-  await middle.evaluate((row) => {
-    const list = row.closest(".connection-items");
-    list.scrollTop +=
-      row.getBoundingClientRect().top - list.getBoundingClientRect().top - 24;
-  });
-  const adjusted = await top();
-  assert.ok(await visible(middle));
+  // Selecting a diagram card marks its row, but leaves both views in place.
+  await items.evaluate((el) => el.scrollTo(0, 360));
+  const position = await top();
+  assert.ok(position > 0);
+  async function checkView(query) {
+    assert.deepEqual(await connectionCamera(dialog, "card-0"), manual);
+    assert.equal(await search.inputValue(), query);
+    assert.equal(await top(), position);
+  }
   await target.click();
-  await checkView();
-  assert.equal(await top(), adjusted);
-  await rewind();
-  await target.press("Enter");
-  await checkView();
-  assert.ok(await visible(middle));
-
-  // Follow an added selection, but do not jump to either row on removal.
-  const extra = card(dialog, "card-100");
-  await extra.click({ modifiers: ["Control"] });
-  await checkView();
-  assert.ok(await visible(other));
+  await checkView("");
   assert.equal(await middle.getAttribute("aria-pressed"), "true");
-  assert.equal(await other.getAttribute("aria-pressed"), "true");
-  await rewind();
   await extra.click({ modifiers: ["Control"] });
-  await checkView();
-  assert.equal(await other.getAttribute("aria-pressed"), "false");
-  assert.equal(await top(), 0);
+  await checkView("");
+  assert.equal(await middle.getAttribute("aria-pressed"), "true");
+  assert.equal(await extra.getAttribute("aria-pressed"), "true");
 
-  // Keep a matching search, clearing it only to reveal an excluded row.
+  // Both searches have enough results to retain the manual scroll offset.
   await search.fill("card-1");
-  await target.click();
-  await checkView();
-  assert.equal(await search.inputValue(), "card-1");
-  assert.ok(await visible(middle));
-  await search.fill("card-0");
-  assert.equal(await middle.count(), 0);
-  await target.click();
-  await checkView();
-  assert.equal(await search.inputValue(), "");
-  assert.ok(await visible(middle));
-  assert.equal(
-    await rows.filter({ hasText: "card-0" }).locator("span").innerText(),
-    "起点",
-  );
+  await items.evaluate((el) => el.scrollTo(0, 360));
+  await target.press("Enter");
+  await checkView("card-1");
+  assert.equal(await extra.getAttribute("aria-pressed"), "false");
+  await search.fill("card-2");
+  await items.evaluate((el) => el.scrollTo(0, 360));
+  await extra.click();
+  await checkView("card-2");
+  assert.equal(await extra.getAttribute("aria-pressed"), "true");
+  assert.equal(await items.locator("button[aria-pressed=true]").count(), 0);
 }
 
 async function largeComponent(browser) {

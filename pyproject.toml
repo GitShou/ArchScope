@@ -1,6 +1,6 @@
 [project]
 name = "archscope"
-version = "0.1.11"
+version = "0.1.12"
 requires-python = ">=3.12"
 dependencies = [
     "template-diagram-generator[terraform]",
