@@ -337,20 +337,39 @@ export function ZoomCanvas({
     track();
   }
 
-  const origin = connection?.focusRoot ? connection.root : undefined;
+  function revealConnectionDiagram(area: HTMLElement, frame: DOMRect) {
+    // In a short, stacked dialog the list controls can scroll the whole
+    // diagram off screen. Reveal it without moving the page behind it.
+    const dialog = area.closest("dialog");
+    if (dialog && dialog.scrollHeight > dialog.clientHeight) {
+      const top = dialog.getBoundingClientRect().top + dialog.clientTop;
+      const bottom = top + dialog.clientHeight;
+      if (frame.height > dialog.clientHeight)
+        dialog.scrollTop +=
+          frame.top + frame.height / 2 - (top + bottom) / 2;
+      else if (frame.top < top) dialog.scrollTop += frame.top - top;
+      else if (frame.bottom > bottom)
+        dialog.scrollTop += frame.bottom - bottom;
+    }
+  }
+
+  const origin = connection?.root;
   const limit = connection?.limit;
+  const focus = connection?.focus;
   useLayoutEffect(() => {
-    if (origin === undefined) return;
+    if (origin === undefined || !focus) return;
     const area = canvas.current!;
-    const target = Object.hasOwn(layout.pos, origin)
-      ? layout.pos[origin]
-      : null;
-    const focus = () => {
+    const id = focus === "root" ? origin : focus.id;
+    const target = Object.hasOwn(layout.pos, id) ? layout.pos[id] : null;
+    const applyFocus = () => {
       const frame = area.getBoundingClientRect();
       if (!frame.width || !frame.height) return false;
-      reset();
-      maxZoom.current = 16;
-      if (target) {
+      // List navigation only moves the diagram. Range and root changes
+      // start a fresh view, falling back to fit when the root is hidden.
+      if (focus === "root") {
+        reset();
+        maxZoom.current = 16;
+        if (!target) return true;
         const bar = diagram
           .current!.querySelector(".zoom")!
           .getBoundingClientRect();
@@ -364,33 +383,22 @@ export function ZoomCanvas({
         maxZoom.current = Math.max(16, next);
         zoom.current = next;
         area.style.setProperty("--zoom", String(next));
+      }
+      if (target) {
         center(target.x + 100, target.y + 43);
-        // In a short, stacked dialog the list controls can scroll the whole
-        // diagram off screen. Reveal it without moving the page behind it.
-        const dialog = area.closest("dialog");
-        if (dialog && dialog.scrollHeight > dialog.clientHeight) {
-          const top = dialog.getBoundingClientRect().top + dialog.clientTop;
-          const bottom = top + dialog.clientHeight;
-          if (frame.height > dialog.clientHeight)
-            dialog.scrollTop +=
-              frame.top + frame.height / 2 - (top + bottom) / 2;
-          else if (frame.top < top) dialog.scrollTop += frame.top - top;
-          else if (frame.bottom > bottom)
-            dialog.scrollTop += frame.bottom - bottom;
-        }
+        revealConnectionDiagram(area, frame);
       }
       return true;
     };
     // Synchronous grid layouts mount before showModal gives the dialog a size.
     // Observe only until the first measurement, never on ordinary pan or zoom.
-    if (focus()) return;
+    if (applyFocus()) return;
     const observer = new ResizeObserver(() => {
-      if (focus()) observer.disconnect();
+      if (applyFocus()) observer.disconnect();
     });
     observer.observe(area);
     return () => observer.disconnect();
-    // Selection, search and unrelated renders must leave the camera alone.
-  }, [origin, limit]);
+  }, [origin, limit, focus]);
 
   useLayoutEffect(() => {
     const el = diagram.current!;

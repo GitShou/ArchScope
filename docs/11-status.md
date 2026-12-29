@@ -2,7 +2,9 @@
 
 ## 現在の対応状況
 
-Windows 版 0.1.9 は [配布 ZIP](../releases/windows/ArchScope-Portable-0.1.9-win-x64.zip) から展開してそのまま起動できる。利用中のデータは `data` に集約し、移動や更新時に引き継ぐ。外部リポジトリや認証情報は別途用意する。
+Windows 版 0.1.10 は [配布 ZIP](../releases/windows/ArchScope-Portable-0.1.10-win-x64.zip) から展開してそのまま起動できる。利用中のデータは `data` に集約し、移動や更新時に引き継ぐ。外部リポジトリや認証情報は別途用意する。
+
+0.1.10 では[接続リソース一覧](04-screen-design.md#connected-resources)で行を選ぶと、起点と倍率を保ったまま、選んだカードを図の中央に表示する。[検証記録](10-benchmarks.md#checks-connection-list)を参照。
 
 0.1.9 では[接続リソース](04-screen-design.md#connected-resources)を開いたときと、表示範囲や起点を変更したときに、起点カードを中央に拡大表示する。[検証記録](10-benchmarks.md#checks-connection-focus)を参照。
 

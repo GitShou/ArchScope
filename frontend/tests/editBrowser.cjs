@@ -515,7 +515,7 @@ function connectionCamera(dialog, id) {
   });
 }
 
-async function checkFocus(dialog, id) {
+async function checkCentered(dialog, id, previous) {
   const view = await connectionCamera(dialog, id);
   const details = id + " " + JSON.stringify(view);
   assert.ok(Math.abs(view.dx) <= 1 && Math.abs(view.dy) <= 1, details);
@@ -524,9 +524,21 @@ async function checkFocus(dialog, id) {
     details,
   );
   assert.ok(view.inView, details);
+  if (previous) {
+    assert.ok(Math.abs(view.zoom - previous.zoom) < 0.001, details);
+    assert.ok(Math.abs(view.width - previous.width) < 1, details);
+  }
+  return view;
+}
+
+async function checkFocus(dialog, id) {
+  const view = await checkCentered(dialog, id);
   // A short landscape canvas also needs space for the zoom controls.
   const readable = view.viewportHeight < 200 ? 120 : 200;
-  assert.ok(view.zoom > 1 && view.width >= readable, details);
+  assert.ok(
+    view.zoom > 1 && view.width >= readable,
+    id + " " + JSON.stringify(view),
+  );
   return view;
 }
 
@@ -703,6 +715,12 @@ async function changeConnectionRoot(browser) {
   assert.equal((await connectionCamera(dialog, "card-4")).inView, false);
   await range.selectOption("1");
   await checkRoot(4, 1, [3, 4, 5]);
+  await bottom();
+  const offscreen = await connectionCamera(dialog, "card-4");
+  assert.equal(offscreen.inView, false);
+  await row(5).click();
+  await checkCentered(dialog, "card-5", offscreen);
+  assert.equal(await row(4).locator("span").innerText(), "起点");
   assert.equal(await page.evaluate(() => window.scrollY), backgroundY);
 
   await button(dialog, "元の図に戻る").click();
@@ -755,26 +773,63 @@ async function largeComponent(browser) {
   assert.equal(await rows.count(), 251);
   await checkFocus(dialog, "card-0");
 
-  // Selecting a different row and filtering the list preserve the user's
-  // manual view. Changing from "all" to the maximum distance has identical
-  // nodes and edges, but must refocus the origin rather than the selection.
+  // Direct diagram selection and search leave the manual view untouched.
   await button(dialog, "全体表示").click();
   const fit = await connectionCamera(dialog, "card-0");
   assert.ok(Math.abs(fit.zoom - 1) < 0.001);
+  await card(dialog, "card-125").click();
+  assert.equal(
+    await card(dialog, "card-125").getAttribute("aria-pressed"),
+    "true",
+  );
+  assert.deepEqual(await connectionCamera(dialog, "card-0"), fit);
   await button(dialog, "拡大").click();
   const manual = await connectionCamera(dialog, "card-0");
   assert.ok(manual.zoom > fit.zoom);
   const search = dialog.getByLabel("接続リソース一覧を検索");
   await search.fill("card-250");
   assert.equal(await rows.count(), 1);
+  assert.deepEqual(await connectionCamera(dialog, "card-0"), manual);
+
+  // Even a distant row can be brought to the center at the current zoom.
   const last = dialog.getByRole("button", { name: /間接・250段先.*card-250/ });
   await last.click();
   assert.equal(
     await card(dialog, "card-250").getAttribute("aria-pressed"),
     "true",
   );
-  assert.deepEqual(await connectionCamera(dialog, "card-0"), manual);
+  const centered = await checkCentered(dialog, "card-250", manual);
   await search.fill("");
+  assert.deepEqual(await connectionCamera(dialog, "card-250"), centered);
+  assert.equal(
+    await rows.filter({ hasText: "card-0" }).locator("span").innerText(),
+    "起点",
+  );
+  assert.equal(await range.inputValue(), "all");
+
+  // Repeating the same row after resetting the view should center it again.
+  await button(dialog, "全体表示").click();
+  assert.deepEqual(await connectionCamera(dialog, "card-0"), fit);
+  await last.click();
+  await checkCentered(dialog, "card-250", fit);
+
+  // Only an added row should move the view. Deselect after a manual reset
+  // so that centering either member of the previous pair would be detected.
+  const middle = dialog.getByRole("button", {
+    name: /間接・125段先.*card-125/,
+  });
+  await middle.click({ modifiers: ["Control"] });
+  await checkCentered(dialog, "card-125", fit);
+  assert.equal(await middle.getAttribute("aria-pressed"), "true");
+  assert.equal(await last.getAttribute("aria-pressed"), "true");
+  await button(dialog, "全体表示").click();
+  await middle.click({ modifiers: ["Control"] });
+  assert.equal(await middle.getAttribute("aria-pressed"), "false");
+  assert.equal(await last.getAttribute("aria-pressed"), "true");
+  assert.deepEqual(await connectionCamera(dialog, "card-0"), fit);
+
+  // Changing from "all" to the maximum distance has identical nodes and
+  // edges, but must refocus the origin rather than the selection.
   await range.selectOption("250");
   await checkFocus(dialog, "card-0");
   assert.equal(
@@ -793,7 +848,7 @@ async function largeComponent(browser) {
 
   // Fill the hole left by the hidden middle card, keeping the entire tail.
   const positions = await cardPositions(dialog);
-  await dialog.getByRole("button", { name: /間接・125段先.*card-125/ }).click();
+  await middle.click();
   await hideConnectionCards(dialog, "card-125");
   await card(dialog, "card-125").waitFor({ state: "detached" });
   await waitForCards(dialog, 250);

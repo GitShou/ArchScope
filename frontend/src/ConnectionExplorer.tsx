@@ -14,7 +14,7 @@ import { HiddenCards } from "./HiddenCards";
 export type ConnectionView = {
   root: string;
   limit: number | "all";
-  focusRoot: boolean;
+  focus: "root" | { id: string } | null;
 };
 
 type Props = {
@@ -69,10 +69,10 @@ function Explorer({
       ? origin
       : initialRoot;
   const [hide, setHide] = useState(noFilter);
-  const [focusRoot, setFocusRoot] = useState(true);
+  const [focus, setFocus] = useState<ConnectionView["focus"]>("root");
   function changeVisibility(next: typeof noFilter) {
     // Reflow after visibility changes still starts at full extent.
-    setFocusRoot(false);
+    setFocus(null);
     setHide(next);
   }
   const [search, find] = useState("");
@@ -126,23 +126,32 @@ function Explorer({
         : choices;
     return ids.filter((id) => Object.hasOwn(shown.subset.nodes, id));
   }, [view, choices, root, shown]);
+  function selectFromList(id: string, extend: boolean) {
+    const next = selectCards(selected, id, extend);
+    select(next);
+    // A fresh request also recenters the same row after a manual pan.
+    setFocus(next.includes(id) ? { id } : null);
+  }
   const diagram = useMemo(
     () =>
       render(
         shown,
         layout,
         selected,
-        (id, extend) => select(selectCards(selected, id, extend)),
-        { root, limit, focusRoot },
+        (id, extend) => {
+          setFocus(null);
+          select(selectCards(selected, id, extend));
+        },
+        { root, limit, focus },
       ),
-    [shown, layout, selected, render, root, limit, focusRoot],
+    [shown, layout, selected, render, root, limit, focus],
   );
   const nextRoot =
     selected.length === 1 && selected[0] !== root ? selected[0] : undefined;
   function changeRoot() {
     if (!nextRoot) return;
     setOrigin(nextRoot);
-    setFocusRoot(true);
+    setFocus("root");
     select([nextRoot]);
     find("");
   }
@@ -210,7 +219,7 @@ function Explorer({
                 setLimit(
                   e.target.value === "all" ? "all" : Number(e.target.value),
                 );
-                setFocusRoot(true);
+                setFocus("root");
               }}
             >
               {ranges.map((hops) => (
@@ -259,13 +268,7 @@ function Explorer({
                 key={n.id}
                 aria-pressed={selected.includes(n.id)}
                 onClick={(e) =>
-                  select(
-                    selectCards(
-                      selected,
-                      n.id,
-                      e.ctrlKey || e.shiftKey || e.metaKey,
-                    ),
-                  )
+                  selectFromList(n.id, e.ctrlKey || e.shiftKey || e.metaKey)
                 }
               >
                 <span>
