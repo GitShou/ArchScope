@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { request } from "./settings";
 import { GuideLink } from "./GuideLink";
-import { PrimaryAwsFields } from "./PrimaryAwsFields";
+import {
+  AwsCheckProgress,
+  PrimaryAwsFields,
+  useProfileCheck,
+} from "./PrimaryAwsFields";
 import {
   ProjectDashboard,
   MigrationSummary,
@@ -73,9 +77,14 @@ export function Projects({ close }: { close?: () => void }) {
   const existing = page === "edit";
   const editing = existing || page === "new" || page === "import";
   const remote = form.repositories.some((r) => r.connection !== "local");
-  const locked = !!busy || !catalog;
+  const profileCheck = useProfileCheck(request, () => {
+    warn("");
+    setNotice("");
+  });
+  const locked = !!busy || !!profileCheck.checking || !catalog;
 
   function show(next: Page, project?: SavedProject) {
+    profileCheck.clear();
     setForm(projectDraft(project));
     setCopyId("");
     setPage(next);
@@ -154,6 +163,10 @@ export function Projects({ close }: { close?: () => void }) {
     }
     return perform(remote ? "Git 取得・保存中…" : "保存中…", async () => {
       const payload = savePayload(form, existing ? current : false);
+      await profileCheck.beforeSave(
+        payload.aws,
+        existing ? current?.aws : undefined,
+      );
       await request("projects", "POST", payload);
       location.assign(projectUrl(payload.id));
     });
@@ -289,7 +302,10 @@ export function Projects({ close }: { close?: () => void }) {
             </button>
           )}
           {close && (
-            <button disabled={!!busy} onClick={close}>
+            <button
+              disabled={!!busy || !!profileCheck.checking}
+              onClick={close}
+            >
               閉じる
             </button>
           )}
@@ -299,7 +315,7 @@ export function Projects({ close }: { close?: () => void }) {
         <fieldset disabled={locked} key={page}>
           <p className="project-location">
             作業フォルダー　{catalog.workspace}
-            {close && (
+            {close && !profileCheck.checking && (
               <a href="/">
                 {catalog.launcher ? "選択画面へ" : "起動時のプロジェクト"}
               </a>
@@ -394,7 +410,10 @@ export function Projects({ close }: { close?: () => void }) {
               <h3>AWS の主対象</h3>
               <PrimaryAwsFields
                 value={form.aws}
+                probe={profileCheck}
+                disabled={picking !== undefined}
                 onChange={(aws) => {
+                  profileCheck.clear();
                   setForm({ ...form, aws });
                   warn("");
                 }}
@@ -441,7 +460,9 @@ export function Projects({ close }: { close?: () => void }) {
       )}
       {(page !== "dashboard" || busy || error || notice) && (
         <div className="heading project-footer">
-          {error ? (
+          {profileCheck.checking ? (
+            <AwsCheckProgress probe={profileCheck} />
+          ) : error ? (
             <span role="alert">{error}</span>
           ) : (
             <span role="status">{busy || notice}</span>
@@ -521,7 +542,9 @@ export function Projects({ close }: { close?: () => void }) {
     <dialog
       className="settings project-screen"
       ref={dialog}
-      onCancel={(e) => (busy ? e.preventDefault() : close())}
+      onCancel={(e) =>
+        busy || profileCheck.checking ? e.preventDefault() : close()
+      }
     >
       {content}
     </dialog>

@@ -1,4 +1,4 @@
-import { DiagnosticPanel } from "./DiagnosticPanel";
+import { DiagnosticPanel, useDiagnosticCursor } from "./DiagnosticPanel";
 import { comparisonCounts } from "./analysisSummary";
 import { AnalysisNotice } from "./AnalysisNotice";
 import { AnalysisGuide } from "./AnalysisGuide";
@@ -678,6 +678,7 @@ function App() {
   } = useAnalysis(!!snapshot, cfn, alert, view);
   const analysisBlocked = busy || checking || !!monitorError;
   const source = useSourceCursor(h.view_key, id);
+  const diagnosticCursor = useDiagnosticCursor(h.view_key, id);
   const [loadedGraph, setG] = useState<Graph | undefined>(snapshot?.graph),
     [loadedId, setLoadedId] = useState(id),
     [selection, selectDiagram] = useState(initial?.sel ?? ""),
@@ -1594,6 +1595,7 @@ function App() {
             {h.active_aws.cache_minutes > 0
               ? "・一覧を最大 " + h.active_aws.cache_minutes + " 分再利用"
               : ""}
+            {" ・ 照合前に認証を確認。SSO 期限切れ時はブラウザーで承認"}
           </small>
           <button
             disabled={analysisBlocked || saving || !h.repo}
@@ -2452,7 +2454,8 @@ function App() {
               </main>
             ) : tab === 3 ? (
               <DiagnosticPanel
-                key={id}
+                key={diagnosticCursor.key}
+                cursor={diagnosticCursor}
                 id={id}
                 runs={h.runs}
                 graph={raw!}

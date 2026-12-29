@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { Graph } from "./model";
 import { analysisSummary, sourceReports } from "./analysisSummary";
 import { sourceTotals } from "./sourceAnalysis";
+import { SourceOmissions } from "./SourceCoverage";
 import { targetKey } from "./diagnostics";
 
 export function DiagnosticOverview({
@@ -116,6 +117,7 @@ export function DiagnosticOverview({
                   ・ 除外 {a.excluded}
                 </p>
                 <p>接続検出なし {r.no_connections} 件</p>
+                <SourceOmissions repo={r} />
               </div>
             );
           })}
@@ -156,6 +158,7 @@ export function DiagnosticOverview({
                         " 項目"
                       : "取得範囲の記録なし"}
                 </p>
+                {t.inventory && <CollectedTypes inventory={t.inventory} />}
               </div>
             );
           })}
@@ -182,4 +185,36 @@ export function DiagnosticOverview({
       </div>
     </>
   );
+}
+
+function CollectedTypes({
+  inventory,
+}: {
+  inventory: NonNullable<Graph["inventory"]>;
+}) {
+  const types = useMemo(() => {
+    // Inventory may also include coverage for stack and relation lookups.
+    // Display only resource types with complete collection.
+    const counts = new Map<string, number>();
+    if (!Array.isArray(inventory.items)) return [];
+    for (const [kind, state] of Object.entries(inventory.coverage ?? {}))
+      if (
+        state === "complete" &&
+        /^AWS::[A-Za-z0-9]+::[A-Za-z0-9]+$/.test(kind)
+      )
+        counts.set(kind, 0);
+    for (const row of inventory.items)
+      if (counts.has(row.type)) counts.set(row.type, counts.get(row.type)! + 1);
+    return [...counts].sort(([a], [b]) => a.localeCompare(b));
+  }, [inventory]);
+  return types.length ? (
+    <details>
+      <summary>取得済みの種別と件数（{types.length} 種別）</summary>
+      {types.map(([kind, count]) => (
+        <p key={kind}>
+          {kind} ・ {count} 件
+        </p>
+      ))}
+    </details>
+  ) : null;
 }

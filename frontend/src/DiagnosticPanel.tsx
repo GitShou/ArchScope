@@ -1,4 +1,4 @@
-import { sourceReports } from "./analysisSummary";
+import { DiagnosticEvidence } from "./DiagnosticEvidence";
 import { DiagnosticFilters, useDiagnosticHistory } from "./DiagnosticFilters";
 import {
   initialFilters,
@@ -10,15 +10,42 @@ import {
   type Entry,
 } from "./diagnosticHistory";
 import type { Run } from "./useAnalysis";
-import { useRunLabel } from "./runNavigation";
-import { useMemo, useState } from "react";
+import { remember, useRunLabel } from "./runNavigation";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Graph } from "./model";
 import { importance } from "./diagnosticCatalog";
 import { findings } from "./diagnostics";
 import { DiagnosticOverview } from "./DiagnosticOverview";
 import "./diagnostics.css";
 
+type Cursor = {
+  base: number;
+  filter: Filters;
+  selected?: Pick<Entry, "key" | "identity">;
+  collapsed: Set<string>;
+  max: number;
+  top: number;
+};
+
+// Retain only display state for recent runs. Refetch comparison results on
+// return, since the user may have reviewed a proposal in another tab.
+export function useDiagnosticCursor(view: string | undefined, id: number) {
+  const cursors = useRef(new Map<string, Cursor>());
+  const key = JSON.stringify([view, id]);
+  return useMemo(
+    () => ({
+      key,
+      read: () => cursors.current.get(key),
+      save: (entry: Cursor) => {
+        cursors.current = remember(cursors.current, key, entry);
+      },
+    }),
+    [key],
+  );
+}
+
 type Props = {
+  cursor: ReturnType<typeof useDiagnosticCursor>;
   graph: Graph;
   id: number;
   runs: Run[];
@@ -50,23 +77,28 @@ function DiagnosticDetail({
   const proposed = node
     ? g.inferred?.filter((x) => x.from === node || x.to === node)
     : undefined;
-  const links = useMemo(
-    () =>
-      node
-        ? g.edges.filter((e) => e.source_id === node || e.target_id === node)
-            .length
-        : 0,
-    [node, g],
-  );
-  const issues = sourceReports(g).find((r) => r.id === repo)?.issues || [];
+  const issues = item.sourceIssues;
   const inv = target
     ? (g.targets?.find((t) => t.account + "/" + t.region === target)
         ?.inventory ?? (!g.targets ? g.inventory : undefined))
     : g.inventory;
-  const calls =
-    area === "AWS 照合"
-      ? inv?.failures?.filter((f) => f.type === kind)
-      : undefined;
+  const failures =
+    d.code === "INCOMPLETE" && Array.isArray(inv?.failures)
+      ? inv.failures.filter((f) => f.type === kind)
+      : [];
+  const calls = failures.filter((f) => f.reason === d.reason);
+  const collected = useMemo(() => {
+    if (area !== "AWS 照合" || !kind || !inv) return;
+    const coverage = inv.coverage?.[kind];
+    if (!coverage) return "取得記録なし";
+    if (coverage !== "complete") return "未取得または一部のみ取得";
+    if (!Array.isArray(inv.items)) return "取得完了（件数の記録なし）";
+    return (
+      "取得完了 ・ " +
+      inv.items.filter((row) => row.type === kind).length +
+      " 件"
+    );
+  }, [area, kind, inv]);
   return (
     <aside aria-label="診断の詳細" className="dx-detail" tabIndex={-1}>
       {item.past && (
@@ -102,6 +134,12 @@ function DiagnosticDetail({
               <dd>{label}</dd>
             </>
           )}
+          {item.parameter && (
+            <>
+              <dt>パラメータ</dt>
+              <dd>{item.parameter}</dd>
+            </>
+          )}
           {kind && (
             <>
               <dt>種別</dt>
@@ -120,18 +158,28 @@ function DiagnosticDetail({
               <dd>{target}</dd>
             </>
           )}
-          {!!calls?.length && (
+          {calls.length > 0 && (
             <>
               <dt>対象 API</dt>
               <dd>{Array.from(new Set(calls.map((c) => c.api))).join("、")}</dd>
             </>
           )}
-          {node && (
+          {calls.length === 0 && failures.length > 0 && (
             <>
-              <dt>検出済みの接続</dt>
-              <dd>{links} 本</dd>
+              <dt>対象 API</dt>
+              <dd>
+                この指摘との対応は未確認です。AWS 照合で失敗した API
+                を確認してください。
+              </dd>
             </>
           )}
+          {collected && (
+            <>
+              <dt>種別の取得</dt>
+              <dd>{collected}</dd>
+            </>
+          )}
+          <DiagnosticEvidence graph={g} item={item} locate={p.locate} />
           {(d.count ?? 0) > 0 && (
             <>
               <dt>
@@ -148,17 +196,24 @@ function DiagnosticDetail({
       <p>{item.impact}</p>
       <h4>次の操作 ・ {item.action}</h4>
       <p>{item.remedy}</p>
-      {!p.offline && area === "ソース解析" && !!issues.length && (
-        <details>
-          <summary>ソースの指摘箇所</summary>
-          {issues.map((x, i) => (
-            <p key={i}>
-              {x.file} ・ {x.reason}
-            </p>
-          ))}
-          {issues.length >= 100 && <small>先頭100件まで表示</small>}
-        </details>
-      )}
+      {!p.offline &&
+        area === "ソース解析" &&
+        (issues.length > 0 || !!d.count) && (
+          <details>
+            <summary>ソースの指摘箇所</summary>
+            {issues.map((x, i) => (
+              <p key={i}>
+                {x.file} ・ {x.reason}
+              </p>
+            ))}
+            {d.count && d.count > issues.length && (
+              <small>
+                この指摘のうち {d.count - issues.length}{" "}
+                件はファイルの記録を省略しています。
+              </small>
+            )}
+          </details>
+        )}
       {node && !p.offline && (!!proposed?.length || !!unresolved?.length) && (
         <>
           <h4>このリソースの AI 調査</h4>
@@ -221,9 +276,16 @@ function DiagnosticDetail({
 }
 
 export function DiagnosticPanel(p: Props) {
-  const { graph: g, offline } = p;
+  const { graph: g, offline, cursor } = p;
+  const [initial] = useState(() => {
+    const saved = cursor.read();
+    if (saved?.base && !p.runs.some((r) => r.id === saved.base && r.id < p.id))
+      return undefined;
+    return saved;
+  });
   const items = useMemo(() => findings(g, offline), [g, offline]);
-  const history = useDiagnosticHistory(p.runs, p.id);
+  const history = useDiagnosticHistory(p.runs, p.id, initial?.base);
+  const loading = !!history.base && !history.comparison;
   const runLabel = useRunLabel();
   const prev = history.comparison?.previous;
   const older = history.comparison?.earlier;
@@ -231,17 +293,41 @@ export function DiagnosticPanel(p: Props) {
     () => compareFindings(items, g, prev, older),
     [items, g, prev, older],
   );
-  const [filter, setFilter] = useState(initialFilters);
+  const [filter, setFilter] = useState(initial?.filter ?? initialFilters);
   const visible = useMemo(() => filterFindings(rows, filter), [rows, filter]);
-  const [selected, pick] = useState<string>();
-  const [collapsed, collapse] = useState(new Set<string>());
-  const [max, more] = useState(50);
+  const [selected, pick] = useState<Cursor["selected"]>(initial?.selected);
+  const [collapsed, collapse] = useState(
+    initial?.collapsed ?? new Set<string>(),
+  );
+  const [max, more] = useState(initial?.max ?? 50);
+  const list = useRef<HTMLDivElement>(null);
+  const pendingTop = useRef(initial?.top);
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (!loading && el && pendingTop.current !== undefined) {
+      el.scrollTop = pendingTop.current;
+      pendingTop.current = undefined;
+    }
+    return () =>
+      cursor.save({
+        base: history.base,
+        filter,
+        selected,
+        collapsed,
+        max,
+        top: pendingTop.current ?? el?.scrollTop ?? 0,
+      });
+  }, [cursor, history.base, loading, filter, selected, collapsed, max]);
   function update(next: Filters) {
+    pendingTop.current = 0;
     setFilter(next);
     pick(undefined);
     more(50);
     collapse(new Set());
   }
+  useLayoutEffect(() => {
+    if (history.comparison?.error) update(initialFilters);
+  }, [history.comparison?.error]);
   const groups = useMemo(() => {
     const groups = new Map<string, Entry[]>();
     for (const r of visible) {
@@ -256,9 +342,12 @@ export function DiagnosticPanel(p: Props) {
     [groups, collapsed, max],
   );
   const shown = page.flatMap((group) => group.buttons);
-  const active = shown.find((x) => x.key === selected) ?? shown[0];
+  const active =
+    shown.find(
+      (x) => x.key === selected?.key && x.identity === selected.identity,
+    ) ?? shown[0];
   function selectRow(r: Entry) {
-    pick(r.key);
+    pick({ key: r.key, identity: r.identity });
     if (window.matchMedia("(max-width:760px)").matches)
       requestAnimationFrame(() =>
         document.querySelector<HTMLElement>(".dx-detail")?.focus(),
@@ -280,6 +369,7 @@ export function DiagnosticPanel(p: Props) {
           )}
         </div>
         <div className="dx-stats">
+          <small>今回の診断　全 {items.length} 件</small>
           {importance.map((level) => (
             <div key={level} data-tier={level}>
               <span>{level}</span>
@@ -301,98 +391,113 @@ export function DiagnosticPanel(p: Props) {
         filter={filter}
         update={update}
       />
-      <div className={"dx-body" + (active ? "" : " dx-empty")}>
-        <div className="dx-results">
-          <div className="dx-count" role="status">
-            診断 {visible.length} / {rows.length} 件
-            {prev
-              ? " ・ 比較元 " + runLabel(history.base) + " のみの指摘を含む"
-              : ""}
-          </div>
-          {page.map(({ name, buttons, total, hidden }) => {
-            return (
-              <div key={name}>
-                {name && (
-                  <button
-                    className="dx-group"
-                    aria-expanded={!hidden}
-                    onClick={() => {
-                      const next = new Set(collapsed);
-                      if (hidden) next.delete(name);
-                      else next.add(name);
-                      pick(undefined);
-                      collapse(next);
-                    }}
-                  >
-                    {hidden ? "▶" : "▼"} {name} （{total} 件）
-                  </button>
-                )}
-                {!hidden &&
-                  buttons.map((r) => (
-                    <button
-                      key={r.key}
-                      className="dx-row"
-                      aria-pressed={active === r}
-                      onClick={() => selectRow(r)}
-                    >
-                      <span className="dx-badge" data-tier={r.severity}>
-                        {r.severity}
-                      </span>
-                      <span>
-                        {r.change && (
-                          <em>
-                            {r.change}
-                            {r.past ? " ・ 比較元" : ""}
-                          </em>
-                        )}
-                        <b>{r.title}</b>
-                        {r.reason && <span> ・ {r.reason}</span>}
-                        <small>
-                          {[
-                            r.label,
-                            r.caption !== r.label ? r.caption : "",
-                            r.location !== r.label ? r.location : "",
-                          ]
-                            .filter(Boolean)
-                            .join("　")}
-                        </small>
-                      </span>
-                      <span className="dx-count-tag">
-                        {r.d.count && r.d.count > 1 ? "× " + r.d.count : ""}
-                      </span>
-                    </button>
-                  ))}
-              </div>
-            );
-          })}
-          {hasMore && (
-            <button onClick={() => more(max + 50)}>さらに表示</button>
-          )}
-          {!visible.length && (
-            <div className="dx-no-results">
-              {rows.length
-                ? "条件に一致する診断はありません。"
-                : g.metadata?.diagnostics_recorded === false
-                  ? "診断の記録なし"
-                  : g.metadata?.partial
-                    ? "記録された診断は0件です。未解析の範囲があります。"
-                    : "記録された診断は0件です。"}
-              {!rows.length && (
-                <p>
-                  未実行の機能や未取得の範囲もあるため、上の解析状況をご確認ください。
-                </p>
-              )}
+      {!loading && (
+        <div className={"dx-body" + (active ? "" : " dx-empty")}>
+          <div className="dx-results" ref={list}>
+            <div className="dx-count" role="status">
+              条件に一致 {visible.length} / {rows.length} 件
+              {prev
+                ? " ・ 比較元 " + runLabel(history.base) + " のみの指摘を含む"
+                : " ・ 今回の診断"}
             </div>
+            {page.map(({ name, buttons, total, hidden }) => {
+              return (
+                <div key={name}>
+                  {name && (
+                    <button
+                      className="dx-group"
+                      aria-expanded={!hidden}
+                      onClick={() => {
+                        const next = new Set(collapsed);
+                        if (hidden) next.delete(name);
+                        else next.add(name);
+                        if (
+                          hidden ||
+                          !active ||
+                          groupKey(active, filter.group) !== name
+                        ) {
+                          if (active)
+                            pick({
+                              key: active.key,
+                              identity: active.identity,
+                            });
+                        } else {
+                          pick(undefined);
+                          pendingTop.current = 0;
+                        }
+                        collapse(next);
+                      }}
+                    >
+                      {hidden ? "▶" : "▼"} {name} （{total} 件）
+                    </button>
+                  )}
+                  {!hidden &&
+                    buttons.map((r) => (
+                      <button
+                        key={r.key}
+                        className="dx-row"
+                        aria-pressed={active === r}
+                        onClick={() => selectRow(r)}
+                      >
+                        <span className="dx-badge" data-tier={r.severity}>
+                          {r.severity}
+                        </span>
+                        <span>
+                          {r.change && (
+                            <em>
+                              {r.change}
+                              {r.past ? " ・ 比較元" : ""}
+                            </em>
+                          )}
+                          <b>{r.title}</b>
+                          {r.reason && <span> ・ {r.reason}</span>}
+                          <small>
+                            {[
+                              r.label,
+                              r.caption !== r.label ? r.caption : "",
+                              r.location !== r.label ? r.location : "",
+                            ]
+                              .filter(Boolean)
+                              .join("　")}
+                          </small>
+                        </span>
+                        <span className="dx-count-tag">
+                          {r.d.count && r.d.count > 1 ? "× " + r.d.count : ""}
+                        </span>
+                      </button>
+                    ))}
+                </div>
+              );
+            })}
+            {hasMore && (
+              <button onClick={() => more(max + 50)}>さらに表示</button>
+            )}
+            {!visible.length && (
+              <div className="dx-no-results">
+                {rows.length
+                  ? "条件に一致する診断はありません。"
+                  : g.metadata?.diagnostics_recorded === false
+                    ? "診断の記録なし"
+                    : g.metadata?.partial
+                      ? "記録された診断は0件です。未解析の範囲があります。"
+                      : "記録された診断は0件です。"}
+                {!rows.length && (
+                  <p>
+                    未実行の機能や未取得の範囲もあるため、上の解析状況をご確認ください。
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+          {active && (
+            <DiagnosticDetail
+              key={active.key}
+              item={active}
+              actions={active.past && prev ? { ...p, graph: prev } : p}
+            />
           )}
         </div>
-        {active && (
-          <DiagnosticDetail
-            key={active.key}
-            item={active}
-            actions={active.past && prev ? { ...p, graph: prev } : p}
-          />
-        )}
-      </div>
+      )}
     </div>
   );
 }

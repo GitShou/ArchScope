@@ -39,6 +39,8 @@ import type { Network } from "./network";
 import type { Investigation, ModelStats, Proposal } from "./investigation";
 export type Diagnostic = {
   code: string;
+  issue_key?: string;
+  ref_ids?: string[];
   severity?: string;
   scope?: string;
   entity_id?: string;
@@ -72,6 +74,9 @@ export type Graph = {
     partial?: boolean;
     diagnostics_recorded?: boolean;
     iac_coverage?: IacCoverage[];
+    tf_vars_checked?: Record<string, string[]>;
+    templates?: string[];
+    stack_status?: Record<string, string>;
     repositories?: string[];
     scope?: { repository?: string };
   };
@@ -79,11 +84,15 @@ export type Graph = {
   cfn?: Schema;
   nested_templates?: Record<string, string>;
   stackGroups?: boolean;
+  evidence?: Record<string, { reference_ids?: string[] }>;
   references?: Record<
     string,
     {
       source?: { template: string; line?: number; column?: number };
       source_entity: string;
+      direct_target?: string | null;
+      direct_target_id?: string | null;
+      kind?: string;
       path: string;
       status: string;
       resolved_target_ids: string[];
@@ -160,6 +169,7 @@ export type Graph = {
     rule_id?: string;
     via?: string[];
     reference?: string;
+    evidence_ids?: string[];
     tf_pairs?: { from: string; to: string }[];
     evidence_sites?: { node: string; template: string; line?: number }[];
     source_id: string;

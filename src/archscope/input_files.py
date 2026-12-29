@@ -51,9 +51,18 @@ UNSUPPORTED = {
     ".dart": "Dart",
 }
 CONFIG = {".yaml", ".yml", ".json", ".conf", ".sh", ".ps1"}
+# These package-manager artifacts may dwarf the rest of the configuration.
+# Suppress only exact reserved filenames, before either reader's size limit.
+DEPENDENCY_LOCKS = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml"}
+
+
+def iac_candidate(path: Path) -> bool:
+    return path.name not in DEPENDENCY_LOCKS and path.suffix.lower() in IAC_EXTENSIONS
 
 
 def recognized(path: Path) -> bool:
+    if path.name in DEPENDENCY_LOCKS:
+        return False
     ext = path.suffix.lower()
     return (
         ext in LANGUAGES

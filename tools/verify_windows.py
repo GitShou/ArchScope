@@ -50,7 +50,7 @@ def check_disconnected(package: Path, scratch: Path):
         "AWS_CONFIG_FILE": "NUL",
         "AWS_SHARED_CREDENTIALS_FILE": "NUL",
     }
-    for name in ("python.exe", "node.exe", "npm.cmd"):
+    for name in ("python.exe", "node.exe", "npm.cmd", "aws.exe"):
         if shutil.which(name, path=env["PATH"]):
             raise RuntimeError("Expected a tool-free search path")
     if not __debug__:
@@ -190,13 +190,13 @@ def verify_guide(conn: http.client.HTTPConnection) -> None:
 
 
 def verify_manual(port: int, token: str, saved_run: int | None) -> int:
-    def request(method, path, data=None):
+    def request(method, path, data=None, *, expected=200):
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
         headers = {"x-archscope": token, "content-type": "application/json"}
         try:
             conn.request(method, path, json.dumps(data) if data else None, headers)
             reply = conn.getresponse()
-            if reply.status != 200:
+            if reply.status != expected:
                 raise RuntimeError(f"{method} {path}: {reply.status}")
             return reply.read()
         finally:
@@ -209,6 +209,15 @@ def verify_manual(port: int, token: str, saved_run: int | None) -> int:
         assert len(nodes) == 1
         assert next(iter(nodes.values()))["annotation"]["note"] == "offline"
         return saved_run
+    # The isolated user has no CLI or AWS settings. Check that the portable
+    # UI receives an actionable setup error and local analysis still works.
+    missing = request(
+        "POST",
+        "/api/aws/profile-check",
+        {"account": "123456789012", "profile": "demo", "region": "ap-northeast-1"},
+        expected=422,
+    )
+    assert "AWS CLI v2" in json.loads(missing)["detail"]
     run_id = json.loads(request("POST", "/api/runs"))["id"]
     assert isinstance(run_id, int)
     url = f"/api/runs/{run_id}"

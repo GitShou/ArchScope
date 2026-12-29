@@ -114,10 +114,44 @@ export function savePayload(
       : { create_only: false, revision: registrationRevision(existing) }),
   };
 }
+type AwsDestination = Omit<PrimaryAws, "enabled">;
+
+export function awsChecksForSave(
+  primary: PrimaryAws,
+  previous?: Partial<PrimaryAws>,
+  additional: AwsDestination[] = [],
+  savedAdditional: AwsDestination[] = [],
+) {
+  const key = (t?: Partial<AwsDestination>) =>
+    JSON.stringify([t?.account?.trim(), t?.region?.trim(), t?.profile?.trim()]);
+  const saved = new Set(savedAdditional.map(key));
+  const checks: { index: number; target: AwsDestination }[] = [];
+  const seen = new Set<string>();
+  [primary, ...additional].forEach((target, index) => {
+    const id = key(target);
+    const changed =
+      index === 0
+        ? id !== key(previous) || (primary.enabled && !previous?.enabled)
+        : !saved.has(id);
+    if (
+      changed &&
+      target.account.trim() &&
+      target.region.trim() &&
+      target.profile.trim() &&
+      !seen.has(id)
+    ) {
+      checks.push({ index, target });
+      seen.add(id);
+    }
+  });
+  return checks;
+}
+
 export function scopeError({ account, region, profile, enabled }: PrimaryAws) {
   if (enabled && !profile.trim())
     return "照合を有効にする場合は AWS プロファイル名が必要です。";
   if (
+    profile.trim().startsWith("-") ||
     /^(?:AKIA|ASIA)[A-Z0-9]{16}$/.test(profile.trim()) ||
     !/^[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}. @+-]*$/u.test(
       profile.trim(),

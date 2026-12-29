@@ -16,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from .aws import ERRORS, next_page_token
 from .cfn import sensitive_parameter, valid_parameter
 from .cloud import Target
+from .investigate import Progress
+from .profile_check import preflight
 
 
 class Connection(BaseModel):
@@ -35,7 +37,7 @@ class StackRequest(Connection):
 
 
 @contextmanager
-def cloudformation(target: Connection, limit: int, calls: int):
+def cloudformation(target: Connection, limit: int, calls: int, progress: Progress):
     Target(account=target.account, region=target.region).validate_target()
     if limit < calls:
         raise HTTPException(422, f"AWS・AI 設定のAPI上限を {calls} 以上にしてください")
@@ -46,11 +48,20 @@ def cloudformation(target: Connection, limit: int, calls: int):
         ignore_configured_endpoint_urls=True,
     )
     try:
+        preflight(target, progress)
+        progress.check()
         session = boto3.Session(profile_name=target.profile or None, region_name=target.region)
         sts = session.client("sts", region_name=target.region, config=config)
+        progress.check()
         if sts.get_caller_identity().get("Account") != target.account:
             raise HTTPException(422, "認証先と指定のAWSアカウントが一致しません")
-        yield session.client("cloudformation", region_name=target.region, config=config)
+        progress.check()
+        client = session.client("cloudformation", region_name=target.region, config=config)
+        progress.check()
+        yield client
+    except InterruptedError:
+        # Cancellation must not be reported as an SDK connection error (OSError).
+        raise
     except ClientError as exc:
         code = exc.response.get("Error", {}).get("Code")
         if code == "ValidationError":
@@ -68,8 +79,8 @@ def cloudformation(target: Connection, limit: int, calls: int):
         ) from exc
 
 
-def stack_page(target: StackPage, limit: int):
-    with cloudformation(target, limit, 2) as client:
+def stack_page(target: StackPage, limit: int, progress: Progress):
+    with cloudformation(target, limit, 2, progress) as client:
         page = client.list_stacks(**({"NextToken": target.token} if target.token else {}))
         return {
             "stacks": sorted(
@@ -83,8 +94,8 @@ def stack_page(target: StackPage, limit: int):
         }
 
 
-def stack_inputs(target: StackRequest, fields: dict, limit: int):
-    with cloudformation(target, limit, 3) as client:
+def stack_inputs(target: StackRequest, fields: dict, limit: int, progress: Progress):
+    with cloudformation(target, limit, 3, progress) as client:
         rows = client.describe_stacks(StackName=target.stack).get("Stacks", [])
         if (
             len(rows) != 1
@@ -94,6 +105,7 @@ def stack_inputs(target: StackRequest, fields: dict, limit: int):
             raise HTTPException(422, "対象スタックを確認できませんでした")
         stack = rows[0]
         # The deployed declaration can be different from the local template.
+        progress.check()
         summary = client.get_template_summary(StackName=stack["StackId"])
         declarations = {p["ParameterKey"]: p for p in summary.get("Parameters", [])}
         parameters, reasons = _filter(stack.get("Parameters", []), declarations, fields)
@@ -256,12 +268,13 @@ class StackPreviews:
             self.entries.pop((run_id, key), None)
 
 
-def _read_tree(client, target: StackBatch, limit: int):
+def _read_tree(client, target: StackBatch, limit: int, progress: Progress):
     # One budget per operation, including STS, all descendants and pagination.
     remaining = limit - 1
 
     def call(method, **kwargs):
         nonlocal remaining
+        progress.check()
         if remaining <= 0:
             raise HTTPException(
                 422, "AWSのAPI上限に達しました。選択数を減らすか上限を増やしてください"
@@ -370,8 +383,15 @@ def _templates(roots, bindings, refresh):
 
 
 def batch_inputs(
-    target: StackBatch, roots: dict, limit: int, refresh, previews: StackPreviews, run_id: int
+    target: StackBatch,
+    roots: dict,
+    limit: int,
+    refresh,
+    previews: StackPreviews,
+    run_id: int,
+    progress: Progress,
 ):
+    progress.check()
     templates = _templates(roots, target.bindings, refresh)
     if not templates or any(
         not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,127}", n) for n in target.stacks
@@ -380,9 +400,11 @@ def batch_inputs(
 
     if target.bindings.keys() - set(target.stacks):
         raise HTTPException(422, "反映先テンプレートを選び直してください")
-    with cloudformation(target, limit, 3) as client:
-        preview = _read_tree(client, target, limit)
+    with cloudformation(target, limit, 3, progress) as client:
+        preview = _read_tree(client, target, limit, progress)
+    progress.check()
     data = _match(preview, roots, templates, target.bindings, refresh)
+    progress.check()
     data["preview_id"] = previews.add(run_id, preview)
     return data
 

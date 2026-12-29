@@ -1,6 +1,11 @@
 import { planIds } from "./plan";
 import { stackCaption, type StackSource } from "./stackLabels";
-import { PrimaryAwsFields } from "./PrimaryAwsFields";
+import {
+  AwsCheckButton,
+  AwsCheckProgress,
+  PrimaryAwsFields,
+  useProfileCheck,
+} from "./PrimaryAwsFields";
 import { scopeError } from "./projectForm";
 import {
   providers,
@@ -246,14 +251,29 @@ export function Settings({
     wait("設定を保存中…");
     alert("");
     try {
+      const path = preferencesPath(defaults.settings_revision);
+      const verified = await profileCheck.beforeSave(
+        primary,
+        { ...defaults.saved, enabled: defaults.saved?.verify_on_run },
+        normal.additional,
+        defaults.saved?.additional,
+      );
       const result = await request<{
         saved: true;
         settings_revision: string;
         active_aws: ActiveSettings["active_aws"];
-      }>(preferencesPath(defaults.settings_revision), "PUT", normal);
+      }>(path, "PUT", normal);
       setDefaults({
         ...defaults,
-        saved: { ...defaults.saved, provider: o.provider },
+        saved: {
+          ...defaults.saved,
+          account: normal.account,
+          region: normal.region,
+          profile: normal.profile,
+          additional: normal.additional,
+          verify_on_run: normal.verify_on_run,
+          provider: o.provider,
+        },
         settings_revision: result.settings_revision,
       });
       onSaved({
@@ -269,8 +289,12 @@ export function Settings({
               " を使います。"
           : "設定を保存しました。通常の解析では AI を使いません。",
       );
+      if (verified)
+        savedMessage(
+          (text) => text + " AWS 接続確認済み " + verified + " 件。",
+        );
     } catch (e) {
-      alert(String(e));
+      alert(e instanceof Error ? e.message : String(e));
     } finally {
       wait("");
     }
@@ -278,7 +302,11 @@ export function Settings({
   const [preview, show] = useState<Preview>();
   const [error, alert] = useState("");
   const [operation, wait] = useState("");
-  const waiting = !!operation;
+  const profileCheck = useProfileCheck(request, () => {
+    alert("");
+    savedMessage("");
+  });
+  const waiting = !!operation || !!profileCheck.checking;
   useEffect(() => {
     ref.current?.showModal();
     let live = true;
@@ -365,6 +393,14 @@ export function Settings({
     }
   }
   function patch(p: Partial<Options>) {
+    if (
+      "account" in p ||
+      "region" in p ||
+      "profile" in p ||
+      "additional" in p ||
+      "mode" in p
+    )
+      profileCheck.clear();
     checked("");
     setCheckError("");
     savedMessage("");
@@ -516,7 +552,7 @@ export function Settings({
             <p>
               現在の入力で対象を再確認します。AI
               の接続先を確認し、「今回の実行で AI
-              を使う」と「自律調査（単一対象）」を選んでプレビューしてください。実行するまで外部への送信はありません。
+              を使う」と「自律調査（単一対象）」を選んでプレビューしてください。プレビュー時に外部への送信はありません。
             </p>
           </div>
         )}
@@ -539,6 +575,7 @@ export function Settings({
         </label>
         <PrimaryAwsFields
           value={primary}
+          probe={profileCheck}
           visible={live}
           requireProfile={defaults?.environment === "unified" && live}
           onChange={(next) => {
@@ -583,6 +620,7 @@ export function Settings({
                     </label>
                   ))}
                 </div>
+                <AwsCheckButton target={t} index={i + 1} probe={profileCheck} />
                 <button
                   onClick={() =>
                     patch({
@@ -1138,12 +1176,14 @@ export function Settings({
       <div className="heading run-actions">
         {(o.ai || live || waiting || busy) && !error && (
           <div className="run-note" role="status">
-            {busy ? (
+            {profileCheck.checking ? (
+              <AwsCheckProgress probe={profileCheck} />
+            ) : busy ? (
               stage || "解析を開始しています…"
             ) : waiting ? (
               operation
             ) : needsPreview ? (
-              "まずプレビューで対象を確認してください。外部への送信はありません。"
+              "まず対象を確認してください。プレビュー時に外部への送信はありません。"
             ) : noActions || localOnly ? (
               <>
                 {noActions

@@ -38,13 +38,19 @@ def _valid_diagnostic(row: object) -> bool:
         "kind",
         "path",
         "title",
+        "issue_key",
     ):
         if row.get(field) is not None and not isinstance(row[field], str):
             return False
+    if "ref_ids" in row and not _strings(row["ref_ids"]):
+        return False
     count = row.get("count", 1)
     if type(count) is not int or not 0 < count < 2**53:
         return False
-    source = row.get("source")
+    return _valid_source(row.get("source"))
+
+
+def _valid_source(source) -> bool:
     if source is None:
         return True
     return (
@@ -56,6 +62,94 @@ def _valid_diagnostic(row: object) -> bool:
             for k in ("line", "column")
         )
     )
+
+
+def _strings(items) -> bool:
+    return isinstance(items, list) and all(isinstance(x, str) and x for x in items)
+
+
+def _number(value) -> bool:
+    return type(value) is int and 0 <= value < 2**53
+
+
+def _totals(row) -> bool:
+    return (
+        isinstance(row, dict)
+        and all(_number(row.get(k)) for k in ("roots", "analyzed", "skipped"))
+        and row["analyzed"] + row["skipped"] == row["roots"]
+    )
+
+
+def _coverage(row) -> bool:
+    if not (
+        _totals(row)
+        and isinstance(row.get("repository"), str)
+        and row["repository"]
+        and row.get("mode") in ("auto", "explicit")
+        and _number(row.get("excluded_files"))
+    ):
+        return False
+    if "by_kind" not in row:  # Older records may have totals only.
+        return True
+    by_kind = row["by_kind"]
+    kinds = ("cfn", "terraform")
+    return (
+        isinstance(by_kind, dict)
+        and all(_totals(by_kind.get(k)) for k in kinds)
+        and all(
+            sum(by_kind[k][field] for k in kinds) == row[field]
+            for field in ("roots", "analyzed", "skipped")
+        )
+    )
+
+
+def _valid_reference(ref) -> bool:
+    return (
+        isinstance(ref, dict)
+        and all(isinstance(ref.get(k), str) for k in ("source_entity", "path", "status"))
+        and all(
+            ref.get(k) is None or isinstance(ref[k], str)
+            for k in ("direct_target", "direct_target_id", "kind", "attribute")
+        )
+        and _strings(ref.get("resolved_target_ids", []))
+        and _valid_source(ref.get("source"))
+    )
+
+
+def _read_coverage(graph: dict) -> None:
+    # The summary and the comparison must rely on the same verified scope.
+    # A damaged optional record should not make the rest of the diagram unreadable.
+    metadata = graph["metadata"]
+    damaged = 0
+    if "iac_coverage" in metadata:
+        rows = metadata["iac_coverage"]
+        if not isinstance(rows, list) or not all(_coverage(row) for row in rows):
+            del metadata["iac_coverage"]
+            damaged += 1
+    for field in ("templates", "repositories"):
+        if field in metadata and not _strings(metadata[field]):
+            del metadata[field]
+            damaged += 1
+    for field in ("tf_vars_checked", "non_templates"):
+        if field in metadata:
+            data = metadata[field]
+            if not isinstance(data, dict) or not all(_strings(v) for v in data.values()):
+                del metadata[field]
+                damaged += 1
+    if "references" in graph:
+        refs = graph["references"]
+        if not isinstance(refs, dict):
+            graph["references"] = {}
+            damaged += 1
+        else:
+            valid = {k: ref for k, ref in refs.items() if _valid_reference(ref)}
+            damaged += len(refs) - len(valid)
+            graph["references"] = valid
+    if damaged:
+        metadata["partial"] = True
+        graph["diagnostics"].append(
+            {"code": "DIAGNOSTIC_INVALID", "severity": "warning", "count": damaged}
+        )
 
 
 def _read_diagnostics(graph: dict) -> None:
@@ -143,6 +237,7 @@ def decode(raw: str, partial: int) -> dict:
         graph.setdefault("edges", [])
         graph.setdefault("code_operations", [])
         _read_diagnostics(graph)
+        _read_coverage(graph)
     except (AttributeError, KeyError, TypeError, ValueError, RecursionError) as exc:
         raise HTTPException(422, "保存した解析履歴の形式を確認してください") from exc
     return graph

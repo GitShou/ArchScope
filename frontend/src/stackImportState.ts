@@ -1,15 +1,16 @@
 // A batch can finish after closing or resetting the dialog. Own its server
 // preview as soon as the response arrives, even before React renders it.
 export function stackPreviewSession(discard: (id: string) => void) {
-  let closed = false;
+  const controller = new AbortController();
   let current: string | undefined;
   function clear() {
     if (current) discard(current);
     current = undefined;
   }
   return {
+    signal: controller.signal,
     accept(id: string) {
-      if (closed) {
+      if (controller.signal.aborted) {
         discard(id);
         return false;
       }
@@ -19,7 +20,7 @@ export function stackPreviewSession(discard: (id: string) => void) {
     },
     clear,
     close() {
-      closed = true;
+      controller.abort();
       clear();
     },
   };

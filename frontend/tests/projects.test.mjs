@@ -21,6 +21,7 @@ import {
   projectDraft,
   projectEndpoint,
   savePayload,
+  awsChecksForSave,
   scopeError,
   projectError,
   projectRows,
@@ -422,9 +423,38 @@ test("source and AWS controls clearly separate remote updates from local history
   assert.match(remote, /コミット一覧を取得/);
   assert.doesNotMatch(remote, /NEVER_SEND|internal\/cache/);
   const target = renderToStaticMarkup(
-    createElement(PrimaryAwsFields, { value: aws, onChange: () => {} }),
+    createElement(PrimaryAwsFields, {
+      value: aws,
+      onChange: () => {},
+      probe: {},
+    }),
   );
   assert.match(target, /初回と再解析で主対象だけを照合/);
+  assert.match(target, /AWS 接続を確認/);
+  assert.match(target, /AWS CLI の STS/);
   assert.match(target, /123456789012/);
   assert.match(target, /ap-northeast-1/);
+});
+
+test("only new, changed or newly enabled AWS targets require verification on save", () => {
+  const a = {
+    account: "123456789012",
+    region: "ap-northeast-1",
+    profile: "team",
+    enabled: true,
+  };
+  const b = { ...a, profile: "second" };
+  const off = { ...a, enabled: false };
+  const indices = (...args) => awsChecksForSave(...args).map((c) => c.index);
+  assert.deepEqual(indices(projectDraft().aws), []);
+  assert.deepEqual(indices(a), [0]);
+  assert.deepEqual(indices(off), [0]);
+  assert.deepEqual(indices(off, a), []);
+  assert.deepEqual(indices(a, off), [0]);
+  assert.deepEqual(indices(a, a, [b], [b]), []);
+  assert.deepEqual(indices(b, a, [b]), [0]);
+  assert.deepEqual(indices(a, a, [b]), [1]);
+  assert.deepEqual(indices(a, { ...a, region: "us-east-1" }), [0]);
+  assert.deepEqual(indices(a, { ...a, account: "000000000000" }), [0]);
+  assert.match(scopeError({ ...a, profile: "--debug" }), /プロファイル/);
 });

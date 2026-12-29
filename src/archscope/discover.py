@@ -14,7 +14,9 @@ from template_diagram_generator.models import RootInput
 from template_diagram_generator.resolver import ResolveError
 
 from .cfn import evaluate, local_template
-from .input_files import EXCLUDED_DIRS, IAC_EXTENSIONS, MAX_FILE_BYTES
+from .input_files import EXCLUDED_DIRS, MAX_FILE_BYTES, iac_candidate
+
+MAX_NON_TEMPLATES = 4096
 
 
 def _module_sources(text: str) -> Iterator[str]:
@@ -115,20 +117,96 @@ def _nested_templates(base: Path, stacks: list[RootInput], inputs: dict) -> set[
     return nested
 
 
-def _damaged_template(text: str) -> bool:
-    # A truncated document can lose the last AWS:: marker. Restrict this fallback
-    # to top-level Resources declarations and never construct YAML objects.
-    if (
-        "AWS::" in text
-        or "Resources" not in text
-        or not re.search(r"""(?m)^(?:[ 	]*[{][ 	]*)?["']?Resources["']?[ 	]*:""", text)
-    ):
-        return False
+def _fields(node) -> dict:
+    if not isinstance(node, yaml.MappingNode):
+        return {}
+    return {k.value: v for k, v in node.value if isinstance(k, yaml.ScalarNode)}
+
+
+def _template(text: str, path: str, diagnostics: list) -> tuple[bool, bool] | None:
+    """Return parent/exporter flags for a root candidate. Never construct YAML tags."""
+    # Quickly skip unrelated config files. Escapes can also appear in keys.
+    if not any(t in text for t in ("Resources", "AWSTemplateFormatVersion", "\\u", "\\x", "\\U")):
+        return None
     try:
-        yaml.compose(text, Loader=yaml.BaseLoader)
-    except (yaml.YAMLError, RecursionError):
+        fields = _fields(yaml.compose(text, Loader=yaml.BaseLoader))
+    except (yaml.YAMLError, RecursionError, ValueError):
+        if re.search(r"""(?m)^(?:[ \t]*[{][ \t]*)?["']?Resources["']?[ \t]*:""", text):
+            # Pass malformed templates to the normal ROOT_SKIPPED path.
+            return False, False
+        if "AWSTemplateFormatVersion" in text:
+            diagnostics.append(file_skipped(path, "invalid_template"))
+        return None
+    versioned = "AWSTemplateFormatVersion" in fields
+    if "Resources" not in fields:
+        if versioned:
+            diagnostics.append(file_skipped(path, "invalid_template"))
+        return None
+    types = {
+        kind.value
+        for resource in _fields(fields["Resources"]).values()
+        if isinstance(kind := _fields(resource).get("Type"), yaml.ScalarNode)
+    }
+    # Keep broken declarations in the resolver if the document still has a
+    # CloudFormation marker. Other formats may have a Resources key, too.
+    if not (versioned or any("::" in kind for kind in types) or "AWS::" in text):
+        return None
+    return "AWS::CloudFormation::Stack" in types, "Outputs" in fields
+
+
+def template_digest(path: str) -> str:
+    return hashlib.sha256(os.path.normcase(path).encode()).hexdigest()[:24]
+
+
+def lost_template(before: dict, after: dict) -> bool:
+    """Compare saved facts only. Never reopen a path from a historical graph."""
+    fingerprints = after.get("non_templates")
+    if not fingerprints:
+        return False
+    if not isinstance(fingerprints, dict):
         return True
+    ignored = {}
+    for repo, keys in fingerprints.items():
+        if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+            return True
+        ignored[repo] = set(keys)
+    for name in set(before.get("templates", [])) - set(after.get("templates", [])):
+        if before.get("repositories"):
+            repo, _, path = name.partition("/")
+        else:
+            repo, path = before.get("scope", {}).get("repository"), name
+        if (
+            repo in ignored
+            and Path(path).suffix.lower() in {".yaml", ".yml", ".json"}
+            and ("*" in ignored[repo] or template_digest(path) in ignored[repo])
+        ):
+            return True
     return False
+
+
+def _module_roots(modules: dict[Path, set[Path]], base: Path, diagnostics: list) -> set[Path]:
+    # A cycle can have no root and can also hide downstream dependencies.
+    # Reachable cycles remain the resolver's responsibility.
+    roots = modules.keys() - {path for deps in modules.values() for path in deps}
+    unseen = set(modules)
+    pending = list(roots)
+    while pending:
+        path = pending.pop()
+        if path in unseen:
+            unseen.remove(path)
+            pending.extend(modules[path])
+    for path in sorted(unseen):
+        relative = path.relative_to(base).as_posix()
+        diagnostics.append(
+            {
+                "severity": "error",
+                "code": "TF_MODULE_UNREACHABLE",
+                "scope": relative,
+                "file": relative,
+                "reason": "cycle",
+            }
+        )
+    return roots
 
 
 def file_skipped(file: str, reason: str) -> dict:
@@ -160,7 +238,8 @@ def discover(base: Path, *, scope=("local", "main", "dev"), cfn_inputs=None) -> 
         )
 
     candidates = set()
-    modules = set()
+    modules: dict[Path, set[Path]] = {}
+    non_templates: list[str] = []
     parents = set()
     exporters = set()
     for directory, dirs, files in base.walk(on_error=directory_error):
@@ -173,7 +252,7 @@ def discover(base: Path, *, scope=("local", "main", "dev"), cfn_inputs=None) -> 
         ]
         for name in files:
             path = directory / name
-            if path.suffix.lower() not in IAC_EXTENSIONS:
+            if not iac_candidate(path):
                 continue
             relative = path.relative_to(base).as_posix()
             try:
@@ -198,26 +277,30 @@ def discover(base: Path, *, scope=("local", "main", "dev"), cfn_inputs=None) -> 
             if path.suffix.lower() == ".tf":
                 if not _has_hcl_input(text):
                     continue
-                candidates.add(("terraform", directory))
+                children = modules.setdefault(directory, set())
                 if path.name != "override.tf" and not path.name.endswith("_override.tf"):
                     for child in _module_sources(text):
                         target = Path(os.path.normpath(directory / child))
                         if target != directory:
-                            modules.add(target)
-            elif _damaged_template(text) or (
-                "AWS::" in text
-                and re.search(r'(?m)(?:^|[{,])\s*["\x27]?Resources["\x27]?\s*:', text)
-            ):
+                            children.add(target)
+            else:
+                flags = _template(text, relative, diagnostics)
+                if flags is None:
+                    # A former root may have been truncated beyond recognition.
+                    # Keep only bounded path fingerprints for future comparisons.
+                    if len(non_templates) <= MAX_NON_TEMPLATES:
+                        non_templates.append(template_digest(relative))
+                    continue
+                parent, exporter = flags
                 candidates.add(("cfn", path))
-                if "AWS::CloudFormation::Stack" in text and "TemplateURL" in text:
+                if parent:
                     parents.add(path)
-                if "Export" in text:
+                if exporter:
                     exporters.add(path)
+    candidates.update(("terraform", path) for path in _module_roots(modules, base, diagnostics))
     roots = []
     stacks = []
     for kind, path in sorted(candidates):
-        if kind == "terraform" and path in modules:
-            continue
         rel = path.relative_to(base).as_posix()
         key = kind + hashlib.sha256(rel.encode()).hexdigest()[:12]
         roots.append({"id": key, "kind": kind, "path": rel})
@@ -226,4 +309,10 @@ def discover(base: Path, *, scope=("local", "main", "dev"), cfn_inputs=None) -> 
     if parents and sum(root["kind"] == "cfn" for root in roots) > 1:
         nested = _nested_templates(base, stacks, cfn_inputs or {})
         roots = [r for r in roots if r["kind"] != "cfn" or base / r["path"] not in nested]
-    return {"roots": roots, "diagnostics": diagnostics}
+    return {
+        "roots": roots,
+        "diagnostics": diagnostics,
+        "non_templates": sorted(non_templates)
+        if len(non_templates) <= MAX_NON_TEMPLATES
+        else ["*"],
+    }

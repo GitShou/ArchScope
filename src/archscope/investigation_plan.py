@@ -4,6 +4,7 @@ import hashlib
 import json
 from collections import defaultdict
 
+from .diagnostic_records import diagnostic_records
 from .investigation_sources import APP_TARGETS, discover_sources
 
 MAX_SOURCE = 32
@@ -83,7 +84,7 @@ def _diagnostics(data: dict, focus: str):
     for issue in data.get("_issues", []):
         if not focus or focus in (issue["node"], issue["to"]):
             yield issue
-    for d in data.get("diagnostics", []):
+    for d in diagnostic_records(data):
         code = d.get("code", "")
         if not any(
             k in code
@@ -102,12 +103,6 @@ def _diagnostics(data: dict, focus: str):
         linked = node in data["nodes"] if isinstance(node, str) else False
         if not focus or (linked and focus == node):
             yield {"code": code, **({"node": node} if linked else {})}
-    for ref in data.get("references", {}).values():
-        node = ref.get("source_entity")
-        if ref.get("status") in {"unknown", "unresolved", "ambiguous"} and (
-            not focus or focus == node
-        ):
-            yield {"code": "REFERENCE_UNRESOLVED", "node": node}
 
 
 def make_plan(data: dict, rows: list, rounds: int, focus: str = "") -> dict:

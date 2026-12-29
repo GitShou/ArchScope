@@ -18,7 +18,7 @@ def stage_name(value: str) -> str:
     # Provider IDs and action labels are deliberately reduced to fixed phases.
     if value in {"静的解析", "履歴保存", "調査計画・評価", "待機中"}:
         return value
-    if value.startswith("AWS "):
+    if value.startswith("AWS ") or " AWS " in value:
         return "AWS 構成取得"
     return "AI 解析"
 

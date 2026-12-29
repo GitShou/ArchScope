@@ -8,7 +8,7 @@ ArchScope は CloudFormation、Terraform、アプリケーションのコード�
 
 ## Windows ですぐに使う
 
-[ポータブル版 0.1.14 をダウンロード](releases/windows/ArchScope-Portable-0.1.14-win-x64.zip) · [SHA-256](releases/windows/SHA256SUMS.txt) · [起動・更新手順](docs/13-distribution.md)
+[ポータブル版 0.1.15 をダウンロード](releases/windows/ArchScope-Portable-0.1.15-win-x64.zip) · [SHA-256](releases/windows/SHA256SUMS.txt) · [起動・更新手順](docs/13-distribution.md)
 
 Windows x64 では ZIP を右クリックして **「すべて展開」** を選び、展開先の `ArchScope` フォルダーで **`ArchScope.exe`** をダブルクリックします。ブラウザーが開きます。インストールや管理者権限は不要です。
 
@@ -16,7 +16,7 @@ Windows x64 では ZIP を右クリックして **「すべて展開」** を選
 
 ## 利用目的から選ぶ
 
-画面上部の **「操作ガイド」** を選ぶと、作業中の画面を残して別タブで使い方を確認できます。Windows 版は 0.1.1 から同梱しています。操作ガイドは合成サンプルで撮影し、診断・AI 調査・MCP 共有の使い方を 0.1.14 に合わせて更新しています。
+画面上部の **「操作ガイド」** を選ぶと、作業中の画面を残して別タブで使い方を確認できます。Windows 版は 0.1.1 から同梱しています。操作ガイドは合成サンプルで撮影し、AWS 設定の確認と診断の使い方を 0.1.15 に合わせて更新しています。
 
 [単独で使える操作ガイド](docs/ArchScope-Guide.html)（HTML、約5.5 MB）には、20枚の画面と練習用サンプルが入っています。GitHub から取得する場合はリンク先の「Download raw file」で保存し、ブラウザーで開いてください。
 
@@ -136,6 +136,7 @@ uv run archscope generate --repo examples/orders --ai assist --provider bedrock 
 
 ### AWS・AI 設定
 
+- Web・ポータブル版で AWS に照合する PC には **AWS CLI v2** と利用を許可されたプロファイルを別途用意します。新しい照合先の保存・変更時に、指定したプロファイルの STS でアカウントの一致を確認します。SSO が切れていたらブラウザーで承認します。失敗したときは設定を保存せず、入力を残します。保存前でも「AWS 接続を確認」で再試行できます。[接続確認とトラブル対処](docs/08-priority-s.md#aws-profile-check)
 - 「解析時に AWS と照合する」を有効にしてアカウント ID、プロファイル名、リージョンを保存すると、初回から通常の解析でその主対象を照合します。画面に表示された対象を確認してください。AWS と AI の両方を省くときは「今回だけローカル解析」を選びます。追加対象を使う場合は「AWS・AI 設定」で個別に実行します。
 
 通常起動では全プロジェクトを一つの一覧で扱います。[旧登録と履歴の移行・復旧方法](docs/05-detail.md#connection-migration)を確認してください。
@@ -350,7 +351,7 @@ uv run --frozen archscope-web --repo "$env:TEMP\archscope-md-demo" --port 8774
 uv build --wheel --out-dir diagram-output/wheel
 uv export --frozen --no-dev --no-emit-project --output-file diagram-output/wheel/deps.txt
 uv venv --python 3.12 .venv-check
-uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.14-py3-none-any.whl
+uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.15-py3-none-any.whl
 uv pip check --python .venv-check/Scripts/python.exe
 ```
 

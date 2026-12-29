@@ -34,6 +34,7 @@ const unsupported = {
 };
 const previous = {
   ...graph,
+  metadata: { tf_vars_checked: { "test-stack": ["terraform.tfvars"] } },
   diagnostics: [
     { ...reference, source: { ...reference.source, line: 8 } },
     { code: "TF_EXPRESSION_UNRESOLVED", severity: "info", scope: "two" },
@@ -173,6 +174,8 @@ async function emptyPartialRun(browser) {
 async function filtersAndComparison(browser) {
   const recent = {
     code: "TF_VARS_SKIPPED",
+    scope: "test-stack",
+    file: "terraform.tfvars",
     severity: "warning",
     repository: "main",
   };
@@ -249,6 +252,254 @@ async function filtersAndComparison(browser) {
   await page.close();
   console.log(
     "Diagnostics: search, independent filters and explicit comparison passed",
+  );
+}
+
+async function diagnosticEvidence(browser) {
+  const kind = graph.nodes.one.type;
+  const target = "111111111111/ap-northeast-1";
+  const page = await open(
+    browser,
+    [
+      {
+        code: "REFERENCE_UNRESOLVED",
+        entity_id: "one",
+        ref_ids: ["ref", "safe"],
+        path: "/tag",
+      },
+      { code: "AWS_COVERAGE_MISSING", kind: "AWS::SQS::Queue", target },
+      { code: "AWS_MATCH_UNKNOWN", kind, target },
+      { code: "INCOMPLETE", kind, target, reason: "permission_denied" },
+      { code: "INCOMPLETE", kind, target, reason: "throttled" },
+      { code: "INCOMPLETE", kind, target, reason: "partial" },
+      { code: "APPLICATION_INCOMPLETE", scope: "main", repository: "main" },
+    ],
+    false,
+    undefined,
+    {
+      ...graph,
+      inventory: {
+        account: "111111111111",
+        region: "ap-northeast-1",
+        coverage: { [kind]: "complete", "stack:hidden": "complete" },
+        items: [],
+        failures: [
+          { type: kind, api: "GetBucketPolicy", reason: "permission_denied" },
+          { type: kind, api: "GetBucketTagging", reason: "throttled" },
+        ],
+      },
+      references: {
+        ref: {
+          source_entity: "one",
+          path: "/tag",
+          status: "ambiguous",
+          kind: "REF",
+          direct_target: "TargetName",
+          resolved_target_ids: ["two", "three"],
+        },
+        safe: {
+          source_entity: "one",
+          path: "/tag",
+          status: "unresolved",
+          kind: "IMPORT_VALUE",
+          direct_target: "NotALogicalId",
+          resolved_target_ids: [],
+        },
+      },
+      evidence: {
+        affected: { reference_ids: ["ref"] },
+      },
+      edges: [
+        {
+          source_id: "one",
+          target_id: "two",
+          status: "conditional",
+          kind: "ASSOCIATION",
+          evidence_ids: ["affected"],
+        },
+        {
+          source_id: "one",
+          target_id: "three",
+          status: "inactive",
+          kind: "ASSOCIATION",
+          reference: "ref",
+        },
+        {
+          source_id: "one",
+          target_id: "four",
+          status: "confirmed",
+          kind: "ASSOCIATION",
+        },
+      ],
+      application: {
+        version: 1,
+        flows: [],
+        technologies: [],
+        repositories: [
+          {
+            id: "main",
+            technologies: [],
+            no_connections: 0,
+            languages: [
+              {
+                language: "Other",
+                total: 5,
+                analyzed: 0,
+                unsupported: 3,
+                failed: 1,
+                excluded: 1,
+              },
+            ],
+            issues: [
+              {
+                file: "legacy.rs",
+                reason: "未対応の言語・拡張子",
+                category: "unsupported",
+              },
+              {
+                file: "broken.ts",
+                reason: "読み込み・構文解析に失敗",
+                category: "failed",
+              },
+              {
+                file: "test.ts",
+                reason: "テスト・Storybook・型定義",
+                category: "excluded",
+              },
+            ],
+            issue_counts: { unsupported: 3, failed: 1, excluded: 1 },
+          },
+        ],
+      },
+    },
+  );
+  await diagnosticTab(page).click();
+  const search = page.getByLabel("診断を検索");
+  const panel = detail(page);
+  await search.fill("REFERENCE_UNRESOLVED");
+  assert.match(await panel.innerText(), /TargetName/);
+  assert.doesNotMatch(await panel.innerText(), /NotALogicalId/);
+  assert.match(await panel.innerText(), /2 本（うち条件付き 1 本）/);
+  assert.match(await panel.innerText(), /main \/ one → main \/ two/);
+  assert.doesNotMatch(
+    await panel.innerText(),
+    /→ main \/ three|→ other \/ four/,
+  );
+  await search.fill("AWS_COVERAGE_MISSING");
+  assert.match(await panel.innerText(), /取得記録なし/);
+  await search.fill("AWS_MATCH_UNKNOWN");
+  assert.match(await panel.innerText(), /取得完了 ・ 0 件/);
+  assert.doesNotMatch(
+    await panel.innerText(),
+    /GetBucketPolicy|GetBucketTagging/,
+  );
+  await search.fill("permission_denied");
+  assert.match(await panel.innerText(), /GetBucketPolicy/);
+  assert.doesNotMatch(await panel.innerText(), /GetBucketTagging/);
+  await search.fill("throttled");
+  assert.match(await panel.innerText(), /GetBucketTagging/);
+  assert.doesNotMatch(await panel.innerText(), /GetBucketPolicy/);
+  await search.fill("partial");
+  assert.match(await panel.innerText(), /対応は未確認/);
+  assert.doesNotMatch(
+    await panel.innerText(),
+    /GetBucketPolicy|GetBucketTagging/,
+  );
+  const aws = page
+    .locator(".dx-overview > details")
+    .filter({ hasText: "AWS 照合" });
+  await aws.locator(":scope > summary").click();
+  await aws.getByText(/取得済みの種別と件数/).click();
+  assert.match(await aws.innerText(), /AWS::S3::Bucket ・ 0 件/);
+  assert.doesNotMatch(await aws.innerText(), /hidden/);
+  await search.fill("legacy.rs");
+  assert.equal(await rows(page).count(), 1);
+  await panel.getByText("ソースの指摘箇所").click();
+  assert.match(await panel.innerText(), /legacy.rs/);
+  assert.match(await panel.innerText(), /2 件はファイルの記録を省略/);
+  assert.doesNotMatch(await panel.innerText(), /broken.ts|test.ts/);
+  await search.fill("broken.ts");
+  await panel.getByText("ソースの指摘箇所").click();
+  assert.match(await panel.innerText(), /broken.ts/);
+  assert.doesNotMatch(await panel.innerText(), /legacy.rs|test.ts/);
+  await search.fill("REFERENCE_UNRESOLVED");
+  await button(panel, "main / two").click();
+  await card(page, "two").waitFor();
+  assert.equal(await card(page, "two").getAttribute("aria-pressed"), "true");
+  await page.close();
+  console.log(
+    "Diagnostics: affected references, AWS collection and issue-specific files passed",
+  );
+}
+
+async function returnToDiagnostics(browser) {
+  const many = Array.from({ length: 75 }, (_, i) => ({
+    ...reference,
+    count: 1,
+    source: {
+      template: (i % 2 ? "west" : "east") + "/trace" + i + ".yaml",
+      line: i + 1,
+    },
+  }));
+  const page = await open(browser, [
+    ...many,
+    { ...unsupported, file: "other.yaml" },
+  ]);
+  await diagnosticTab(page).click();
+  const field = (label) =>
+    page.locator(".dx-toolbar").getByLabel(label, { exact: true });
+  const search = field("診断を検索");
+  const picked = page.locator('.dx-row[aria-pressed="true"]');
+  const top = () =>
+    page.locator(".dx-results").evaluate((list) => list.scrollTop);
+  await field("比較元").selectOption("1");
+  await field("変化").waitFor();
+  await search.fill("yaml");
+  await field("まとめ方").selectOption("cause");
+  await button(page, "さらに表示").click();
+  const others = page
+    .locator(".dx-group")
+    .filter({ hasText: "関係解析の対象外" });
+  await others.click();
+  assert.doesNotMatch(
+    (await page.locator(".dx-group").allInnerTexts()).join(" "),
+    /CFN_DYNAMIC_UNRESOLVED|UNSUPPORTED_RESOURCE_TYPE/,
+  );
+  await rows(page).filter({ hasText: "trace66.yaml" }).click();
+  const before = await top();
+  assert.ok(before > 1000);
+  await button(detail(page), "構成図で表示").click();
+  await card(page, "one").waitFor();
+  await diagnosticTab(page).click();
+  await picked.filter({ hasText: "trace66.yaml" }).waitFor();
+  assert.equal(await field("比較元").inputValue(), "1");
+  assert.equal(await field("まとめ方").inputValue(), "cause");
+  assert.equal(await search.inputValue(), "yaml");
+  assert.equal(await others.getAttribute("aria-expanded"), "false");
+  assert.equal(await top(), before);
+  await search.fill("east");
+  assert.equal(await rows(page).count(), 38);
+  assert.equal(await top(), 0);
+  assert.match(await picked.innerText(), /trace0\.yaml/);
+  assert.match(await detail(page).innerText(), /trace0\.yaml/);
+  assert.match(await page.locator(".dx-stats").innerText(), /全 76 件/);
+  assert.match(
+    await page.locator(".dx-count").innerText(),
+    /38 \/ 78 件.*比較元/,
+  );
+  const history = page.getByLabel("解析履歴", { exact: true });
+  await history.selectOption("1");
+  await rows(page).filter({ hasText: "bucket.yaml" }).waitFor();
+  assert.equal(await search.inputValue(), "");
+  assert.equal(await field("まとめ方").inputValue(), "");
+  await search.fill("terraform");
+  await history.selectOption("2");
+  await picked.filter({ hasText: "trace0.yaml" }).waitFor();
+  assert.equal(await search.inputValue(), "east");
+  assert.equal(await field("比較元").inputValue(), "1");
+  await page.close();
+  console.log(
+    "Diagnostics: per-run selection, comparison, groups and list position restored",
   );
 }
 
@@ -383,6 +634,280 @@ async function investigationPreview(browser) {
   );
 }
 
+const primary = {
+  account: "111111111111",
+  region: "ap-northeast-1",
+  profile: "demo",
+};
+const additional = {
+  account: "222222222222",
+  region: "us-west-2",
+  profile: "other",
+};
+async function fillTarget(form, target) {
+  await form.getByLabel("アカウント ID").fill(target.account);
+  await form.getByLabel("リージョン").fill(target.region);
+  await form.getByLabel("AWS プロファイル").fill(target.profile);
+}
+
+async function checkAwsConnections(browser) {
+  const page = await screen(browser, false);
+  const api = (path) => new URL("api/" + path, page.url()).href;
+  const check = (form) => button(form, "AWS 接続を確認");
+  const calls = [];
+  const login = Promise.withResolvers();
+  const late = Promise.withResolvers();
+  const handler = async (route) => {
+    assert.equal(route.request().method(), "POST");
+    calls.push(route.request().postDataJSON());
+    const id = calls.length;
+    if (id === 1) await login.promise;
+    if (id === 2)
+      return route.fulfill({
+        status: 422,
+        json: { detail: "別のアカウントです" },
+      });
+    if (id === 3) await late.promise;
+    return route.fulfill({
+      json: {
+        message:
+          id === 1 ? "SSO ログインが完了しました。" : "接続を確認しました。",
+        renewed: id === 1,
+      },
+    });
+  };
+  await page.route(api("aws/profile-check"), handler);
+  await page.route(api("defaults"), (route) =>
+    route.fulfill({
+      json: {
+        environment: "unified",
+        providers: ["mock"],
+        settings_revision: "e".repeat(64),
+        region: primary.region,
+        model: "",
+        endpoint: "",
+        snapshot: false,
+        saved: { ...primary, verify_on_run: true },
+      },
+    }),
+  );
+  await button(page, "AWS・AI 設定").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("取得方法").selectOption("verify");
+  const first = dialog.locator(".primary-aws");
+  const second = dialog.locator("section.target");
+  await button(dialog, "＋ AWS 対象を追加").click();
+  await fillTarget(second, additional);
+  assert.deepEqual(calls, []);
+  await check(first).click();
+  const cancel = button(dialog, "接続確認を中断");
+  await cancel.waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await button(dialog, "設定を保存").isDisabled(), true);
+  assert.equal(await check(second).isDisabled(), true);
+  assert.equal(await second.getByLabel("リージョン").isDisabled(), true);
+  login.resolve();
+  await first.getByText("SSO ログインが完了しました。").waitFor();
+  await first.getByLabel("AWS プロファイル").fill("changed");
+  assert.equal(await first.getByRole("status").count(), 0);
+  await check(second).click();
+  await second.getByText("別のアカウントです").waitFor();
+  assert.equal(await first.getByRole("alert").count(), 0);
+  await Promise.all([
+    page.waitForRequest(api("aws/profile-check")),
+    check(second).click(),
+  ]);
+  await cancel.click();
+  await second.getByText("AWS の接続確認を中断しました。").waitFor();
+  late.resolve();
+  await second.getByLabel("リージョン").fill("us-east-1");
+  assert.equal(await second.getByRole("status").count(), 0);
+  assert.deepEqual(calls, [primary, additional, additional]);
+  await button(dialog, "閉じる").click();
+
+  // Registration is also available before the first project exists.
+  await openRegistration(page, handler);
+  const form = page.locator(".primary-aws");
+  await form.getByLabel("解析時に AWS と照合する").check();
+  await check(form).click();
+  await form.getByRole("alert").waitFor();
+  assert.equal(calls.length, 3);
+  await fillTarget(form, primary);
+  await check(form).click();
+  await form.getByText("接続を確認しました。").waitFor();
+  assert.deepEqual(calls, [primary, additional, additional, primary]);
+  await page.close();
+  console.log(
+    "AWS: manual checks stay scoped to the project, target and request",
+  );
+}
+
+async function openRegistration(page, handler, projects = []) {
+  const root = new URL("/", page.url()).href;
+  await page.route(root, (route) =>
+    route.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: '<!doctype html><meta charset="UTF-8"><meta name="session" content="test"><link rel="stylesheet" href="/app.css"><div id="root" data-launcher="1"></div><script src="/app.js"></script>',
+    }),
+  );
+  await page.route(root + "api/projects", (route) => {
+    if (route.request().method() === "POST") {
+      projects.push(route.request().postDataJSON());
+      return route.fulfill({ json: { saved: true } });
+    }
+    return route.fulfill({
+      json: {
+        workspace: "demo",
+        projects: [],
+        launcher: true,
+        picker: false,
+        gitlab: false,
+      },
+    });
+  });
+  await page.route(root + "api/aws/profile-check", handler);
+  await page.goto(root);
+}
+
+async function saveAwsConnections(browser) {
+  const page = await screen(browser, false);
+  const home = page.url();
+  const checks = [],
+    settings = [],
+    projects = [];
+  const rejected = { ...additional, profile: "expired" };
+  const handler = (route) => {
+    assert.equal(route.request().method(), "POST");
+    const destination = route.request().postDataJSON();
+    checks.push(destination);
+    return destination.profile === rejected.profile
+      ? route.fulfill({
+          status: 422,
+          json: { detail: "認証先の確認に失敗しました" },
+        })
+      : route.fulfill({
+          json: { renewed: false, message: "接続を確認しました。" },
+        });
+  };
+  await page.route(home + "api/aws/profile-check", handler);
+  await page.route(home + "api/defaults", (route) =>
+    route.fulfill({
+      json: {
+        environment: "unified",
+        providers: ["mock"],
+        settings_revision: "e".repeat(64),
+        region: primary.region,
+        model: "",
+        endpoint: "",
+        snapshot: false,
+      },
+    }),
+  );
+  await page.route(home + "api/preferences?revision=*", (route) => {
+    assert.equal(route.request().method(), "PUT");
+    settings.push(route.request().postDataJSON());
+    return route.fulfill({
+      json: {
+        saved: true,
+        active_aws: null,
+        settings_revision: String(settings.length).repeat(64),
+      },
+    });
+  });
+  await button(page, "AWS・AI 設定").click();
+  const dialog = page.getByRole("dialog");
+  const save = button(dialog, "設定を保存");
+  const saved = dialog.getByText(/設定を保存しました/);
+  await save.click();
+  await saved.waitFor();
+  assert.equal(settings.length, 1);
+  assert.deepEqual(checks, []);
+
+  // Never write a partially verified list. Keep both fields editable after failure.
+  await dialog.getByLabel("取得方法").selectOption("verify");
+  const first = dialog.locator(".primary-aws");
+  const second = dialog.locator("section.target");
+  await fillTarget(first, primary);
+  await button(dialog, "＋ AWS 対象を追加").click();
+  await fillTarget(second, rejected);
+  await save.click();
+  await dialog
+    .getByText(/認証先の確認に失敗しました/)
+    .first()
+    .waitFor();
+  assert.deepEqual(checks, [primary, rejected]);
+  assert.equal(settings.length, 1);
+  assert.equal(
+    await first.getByLabel("アカウント ID").inputValue(),
+    primary.account,
+  );
+  assert.equal(
+    await second.getByLabel("AWS プロファイル").inputValue(),
+    rejected.profile,
+  );
+  await second.getByLabel("AWS プロファイル").fill(additional.profile);
+  await save.click();
+  await saved.waitFor();
+  assert.deepEqual(checks.at(-1), additional);
+  assert.equal(settings.length, 2);
+  assert.equal(settings[1].profile, primary.profile);
+  assert.equal(settings[1].additional[0].profile, additional.profile);
+  await first.getByLabel("AWS プロファイル").fill(rejected.profile);
+  await save.click();
+  await dialog
+    .getByText(/認証先の確認に失敗しました/)
+    .first()
+    .waitFor();
+  assert.deepEqual(checks.at(-1), { ...primary, profile: rejected.profile });
+  assert.equal(settings.length, 2);
+  await button(dialog, "閉じる").click();
+
+  // Saving the very first project runs without any saved project context.
+  checks.length = 0;
+  await openRegistration(page, handler, projects);
+  const local = async () => {
+    await page.getByLabel("プロジェクト ID", { exact: true }).fill("demo");
+    await page.getByLabel(/^ローカルフォルダー/).fill("examples/demo");
+  };
+  const create = button(page, "保存して開く");
+  await local();
+  const form = page.locator(".primary-aws");
+  await form.getByLabel("解析時に AWS と照合する").check();
+  await fillTarget(form, rejected);
+  await create.click();
+  await page
+    .getByText(/認証先の確認に失敗しました/)
+    .first()
+    .waitFor();
+  assert.deepEqual(checks, [rejected]);
+  assert.deepEqual(projects, []);
+  assert.equal(
+    await form.getByLabel("AWS プロファイル").inputValue(),
+    rejected.profile,
+  );
+  assert.equal(
+    await page.getByLabel(/^ローカルフォルダー/).inputValue(),
+    "examples/demo",
+  );
+  await form.getByLabel("AWS プロファイル").fill(additional.profile);
+  await create.click();
+  await page.waitForURL(home);
+  assert.deepEqual(checks, [rejected, additional]);
+  assert.equal(projects.length, 1);
+  assert.deepEqual(projects[0].aws, { ...additional, enabled: true });
+  await page.goto(new URL("/", home).href);
+  await local();
+  await create.click();
+  await page.waitForURL(home);
+  assert.equal(checks.length, 2);
+  assert.equal(projects.length, 2);
+  assert.equal(projects[1].aws.enabled, false);
+  await page.close();
+  console.log(
+    "AWS: save verifies new and changed destinations, never local-only forms",
+  );
+}
+
 async function main() {
   const browser = await chromium.launch({
     channel: process.env.UI_BROWSER || "msedge",
@@ -393,7 +918,11 @@ async function main() {
     await partialRun(browser);
     await emptyPartialRun(browser);
     await filtersAndComparison(browser);
+    await diagnosticEvidence(browser);
+    await returnToDiagnostics(browser);
     await investigationPreview(browser);
+    await checkAwsConnections(browser);
+    await saveAwsConnections(browser);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

@@ -1,5 +1,5 @@
-import { rawIssues } from "./analysisSummary";
-import type { Graph } from "./model";
+import { rawIssues, sourceIssues } from "./analysisSummary";
+import type { Diagnostic, Graph } from "./model";
 import { explain, importance } from "./diagnosticCatalog";
 import { graphStacks } from "./stackLabels";
 import { serviceOf } from "./resourceFilter";
@@ -17,6 +17,66 @@ export function areaOf(code: string) {
 export function targetKey(t: { account: string; region: string }) {
   return t.account + "/" + t.region;
 }
+// Older runs sometimes recorded only a count or an exception name.
+// Never infer persistence or recurrence for those anonymous groups.
+function identified(d: Diagnostic, plan: string[]) {
+  switch (d.code) {
+    case "TF_VARS_SKIPPED":
+      return !!(d.scope && d.file);
+    case "AI_CONFLICT":
+      return !!d.scope;
+    case "INVESTIGATION_STOPPED":
+      return !!plan.length;
+    case "AWS_MATCH_UNKNOWN":
+    case "AWS_COVERAGE_MISSING":
+    case "SOURCE_UNSUPPORTED":
+    case "UNRESOLVED_REFERENCE":
+    case "REFERENCE_UNRESOLVED":
+    case "AMBIGUOUS_REFERENCE":
+      return !!d.issue_key;
+    case "DIAGNOSTIC_INVALID":
+    case "TF_DIAGNOSTICS_TRUNCATED":
+      return false;
+    default:
+      return true;
+  }
+}
+
+export function investigationSteps(graph: Graph, checked = false) {
+  return (graph.investigation?.plan ?? [])
+    .filter(
+      (s) => !checked || s.status === "checked" || s.status === "proposed",
+    )
+    .map((s) => JSON.stringify([s.action, s.from, s.to, s.operation, s.sites]))
+    .sort();
+}
+
+// A collection failure may concern a stack or a relation lookup even when
+// the type itself was fully collected. Compare these keys only in memory;
+// never add stack names or target ARNs to the diagnostic or its search text.
+function failedLookups(graph: Graph) {
+  const groups = new Map<string, string[]>();
+  const inventories = graph.targets?.map((t) => t.inventory) ?? [
+    graph.inventory,
+  ];
+  for (const inventory of inventories) {
+    if (!inventory) continue;
+    for (const [key, state] of Object.entries(inventory.coverage ?? {})) {
+      if (state === "complete") continue;
+      const kind = key.startsWith("stack:")
+        ? "AWS::CloudFormation::Stack"
+        : key.startsWith("targets:")
+          ? "AWS::ElasticLoadBalancingV2::TargetGroup"
+          : key.replace(/^relations:/, "");
+      const group = JSON.stringify([targetKey(inventory), kind]);
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group)!.push(key);
+    }
+  }
+  for (const keys of groups.values()) keys.sort();
+  return groups;
+}
+
 export type Finding = ReturnType<typeof findings>[number];
 export function findings(g: Graph, offline = false) {
   const { labels } = graphStacks(g);
@@ -24,6 +84,8 @@ export function findings(g: Graph, offline = false) {
   const targets = (g.targets ?? (g.inventory ? [g.inventory] : [])).map(
     targetKey,
   );
+  const plan = offline ? [] : investigationSteps(g);
+  const failures = offline ? undefined : failedLookups(g);
   return list
     .map((d, index) => {
       const area = areaOf(d.code);
@@ -38,7 +100,8 @@ export function findings(g: Graph, offline = false) {
           ? g.metadata?.scope?.repository
           : "") ||
         "";
-      const stack = node?.stack_id || key.split("#")[0];
+      const [owner, parameter] = d.entity_id ? key.split("@parameter/") : [key];
+      const stack = node?.stack_id || owner.split("#")[0];
       const stackName = labels.get(stack) || "";
       const target =
         d.target ||
@@ -48,6 +111,10 @@ export function findings(g: Graph, offline = false) {
           : "");
       const kind = d.kind || node?.type || "";
       const service = kind ? serviceOf(kind) : "";
+      const missing =
+        d.code === "INCOMPLETE"
+          ? failures?.get(JSON.stringify([target, kind]))
+          : undefined;
       const file =
         d.file ||
         d.source?.template ||
@@ -63,6 +130,7 @@ export function findings(g: Graph, offline = false) {
       const label =
         node?.annotation?.label ||
         node?.logical_id ||
+        (parameter ? "パラメータ " + parameter : "") ||
         d.kind ||
         file ||
         stackName ||
@@ -77,6 +145,8 @@ export function findings(g: Graph, offline = false) {
       const caption =
         stackName || [repo, target, kind].filter(Boolean).join(" / ");
       const description = explain(d);
+      const issues =
+        !offline && area === "ソース解析" ? sourceIssues(g, d) : [];
       // Internal keys stay separate from captions and line numbers. Reformatting a
       // template or renaming a display label must not resolve an outstanding issue.
       const identity = JSON.stringify([
@@ -84,6 +154,12 @@ export function findings(g: Graph, offline = false) {
         d.reason,
         repo,
         key,
+        d.scope,
+        d.issue_key,
+        missing,
+        d.code === "INVESTIGATION_STOPPED"
+          ? [g.ai_usage?.provider, plan]
+          : null,
         target,
         d.kind,
         file,
@@ -93,6 +169,7 @@ export function findings(g: Graph, offline = false) {
         label,
         caption,
         location,
+        ...issues.map((issue) => issue.file),
         kind,
         node?.logical_id,
         service,
@@ -111,9 +188,15 @@ export function findings(g: Graph, offline = false) {
         index,
         area,
         identity,
+        missing,
+        identified: identified(d, plan),
+        family: JSON.stringify([d.code, repo, target, kind]),
         repo,
+        sourceIssues: issues,
         node: node?.id,
         stackName,
+        stack,
+        parameter,
         target,
         service,
         kind,

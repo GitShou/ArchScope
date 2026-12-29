@@ -2,7 +2,9 @@
 
 ## 現在の対応状況
 
-Windows 版 0.1.14 は [配布 ZIP](../releases/windows/ArchScope-Portable-0.1.14-win-x64.zip) から展開してそのまま起動できる。利用中のデータは `data` に集約し、移動や更新時に引き継ぐ。外部リポジトリや認証情報は別途用意する。
+Windows 版 0.1.15 は [配布 ZIP](../releases/windows/ArchScope-Portable-0.1.15-win-x64.zip) から展開してそのまま起動できる。利用中のデータは `data` に集約し、移動や更新時に引き継ぐ。外部リポジトリや認証情報は別途用意する。
+
+0.1.15 では参照先と未解析範囲を追跡し、比較できない指摘を「未確認」に残す。診断・AI・MCP の参照件数と理由を突合し、診断画面の状態を解析回別に復元する。[診断の再評価](12-review.md#diagnostics-015)と[検証記録](10-benchmarks.md#checks-diagnostics-015)を参照。プロジェクトと AWS・AI 設定で[保存時・手動・取得前に AWS CLI で接続を確認](08-priority-s.md#aws-profile-check)する。
 
 0.1.14 で[診断画面](04-screen-design.md#diagnostic-workflow)に解析範囲、重要度、対処方法、検索、原因別の集約、診断の履歴比較を追加した。読み取れない構成ファイルを部分解析として扱い、欠落を履歴比較で削除と判定する問題を修正した。内蔵 AI の調査対象は診断から引き継げる。MCP による診断の共有は毎回の選択制とした。[検証記録](10-benchmarks.md#checks-diagnostics)を参照。
 

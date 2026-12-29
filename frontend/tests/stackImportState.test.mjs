@@ -2,6 +2,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { stackPage, stackPreviewSession } from "../src/stackImportState.ts";
 
+test("closing a stack dialog cancels only its own list and preview requests", () => {
+  const first = stackPreviewSession(() => {});
+  const second = stackPreviewSession(() => {});
+  first.clear();
+  assert.equal(first.signal.aborted, false);
+  first.close();
+  assert.equal(first.signal.aborted, true);
+  assert.equal(second.signal.aborted, false);
+  assert.equal(second.accept("active"), true);
+  second.close();
+});
+
 test("closing or resetting during batch retrieval discards the late server preview", async () => {
   const discarded = [];
   const old = stackPreviewSession((id) => discarded.push(id));

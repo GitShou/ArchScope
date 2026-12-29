@@ -104,6 +104,8 @@ def test_manual_missing_coverage_keeps_unknown_and_does_not_leak_ids(tmp_path):
     rows = compare(graph["nodes"], snap, {"A": "PRIVATE-A", "B": "PRIVATE-B"})
     record_coverage(graph, snap, comparison=rows)
     assert [r["status"] for r in rows] == ["unknown", "unknown"]
+    assert len(graph["diagnostics"]) == 1
+    assert len(graph["diagnostics"][0].pop("issue_key")) == 64
     assert graph["diagnostics"] == [
         {
             "code": "AWS_COVERAGE_MISSING",

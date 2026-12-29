@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .aws import account_mismatch, read_snapshot
 from .connections import valid_target
+from .diagnostic_records import issue_key
 from .inventory_details import failure_reason
 
 
@@ -92,17 +93,20 @@ def _unconfirmed(nodes: dict, coverage: dict, comparison: list):
             continue
         # A plan group has a placeholder status of "unknown". Only its actual
         # instances count; confirmed and not_found rows need no new diagnosis.
-        for entry in row.get("instances", [row]):
+        for i, entry in enumerate(row.get("instances", [row])):
             if entry["status"] != "unknown":
                 continue
-            if kind not in coverage and entry.get("via") == "manual":
-                yield "AWS_COVERAGE_MISSING", _coverage_kind(kind), "unknown"
-            elif entry.get("candidates"):
-                yield "AWS_MATCH_UNKNOWN", _coverage_kind(kind), "ambiguous"
-            elif entry.get("via"):
-                yield "AWS_MATCH_UNKNOWN", _coverage_kind(kind), "unverified"
+            # Keep the identity of the design object, never the physical ID.
+            subject = row["node"], entry.get("tf_instance_id", i)
+            if kind not in coverage:
+                yield ("AWS_COVERAGE_MISSING", _coverage_kind(kind), "unknown"), subject
             else:
-                yield "AWS_MATCH_UNKNOWN", _coverage_kind(kind), "unmapped"
+                reason = (
+                    "ambiguous"
+                    if entry.get("candidates")
+                    else ("unverified" if entry.get("via") else "unmapped")
+                )
+                yield ("AWS_MATCH_UNKNOWN", _coverage_kind(kind), reason), subject
 
 
 def record_coverage(
@@ -118,8 +122,11 @@ def record_coverage(
     ):
         target = f"{account}/{region}"
     counts = Counter(("INCOMPLETE", k, r) for k, r in _coverage_issues(snapshot))
+    subjects: dict[tuple, list] = defaultdict(list)
     if comparison:
-        counts.update(_unconfirmed(graph["nodes"], snapshot["coverage"], comparison))
+        for group, subject in _unconfirmed(graph["nodes"], snapshot["coverage"], comparison):
+            counts[group] += 1
+            subjects[group].append(subject)
     for (code, kind, reason), count in counts.items():
         graph["diagnostics"].append(
             {
@@ -129,6 +136,11 @@ def record_coverage(
                 "kind": kind,
                 "scope": prefix + kind,
                 "count": count,
+                **(
+                    {"issue_key": issue_key(ids)}
+                    if (ids := subjects.get((code, kind, reason)))
+                    else {}
+                ),
                 **({"target": target} if target else {}),
             }
         )

@@ -225,6 +225,13 @@
 }
 .dx-detail dd {
   margin: 0;
+  min-width: 0;
+}
+.dx-detail dd button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin: 2px 4px 2px 0;
 }
 .dx-actions {
   margin: 16px 0;

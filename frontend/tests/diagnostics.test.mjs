@@ -295,3 +295,191 @@ test("a missing reference record or different AI endpoints do not show a resolut
     ["解消"],
   );
 });
+
+test("unselected variable files and parameter owners remain unconfirmed", () => {
+  const tf = {
+    code: "TF_VARS_SKIPPED",
+    scope: "east",
+    file: "east/terraform.tfvars",
+  };
+  const broken = { ...base, metadata: { partial: true }, diagnostics: [tf] };
+  const valid = { ...base, metadata: { tf_vars_checked: { east: [tf.file] } } };
+  assert.deepEqual(diff(base, broken), ["未確認"]);
+  assert.deepEqual(diff(valid, broken), ["解消"]);
+  assert.deepEqual(
+    diff(valid, { ...broken, diagnostics: [{ code: tf.code }] }),
+    ["未確認"],
+  );
+  const fields = { Stage: { type: "String", required: true, choices: [] } };
+  const active = { ...base, cfn: { root: { ...base.cfn.root, fields } } };
+  const missing = {
+    ...active,
+    diagnostics: [
+      {
+        code: "PARAMETER_MISSING",
+        entity_id: "root@parameter/Stage",
+        source: { template: "root.yaml" },
+      },
+    ],
+  };
+  assert.deepEqual(diff(base, missing), ["未確認"]);
+  assert.deepEqual(diff({ ...base, cfn: {} }, missing), ["未確認"]);
+  assert.deepEqual(diff(active, missing), ["解消"]);
+  const [finding] = findings(missing);
+  assert.match(finding.label, /Stage/);
+  assert.match(finding.stackName, /Orders/);
+});
+
+test("a stopped investigation requires repeated checks of its original targets", () => {
+  const step = {
+    action: "inspect_source",
+    from: resource.id,
+    to: "B",
+    operation: "GetItem",
+    status: "skipped",
+    sites: [{ file: "f", line: 2 }],
+  };
+  const original = {
+    ...base,
+    ai_usage: { api_attempts: 1, provider: "openai" },
+    investigation: { reason: "error", plan: [step] },
+    diagnostics: [{ code: "INVESTIGATION_STOPPED", scope: "ValueError" }],
+  };
+  const retry = (changes) => ({
+    ...original,
+    investigation: { reason: "complete", plan: [{ ...step, ...changes }] },
+    diagnostics: [],
+  });
+  assert.deepEqual(diff(retry({}), original), ["未確認"]);
+  assert.deepEqual(diff(retry({ status: "checked", from: "A" }), original), [
+    "未確認",
+  ]);
+  assert.deepEqual(diff(retry({ status: "checked", to: "C" }), original), [
+    "未確認",
+  ]);
+  assert.deepEqual(diff(retry({ status: "checked" }), original), ["解消"]);
+});
+
+test("continued issues need the same module, AI conflict and reference identities", () => {
+  const broken = (scope) => ({
+    ...base,
+    metadata: { partial: true },
+    diagnostics: [
+      { code: "TF_VARS_SKIPPED", scope, file: scope + "/terraform.tfvars" },
+    ],
+  });
+  assert.deepEqual(diff(broken("east"), broken("west")), ["未確認", "未確認"]);
+  assert.deepEqual(diff(broken("east"), broken("east")), ["継続"]);
+  assert.ok(
+    findings(broken("east"))[0].search.includes("east/terraform.tfvars"),
+  );
+  const unknown = { ...base, diagnostics: [{ code: "TF_VARS_SKIPPED" }] };
+  assert.deepEqual(diff(unknown, unknown), ["未確認", "未確認"]);
+
+  const conflict = (id) => ({
+    ...base,
+    inferred: [{ from: resource.id, to: "B", conflict: id }],
+  });
+  assert.deepEqual(diff(conflict("x"), conflict("y")), ["未確認", "未確認"]);
+  assert.deepEqual(diff(conflict("x"), conflict("x")), ["継続"]);
+  const ref = (key) => ({
+    ...base,
+    diagnostics: [
+      {
+        code: "UNRESOLVED_REFERENCE",
+        entity_id: resource.id,
+        path: "/x",
+        issue_key: key,
+      },
+    ],
+  });
+  assert.deepEqual(diff(ref("x"), ref("y")), ["新規", "解消"]);
+  assert.deepEqual(diff(ref("x"), ref("x")), ["継続"]);
+  assert.deepEqual(diff(ref("x"), ref()), ["未確認", "未確認"]);
+});
+
+test("same kind and account with different unresolved AWS resources", () => {
+  const aws = (key) => ({
+    ...base,
+    nodes: { A: { ...resource, id: "A" }, B: { ...resource, id: "B" } },
+    diagnostics: [
+      { code: "AWS_MATCH_UNKNOWN", kind: resource.type, issue_key: key },
+    ],
+    comparison: ["A", "B"].map((node) => ({
+      node,
+      status: key === node ? "unknown" : "present",
+    })),
+    inventory: {
+      account: "111111111111",
+      region: "ap-northeast-1",
+      coverage: { [resource.type]: "complete" },
+    },
+  });
+  assert.deepEqual(diff(aws("A"), aws("A")), ["継続"]);
+  assert.deepEqual(diff(aws("A"), aws("B")), ["新規", "解消"]);
+  const anonymous = {
+    ...aws("B"),
+    diagnostics: [{ code: "AWS_MATCH_UNKNOWN", kind: resource.type }],
+  };
+  assert.deepEqual(diff(anonymous, anonymous), ["未確認", "未確認"]);
+});
+
+test("unsupported source file identities, filtered source search and localized groups", () => {
+  const source = (key) => ({
+    ...base,
+    application: {
+      repositories: [
+        {
+          id: "main",
+          languages: [{ total: 2, unsupported: 1 }],
+          unsupported_key: key,
+          issues: [
+            { file: "unit.test.ts", category: "excluded", reason: "テスト" },
+            {
+              file: key + ".go",
+              category: "unsupported",
+              reason: "未対応の言語・拡張子",
+            },
+          ],
+        },
+      ],
+    },
+  });
+  assert.deepEqual(diff(source("new"), source("old")), ["新規", "解消"]);
+  assert.deepEqual(diff(source("new"), source("new")), ["継続"]);
+  const [row] = findings(source("new"));
+  assert.equal(row.sourceIssues.length, 1);
+  assert.ok(row.search.includes("new.go"));
+  assert.ok(!row.search.includes("unit.test.ts"));
+  assert.ok(!groupKey(row, "cause").includes("SOURCE_UNSUPPORTED"));
+});
+
+test("stack and relation lookups must be repeated before clearing a collection failure", () => {
+  const kind = "AWS::CloudFormation::Stack";
+  const sample = (coverage, failed) => ({
+    ...base,
+    diagnostics: failed
+      ? [{ code: "INCOMPLETE", kind, scope: kind, reason: "partial" }]
+      : [],
+    inventory: {
+      account: "111111111111",
+      region: "ap-northeast-1",
+      coverage: { [kind]: "complete", ...coverage },
+    },
+  });
+  const initial = sample({ "stack:privateA": "partial" }, true);
+  assert.deepEqual(diff(initial, initial), ["継続"]);
+  assert.deepEqual(diff(sample({}), initial), ["未確認"]);
+  assert.deepEqual(
+    diff(sample({ "stack:privateB": "partial" }, true), initial),
+    ["未確認", "未確認"],
+  );
+  assert.deepEqual(diff(sample({ "stack:privateA": "complete" }), initial), [
+    "解消",
+  ]);
+  assert.deepEqual(
+    diff(sample({}), sample({ ["relations:" + kind]: "partial" }, true)),
+    ["未確認"],
+  );
+  assert.ok(!findings(initial)[0].search.includes("privatea"));
+});

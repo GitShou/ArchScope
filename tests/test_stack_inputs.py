@@ -1,8 +1,11 @@
+import asyncio
 import re
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
 from botocore.exceptions import ClientError
+from fastapi import Request
 from fastapi.testclient import TestClient
 
 from archscope.web import create_app
@@ -57,6 +60,74 @@ Resources:
     (root,) = client.get(f"/api/runs/{run}").json()["cfn"]
     factory.assert_not_called()
     return client, factory, sts, cfn, root, f"/api/runs/{run}/cfn/inputs"
+
+
+@pytest.mark.parametrize("operation", ["stacks", "inputs", "batch", "manual"])
+def test_disconnect_during_login_stops_only_that_request(
+    workspace, monkeypatch, profile_verification, operation
+):
+    client, factory, _sts, cfn, root, inputs = workspace
+    url, payload = {
+        "stacks": ("/api/cfn/stacks", TARGET),
+        "inputs": (inputs, {**TARGET, "root": root, "stack": "demo"}),
+        "batch": (inputs.replace("/inputs", "/batch"), {**TARGET, "stacks": ["demo"]}),
+        "manual": ("/api/aws/profile-check", TARGET),
+    }[operation]
+    started = Event()
+    disconnected = Event()
+
+    async def receive():
+        assert await asyncio.to_thread(started.wait, 3)
+        asyncio.get_running_loop().call_soon(disconnected.set)
+        return {"type": "http.disconnect"}
+
+    def login(*args, check, **kwargs):
+        started.set()
+        assert disconnected.wait(3)
+        # The CLI may complete just as the browser closes. Keep the check
+        # after the login to prevent a subsequent SDK session.
+        if operation == "manual":
+            check()
+        return True
+
+    with monkeypatch.context() as patch:
+        profile_verification.side_effect = login
+        patch.setattr(Request, "receive", property(lambda _: receive))
+        result = client.post(url, json=payload)
+        assert result.status_code == 409
+    factory.assert_not_called()
+    profile_verification.side_effect = None
+    cfn.list_stacks.return_value = {}
+    assert client.post("/api/cfn/stacks", json=TARGET).status_code == 200
+    factory.assert_called_once()
+
+
+def test_disconnect_during_batch_skips_following_calls(workspace, monkeypatch):
+    client, _, _sts, cfn, _, inputs = workspace
+    started = Event()
+    disconnected = Event()
+
+    async def receive():
+        assert await asyncio.to_thread(started.wait, 3)
+        asyncio.get_running_loop().call_soon(disconnected.set)
+        return {"type": "http.disconnect"}
+
+    def describe(**kwargs):
+        started.set()
+        assert disconnected.wait(3)
+        return {
+            "Stacks": [{"StackName": "demo", "StackId": "one", "StackStatus": "CREATE_COMPLETE"}]
+        }
+
+    cfn.describe_stacks.side_effect = describe
+    monkeypatch.setattr(Request, "receive", property(lambda _: receive))
+    result = client.post(
+        inputs.replace("/inputs", "/batch"), json={**TARGET, "stacks": ["demo", "other"]}
+    )
+    assert result.status_code == 409
+    cfn.describe_stacks.assert_called_once()
+    cfn.get_template_summary.assert_not_called()
+    cfn.list_stack_resources.assert_not_called()
 
 
 def test_stack_preview_and_local_reanalysis(workspace):

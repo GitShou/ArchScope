@@ -106,7 +106,7 @@ def check_runtime():
         if not asset.is_file() or not asset.stat().st_size:
             raise RuntimeError(f"UI asset unavailable: {name}")
     sdk = Session()
-    for service in {v[0] for v in SOURCES.values()} | {"sts", "bedrock-runtime"}:
+    for service in {v[0] for v in SOURCES.values()} | {"sts", "sso", "sso-oidc", "bedrock-runtime"}:
         sdk.get_service_model(service)
     for lang in (
         tree_sitter_php.language_php,

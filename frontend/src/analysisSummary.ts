@@ -59,6 +59,29 @@ export function sourceReports(g: Graph) {
       )
     : [];
 }
+export function sourceIssues(g: Graph, d: Diagnostic) {
+  const id =
+    d.repository ||
+    (d.code === "APPLICATION_INCOMPLETE"
+      ? d.scope
+      : g.metadata?.scope?.repository);
+  const issues = sourceReports(g).find((r) => r.id === id)?.issues ?? [];
+  return issues.filter((item) => {
+    if (typeof item?.reason !== "string" || typeof item.file !== "string")
+      return false;
+    const unsupported =
+      item.category === "unsupported" || item.reason === "未対応の言語・拡張子";
+    if (d.code === "SOURCE_UNSUPPORTED") return unsupported;
+    if (d.code === "APPLICATION_INCOMPLETE")
+      return (
+        !unsupported &&
+        (item.category === "failed" ||
+          item.category === "other" ||
+          /上限|失敗|不完全/.test(item.reason))
+      );
+    return item.file === (d.file || d.scope);
+  });
+}
 export function rawIssues(g: Graph) {
   const rows: Diagnostic[] = [...g.diagnostics];
   const refKey = (
@@ -73,7 +96,9 @@ export function rawIssues(g: Graph) {
       )
       .map((d) => refKey(d.entity_id || d.scope, d.path, d.source)),
   );
-  for (const ref of Object.values(g.references ?? {})) {
+  const linked = new Set(rows.flatMap((d) => d.ref_ids ?? []));
+  for (const [id, ref] of Object.entries(g.references ?? {})) {
+    if (linked.has(id)) continue;
     if (
       !ref ||
       typeof ref.source_entity !== "string" ||
@@ -101,7 +126,12 @@ export function rawIssues(g: Graph) {
   for (const repo of reports) {
     const count = repo.languages.reduce((n, r) => n + r.unsupported, 0);
     if (count)
-      rows.push({ repository: repo.id, code: "SOURCE_UNSUPPORTED", count });
+      rows.push({
+        repository: repo.id,
+        code: "SOURCE_UNSUPPORTED",
+        count,
+        ...(repo.unsupported_key ? { issue_key: repo.unsupported_key } : {}),
+      });
   }
   const conflicts = new Set<string>();
   for (const item of g.inferred ?? []) {

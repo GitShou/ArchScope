@@ -210,6 +210,7 @@ export function StackImport({
             nested,
             bindings: bindingsFor(names, bindings),
           },
+          owner.signal,
         );
         if (!owner.accept(data.preview_id)) return;
         // Only explicitly requested stacks had bindings in this fresh batch.
@@ -221,10 +222,16 @@ export function StackImport({
         setChecks({});
         show(data);
       } else {
-        const next = await request<Page>("cfn/stacks", "POST", {
-          ...target,
-          token: action === "more" ? page?.token : undefined,
-        });
+        const next = await request<Page>(
+          "cfn/stacks",
+          "POST",
+          {
+            ...target,
+            token: action === "more" ? page?.token : undefined,
+          },
+          owner.signal,
+        );
+        if (owner.signal.aborted) return;
         const merged = stackPage(
           action === "more" ? (page?.stacks ?? []) : [],
           next.stacks,
@@ -239,9 +246,10 @@ export function StackImport({
           );
       }
     } catch (e) {
-      warn(e instanceof Error ? e.message : String(e));
+      if (!owner.signal.aborted)
+        warn(e instanceof Error ? e.message : String(e));
     } finally {
-      wait(false);
+      if (!owner.signal.aborted) wait(false);
     }
   }
   if (!roots.length) return null;
@@ -274,7 +282,8 @@ export function StackImport({
       <summary>実スタックから取得</summary>
       <p>
         「AWS・AI 設定」の接続先を利用できます。一覧または設定の取得時だけ AWS
-        に接続します。
+        に接続します。指定したプロファイルの SSO
+        期限が切れている場合は、ブラウザーでの承認後に取得を続けます。
       </p>
       <fieldset disabled={!!busy}>
         {options.length > 1 && (

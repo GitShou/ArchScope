@@ -363,6 +363,11 @@ def investigate(data, opts, runtime, repo, progress):
         RecursionError,
     ) as exc:
         data["diagnostics"].append(
-            {"severity": "warning", "code": "INVESTIGATION_STOPPED", "scope": type(exc).__name__}
+            {
+                "severity": "warning",
+                "code": "INVESTIGATION_STOPPED",
+                "scope": type(exc).__name__,
+                **({"entity_id": opts.focus} if opts.focus in data["nodes"] else {}),
+            }
         )
         return finish("budget" if str(exc) == "budget" else "error")

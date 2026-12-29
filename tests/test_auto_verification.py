@@ -246,3 +246,102 @@ def test_saved_ai_keeps_only_explicit_cfn_overrides():
     options, runtime, invalid = projects.saved_run("p", settings, request, "unified")
     assert runtime.provider == "mock" and not invalid
     assert options.model_dump(exclude_unset=True)["cfn_inputs"] == overrides
+
+
+def test_manual_profile_check_does_not_launch_analysis_or_echo_credentials(
+    ui, profile_verification
+):
+    from archscope.aws_cli import ProfileError
+
+    url = "aws/profile-check"
+    with TestClient(ui.app, base_url="http://127.0.0.1:8765") as other:
+        assert other.post("/api/" + url, json=TARGET).status_code == 403
+    assert ui.post(API + url, json={**TARGET, "other": "PRIVATE"}).status_code == 422
+    profile_verification.assert_not_called()
+    for root in ["/api/", API]:
+        profile_verification.return_value = True
+        result = ui.post(root + url, json=TARGET).raise_for_status().json()
+        assert result["renewed"] and "SSO" in result["message"]
+        assert "team" not in str(result) and TARGET["account"] not in str(result)
+        assert profile_verification.call_args.args == ("team", TARGET["account"], TARGET["region"])
+    profile_verification.side_effect = ProfileError("cli_not_found")
+    result = ui.post(API + url, json=TARGET)
+    assert result.status_code == 422 and "AWS CLI v2" in result.json()["detail"]
+    cloud.collect.assert_not_called()
+
+
+def test_profile_check_only_for_live_execution_and_before_cached_inventory(
+    ui, profile_verification
+):
+    from archscope.aws_cli import ProfileError
+
+    opts = {**TARGET, "mode": "verify", "cache_minutes": 10}
+    ui.post(API + "preview", json=opts).raise_for_status()
+    ui.post(API + "runs", json={"mode": "local"}).raise_for_status()
+    profile_verification.assert_not_called()
+    for _ in range(2):
+        ui.post(API + "runs", json=opts).raise_for_status()
+    assert profile_verification.call_count == 2 and cloud.collect.call_count == 1
+    profile_verification.side_effect = ProfileError("account_mismatch")
+    run = ui.post(API + "runs", json=opts).raise_for_status().json()
+    data = ui.get(API + "runs/" + str(run["id"])).raise_for_status().json()
+    assert data["metadata"]["partial"] and "inventory" not in data
+    assert data["diagnostics"][-1]["reason"] == "account_mismatch"
+    assert "inventory" not in data["targets"][0]
+    assert cloud.collect.call_count == 1
+
+
+def test_preflight_saved_target_and_stack_read(ui, profile_verification):
+    from archscope.aws_cli import ProfileError
+
+    payload = prepare(ui)
+    profile_verification.assert_not_called()
+    profile_verification.side_effect = ProfileError("sso_failed")
+    result = ui.post(API + "runs", json=payload).raise_for_status().json()
+    assert profile_verification.call_args.args == ("team", TARGET["account"], TARGET["region"])
+    data = ui.get(API + "runs/" + str(result["id"])).raise_for_status().json()
+    assert "SSO" in data["diagnostics"][-1]["scope"]
+    assert data["metadata"]["partial"]
+    result = ui.post(API + "cfn/stacks", json=TARGET)
+    assert result.status_code == 422 and "SSO" in result.json()["detail"]
+    assert profile_verification.call_count == 2
+    cloud.collect.assert_not_called()
+
+
+def test_aws_failed_target_is_isolated_after_cli_check(ui, profile_verification):
+    from archscope.aws_cli import ProfileError
+
+    profile_verification.side_effect = [ProfileError("connection"), False]
+    opts = {**TARGET, "mode": "verify", "additional": [SECOND]}
+    result = ui.post(API + "runs", json=opts).raise_for_status().json()
+    data = ui.get(API + "runs/" + str(result["id"])).raise_for_status().json()
+    assert data["metadata"]["partial"]
+    assert "inventory" not in data["targets"][0] and data["targets"][1]["inventory"]
+    assert [c.args[0] for c in profile_verification.call_args_list] == ["team", "second"]
+    assert [c.args[2] for c in cloud.collect.call_args_list] == ["second"]
+
+
+def test_changed_settings_prevent_sso_for_obsolete_profile(profile_verification):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from archscope.profile_check import preflight
+
+    checks = []
+
+    def validate():
+        checks.append(True)
+        if len(checks) > 1:
+            raise HTTPException(409, "changed settings")
+
+    def expired(*_args, stage, **_kwargs):
+        stage("STS")
+        stage("SSO")
+        pytest.fail("stale login")
+
+    progress = SimpleNamespace(check=lambda: None, check_selection=validate)
+    profile_verification.side_effect = expired
+    with pytest.raises(HTTPException) as error:
+        preflight(SimpleNamespace(**TARGET), progress)
+    assert error.value.status_code == 409 and progress.stage == "STS"

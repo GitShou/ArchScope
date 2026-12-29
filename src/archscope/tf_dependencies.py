@@ -113,7 +113,7 @@ def shape(expr):
     return None
 
 
-def var_shapes(folder, result, module):
+def var_shapes(base, sid, folder, result, module):
     values = {}
     paths = [
         folder / "terraform.tfvars",
@@ -124,13 +124,23 @@ def var_shapes(folder, result, module):
         ),
     ]
     for path in paths:
+        relative = path.relative_to(base).as_posix()
+        reason = "read_error"
         try:
+            if path.is_symlink():
+                reason = "link"
+                raise ValueError
             if not path.exists():
                 continue
-            if path.is_symlink() or not path.is_file() or path.stat().st_size > 4194304:
+            if not path.is_file():
                 raise ValueError
+            if path.stat().st_size > 4194304:
+                reason = "size"
+                raise ValueError
+            reason = "encoding"
             text = path.read_text(encoding="utf-8-sig")
-            if path.suffix == ".json":
+            reason = "invalid_tfvars"
+            if path.suffix.lower() == ".json":
                 obj = json.loads(text)
                 if not isinstance(obj, dict):
                     raise ValueError
@@ -155,11 +165,22 @@ def var_shapes(folder, result, module):
                         raise ValueError
         except InterruptedError:
             raise
-        except (LarkError, ValueError, OSError, RecursionError):
-            result["diagnostics"].append({"code": "TF_VARS_SKIPPED", "severity": "warning"})
+        except (LarkError, ValueError, OSError, RecursionError) as exc:
+            result["diagnostics"].append(
+                {
+                    "code": "TF_VARS_SKIPPED",
+                    "severity": "warning",
+                    "scope": sid,
+                    "file": relative,
+                    "reason": "read_error" if isinstance(exc, OSError) else reason,
+                }
+            )
             result["metadata"]["partial"] = True
             module.invalid_variables = True
             return {}
+        # Only file identities belong in history. Never store a variable value.
+        checks = result["metadata"].setdefault("tf_vars_checked", {})
+        checks.setdefault(sid, []).append(relative)
     return values
 
 
@@ -192,7 +213,7 @@ def supplement(base: Path, graph, result) -> None:
         if not folder.is_relative_to(base):
             continue
         module = modules[sid] = Module()
-        variables = var_shapes(folder, result, module) if "/" not in sid else {}
+        variables = var_shapes(base, sid, folder, result, module) if "/" not in sid else {}
         for path in sorted(folder.glob("*.tf")):
             if (
                 path.is_symlink()
@@ -228,7 +249,12 @@ def supplement(base: Path, graph, result) -> None:
                 raise
             except (LarkError, ValueError, OSError, RecursionError):
                 result["diagnostics"].append(
-                    {"code": "TF_DEPENDENCY_SKIPPED", "scope": rel, "severity": "warning"}
+                    {
+                        "code": "TF_DEPENDENCY_SKIPPED",
+                        "scope": rel,
+                        "file": rel,
+                        "severity": "warning",
+                    }
                 )
                 result["metadata"]["partial"] = True
     analysis = Analysis(modules, result)

@@ -18,9 +18,9 @@ type Comparison = {
   earlier?: Graph;
   error?: boolean;
 };
-export function useDiagnosticHistory(runs: Run[], id: number) {
+export function useDiagnosticHistory(runs: Run[], id: number, initialBase = 0) {
   const prior = runs.filter((r) => r.id < id);
-  const [base, setBase] = useState(0);
+  const [base, setBase] = useState(initialBase);
   const [comparison, set] = useState<Comparison>();
   const earlier = base ? prior.find((r) => r.id < base)?.id : undefined;
   useEffect(() => {
@@ -89,7 +89,7 @@ export function DiagnosticFilters({
           onChange={(e) => update({ ...filter, query: e.target.value })}
         />
         {values.map(({ k, options }) =>
-          !options.length ? null : (
+          !options.length && !filter[k] ? null : (
             <select
               key={k}
               aria-label={fields[k]}
@@ -97,6 +97,9 @@ export function DiagnosticFilters({
               onChange={(e) => update({ ...filter, [k]: e.target.value })}
             >
               <option value="">{fields[k]} ・ すべて</option>
+              {filter[k] && !options.includes(filter[k]) && (
+                <option value={filter[k]}>{filter[k]}（該当なし）</option>
+              )}
               {options.map((v) => (
                 <option key={v} value={v}>
                   {v}

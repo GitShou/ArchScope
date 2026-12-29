@@ -46,6 +46,28 @@ function List({ items, title }: { items: string[]; title: string }) {
   ) : null;
 }
 
+export function SourceOmissions({ repo }: { repo: SourceRepo }) {
+  if (!repo.issue_counts)
+    return repo.issues.length >= 100 ? (
+      <p>この履歴には指摘の先頭100件までが記録されています。</p>
+    ) : null;
+  const omitted: string[] = [];
+  for (const [category, label] of [
+    ["failed", "失敗"],
+    ["unsupported", "未対応"],
+    ["excluded", "除外"],
+    ["other", "その他"],
+  ]) {
+    const count =
+      (repo.issue_counts[category] ?? 0) -
+      repo.issues.filter((row) => row?.category === category).length;
+    if (count > 0) omitted.push(label + " " + count + " 件");
+  }
+  return omitted.length ? (
+    <p>ファイル名の記録を省略　{omitted.join(" ・ ")}</p>
+  ) : null;
+}
+
 function Issues({ repo }: { repo: SourceRepo }) {
   const reasons = new Map<string, string[]>();
   for (const { reason, file } of repo.issues) {
@@ -55,9 +77,7 @@ function Issues({ repo }: { repo: SourceRepo }) {
   return (
     <div className="source-issues">
       <b>{repo.id}</b>
-      {repo.issues.length >= 100 && (
-        <p>理由別のファイル名は先頭100件を表示しています。</p>
-      )}
+      <SourceOmissions repo={repo} />
       {repo.technologies.length > 0 && (
         <span>{repo.technologies.join(" ・ ")}</span>
       )}

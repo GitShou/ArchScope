@@ -24,6 +24,7 @@ from .connections import (
 from .investigate import Progress, intent, investigate
 from .investigation_models import configure_switch, model_schedule
 from .limits import inventory
+from .profile_check import ProfileError, preflight, profile_failure
 from .providers import record, select
 from .reconciliation import (
     failed_target,
@@ -282,13 +283,16 @@ def execute(data, opts, runtime, repo=None, progress=None, *, keep_partial=False
             allowance = remaining // (len(targets) - index)
             scope = f"{target.account}/{target.region}"
             try:
+                preflight(target, progress)
                 snap = inventory(
                     partial(collect, progress=progress), opts, target, allowance, progress
                 )
             except InterruptedError:
                 raise
-            except (ValueError, OSError, *ERRORS) as exc:
+            except (ProfileError, ValueError, OSError, *ERRORS) as exc:
                 if len(targets) == 1 and not keep_partial:
+                    if isinstance(exc, ProfileError):
+                        raise profile_failure(exc) from None
                     if account_mismatch(exc):
                         raise HTTPException(
                             422, "AWSアカウントが認証先と一致しません。照会を中止しました"
@@ -301,7 +305,10 @@ def execute(data, opts, runtime, repo=None, progress=None, *, keep_partial=False
                     data["metadata"]["partial"] = True
                     reason = "アカウント不一致" if account_mismatch(exc) else "認証または接続失敗"
                     detail += f"（未取得・{reason}）"
-                data["diagnostics"].append(failed_target(scope, detail, exc))
+                failure = failed_target(scope, detail, exc)
+                if isinstance(exc, ProfileError):
+                    failure.update(scope=f"{scope}（未取得・{exc}）", reason=exc.code)
+                data["diagnostics"].append(failure)
                 results.append(
                     {
                         "account": target.account,

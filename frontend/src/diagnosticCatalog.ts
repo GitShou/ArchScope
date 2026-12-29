@@ -67,8 +67,27 @@ export const diagnosticRules: Record<string, Rule> = {
     limit,
     "重要",
   ],
-  TF_VARS_SKIPPED: ["Terraform の変数ファイルを読み取れません", setup],
-  TF_DEPENDENCY_SKIPPED: ["Terraform の依存関係を一部解析できません", source],
+  TF_MODULE_UNREACHABLE: [
+    "モジュールの循環参照で解析できない範囲があります",
+    [
+      "入力を確認",
+      source[1],
+      "参照元と子モジュールの source を確認し、循環を解消してから全体を再解析してください。",
+    ],
+    "重要",
+  ],
+  TF_VARS_SKIPPED: ["Terraform の変数ファイルを読み取れません", source, "重要"],
+  TERRAFORM_MODULE_UNAVAILABLE: [
+    "ローカルモジュールを読み取れません",
+    source,
+    "重要",
+  ],
+  TERRAFORM_MODULE_PATH: ["モジュールのパスを確認できません", source, "重要"],
+  TF_DEPENDENCY_SKIPPED: [
+    "Terraform の依存関係を一部解析できません",
+    source,
+    "重要",
+  ],
   TF_EXPRESSION_UNRESOLVED: ["Terraform の式を評価できません", setup],
   UNSUPPORTED_RESOURCE_TYPE: [
     "リソース種別が関係解析の対象外です",
@@ -106,7 +125,14 @@ export const diagnosticRules: Record<string, Rule> = {
   ENDPOINT_INCOMPLETE: ["エンドポイントの解析が不完全です", source],
   AWS_TARGET_FAILED: ["AWS の取得に失敗しました", cloud, "重要"],
   INCOMPLETE: ["AWS の取得範囲が不完全です", cloud],
-  AWS_COVERAGE_MISSING: ["照合に必要な種別の取得記録がありません", cloud],
+  AWS_COVERAGE_MISSING: [
+    "照合に必要な種別が未収集です",
+    [
+      "取得範囲を確認",
+      cloud[1],
+      "AWS 照合でこの種別の取得範囲を確認してください。未収集の種別は、取得したリソースが0件の場合と区別します。",
+    ],
+  ],
   AWS_MATCH_UNKNOWN: [
     "実リソースとの対応が未確定です",
     [
@@ -124,7 +150,22 @@ export const diagnosticRules: Record<string, Rule> = {
   REVIEW_LIMIT: ["推定候補の確認上限に達しました", limit],
   AI_CONFLICT: ["推定候補が競合しています", ai, "情報"],
 };
-const reasons: Record<string, [string, Advice?]> = {
+const expansion: Advice = [
+  "入力を確認",
+  "個別のインスタンスと接続の一部を確定できません。",
+  "count、for_each や動的ブロックの反復対象と要素の型を確認してください。",
+];
+const expression: Advice = [
+  "入力を確認",
+  relation[1],
+  "式の演算子、参照している値の型、条件分岐の両側を確認してください。",
+];
+const indexAdvice: Advice = [
+  "入力を確認",
+  relation[1],
+  "参照先のリストの長さと添字、マップのキー、展開後のインスタンスを確認してください。",
+];
+export const reasons: Record<string, [string, Advice?]> = {
   size: ["ファイル容量の上限を超えています", limit],
   link: [
     "リンク先は安全のため読み取りません",
@@ -143,6 +184,18 @@ const reasons: Record<string, [string, Advice?]> = {
     ],
   ],
   read_error: ["ファイルを読み取れません"],
+  invalid_template: [
+    "テンプレートの構文や Resources の定義を確認してください",
+    source,
+  ],
+  invalid_tfvars: [
+    "変数ファイルの形式が不正です",
+    [
+      "入力を確認",
+      source[1],
+      "ファイルの拡張子と変数の代入式、JSON の構文を確認してください。",
+    ],
+  ],
   TemplateError: ["テンプレートの形式を確認してください"],
   missing_variable: ["変数の値が未指定です", setup],
   cycle: [
@@ -156,7 +209,57 @@ const reasons: Record<string, [string, Advice?]> = {
   unsupported_function: ["未対応の関数です", unsupported],
   expansion_limit: ["展開数の上限に達しました", limit],
   evaluation_limit: ["評価回数の上限に達しました", limit],
-  invalid_iterator: ["反復対象を特定できません", setup],
+  missing_local: ["ローカル値が定義されていません", relation],
+  missing_output: ["モジュールの出力が見つかりません", relation],
+  missing_resource: ["参照先のリソース定義が見つかりません", relation],
+  module_unavailable: ["モジュールを読み取れません", source],
+  sensitive_variable: [
+    "機密変数の値を解析から除外しました",
+    [
+      "機密情報の保護",
+      relation[1],
+      "秘密値は入力せず、参照先を手動で確認し、必要な関係だけを図に補ってください。",
+    ],
+  ],
+  invalid_index: ["添字が範囲外、またはキーが存在しません", indexAdvice],
+  missing_index: ["複数の要素から参照先が選ばれていません", indexAdvice],
+  unknown_index: ["添字を確定できません", indexAdvice],
+  unknown_key: ["キーを確定できません", indexAdvice],
+  unknown_count: [
+    "count の値が不正です",
+    [
+      "入力を確認",
+      expansion[1],
+      "count が 0 以上の整数になるか、条件式と型変換を確認してください。",
+    ],
+  ],
+  conflicting_iteration: [
+    "count と for_each が同時に指定されています",
+    [
+      "入力を確認",
+      expansion[1],
+      "同じブロックで使用する反復方法を一つにしてください。",
+    ],
+  ],
+  unknown_collection: ["反復対象の型または要素が不明です", expansion],
+  unresolved_instances: ["個々のインスタンスを確定できません", expansion],
+  invalid_expression: ["式を評価できません", expression],
+  unresolved_operand: ["演算に必要な値を確定できません", expression],
+  unresolved_interpolation: [
+    "文字列に埋め込まれた値を確定できません",
+    expression,
+  ],
+  unresolved_symbol: [
+    "識別子の参照先を解決できません",
+    [
+      "参照を確認",
+      relation[1],
+      "識別子の綴り、名前空間、定義されているモジュールを確認してください。",
+    ],
+  ],
+  unknown_condition: ["条件式の結果が不明です", expression],
+  unsupported_expression: ["未対応の式です", unsupported],
+  invalid_iterator: ["反復対象を特定できません", expansion],
   account_mismatch: [
     "想定した AWS アカウントと一致しません",
     [
@@ -165,6 +268,49 @@ const reasons: Record<string, [string, Advice?]> = {
       "設定したアカウントとプロファイルの認証先を確認してください。",
     ],
   ],
+  cli_not_found: [
+    "AWS CLI v2 が見つかりません",
+    [
+      "設定を確認",
+      cloud[1],
+      "この PC に AWS CLI v2 があるかと PATH を確認し、ArchScope を起動し直してください。",
+    ],
+  ],
+  cli_failed: [
+    "AWS CLI を実行できません",
+    [
+      "設定を確認",
+      cloud[1],
+      "この PC の AWS CLI v2 の実行権限とインストール状態を確認してください。",
+    ],
+  ],
+  profile_not_found: [
+    "この PC に指定のプロファイルがありません",
+    [
+      "設定を確認",
+      cloud[1],
+      "この PC の AWS CLI に登録されたプロファイル名を確認し、設定を修正してください。",
+    ],
+  ],
+  sso_failed: [
+    "SSO ログインが完了しませんでした",
+    [
+      "再試行",
+      cloud[1],
+      "AWS・AI 設定の「AWS 接続を確認」を押し、ブラウザーで指定したアカウントの認証を完了してください。",
+    ],
+  ],
+  sso_required: ["SSO ログイン後の再確認に失敗しました", cloud],
+  timeout: [
+    "AWS 認証の待ち時間を超えました",
+    [
+      "再試行",
+      cloud[1],
+      "認証画面とネットワークを確認し、「AWS 接続を確認」でやり直してください。",
+    ],
+  ],
+  invalid_target: ["AWS の確認先が不正です", cloud],
+  sts_failed: ["STS で認証先を確認できません", cloud],
   permission_denied: [
     "読み取り権限が不足しています",
     [
@@ -179,7 +325,14 @@ const reasons: Record<string, [string, Advice?]> = {
   ],
   api_limit: ["API 呼び出しの上限に達しました"],
   invalid_response: ["応答を読み取れません"],
-  connection: ["接続を確認してください"],
+  connection: [
+    "AWS に接続できません",
+    [
+      "接続を確認",
+      cloud[1],
+      "この PC のネットワーク、プロキシ、証明書の設定を確認してください。",
+    ],
+  ],
   api_error: ["API の呼び出しに失敗しました"],
   partial: ["一部のデータを取得できません"],
   scope_mismatch: ["対象の範囲が一致しません"],
@@ -195,7 +348,12 @@ function lookup<T>(items: Record<string, T>, key?: string) {
 export function explain(d: Diagnostic) {
   const code = d.code.replace(/^NESTED_/, "");
   const rule = lookup(diagnosticRules, code);
-  const reason = lookup(reasons, d.reason);
+  const reason =
+    code === "TF_MODULE_UNREACHABLE"
+      ? undefined
+      : code === "REFERENCE_UNRESOLVED" && d.reason === "unknown"
+        ? (["参照先の情報が不足しています"] as [string])
+        : lookup(reasons, d.reason);
   const fallback = code.includes("LIMIT")
     ? limit
     : /UNSUPPORTED|REMOTE_MODULE/.test(code)

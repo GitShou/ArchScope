@@ -1,6 +1,6 @@
 # Windows ポータブル版の使い方
 
-[Windows x64 用 ZIP（0.1.14）](../releases/windows/ArchScope-Portable-0.1.14-win-x64.zip) · [SHA-256](../releases/windows/SHA256SUMS.txt) · [操作ガイド](ArchScope-Guide.html)
+[Windows x64 用 ZIP（0.1.15）](../releases/windows/ArchScope-Portable-0.1.15-win-x64.zip) · [SHA-256](../releases/windows/SHA256SUMS.txt) · [操作ガイド](ArchScope-Guide.html)
 
 ## 初めて起動する
 
@@ -11,6 +11,8 @@
 5. 作業中は起動元のコンソールを開いたままにする。終了するときは作業を保存してコンソールで Ctrl+C を押す。ブラウザーのタブを閉じても本体は動作を続ける。
 
 セットアップや管理者権限、利用者側での Python・Node.js の導入は不要。外部の Git、AWS、AI を使う場合は必要なツール、認証、接続設定を別途用意する。[ソース版](../README.md#windows-start)は従来どおり別に利用できる。
+
+AWS と照合する場合は利用先の PC に AWS CLI v2 を別途用意し、同じ Windows ユーザーでプロファイルを設定する。アプリの更新だけでは認証環境は移らない。「AWS 接続を確認」を押し、対象アカウントとの一致を確認できてから照合を実行する。[保存時の確認とトラブル対処](08-priority-s.md#aws-profile-check)
 
 ### 最初のフォルダーを登録する
 
@@ -51,7 +53,7 @@ CLI の例は `.\ArchScope.exe --cli generate --repo C:\work\example --output C:
 ZIP のあるフォルダーで次のコマンドを実行する。配布物と同じ場所にある SHA-256 は転送ミスを検出するために使う。発行元の身元を確認するには信頼できる経路で受け取った値と照合する。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\ArchScope-Portable-0.1.14-win-x64.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\ArchScope-Portable-0.1.15-win-x64.zip
 ```
 
 展開した `ArchScope.exe` のあるフォルダーでは次を実行できる。通常起動時も同梱ファイルを検査する。利用者の `data` は照合対象に含めない。
@@ -78,11 +80,17 @@ Windows x64 で Python 3.12 と uv を用意し、[画面をビルド](07-develo
 ```powershell
 $env:UV_PROJECT_ENVIRONMENT = Join-Path (Get-Location) "dist\venv"
 uv sync --frozen --no-dev --group distribution --python 3.12
-$package = .\dist\venv\Scripts\python.exe -B tools/build_windows.py --version 0.1.14 | Select-Object -Last 1
+$package = .\dist\venv\Scripts\python.exe -B tools/build_windows.py --version 0.1.15 | Select-Object -Last 1
 .\dist\venv\Scripts\python.exe -B tools/verify_windows.py $package
 ```
 
 [ビルド](../tools/build_windows.py)の最終行は生成した ZIP のパス。[配布試験](../tools/verify_windows.py)はビルドした信頼済みの ZIP を一時ユーザー領域で展開し、子プロセスの PATH を System32 に限定する。配布用 ZIP と `SHA256SUMS.txt` だけを `releases/windows/` に格納する。署名、依存ライブラリ、解析器、アイコン、フォントの再配布条件は[既存資産の留意点](01-reuse.md)も参照する。
+
+## 0.1.15 の検証記録
+
+2026年12月29日、Windows 11 x64 で[診断と AWS 設定の確認](10-benchmarks.md#checks-diagnostics-015)を検証。署名なしの ZIP は 58,860,720 バイト、マニフェストを含む 2,908 項目。ZIP の SHA-256 は `f1dfdc3b8c6ee59653740e8ae64cd4a9fc0333f908486edb3041f20486f77927`。全項目を照合し、同梱した画面と操作ガイドの原本一致を確認した。
+
+ZIP 内の画面で診断・保存前の検証・図の編集を確認した。隔離した EXE で、AWS CLI 未導入の場合と、ユーザー別に導入した AWS CLI v2 で指定プロファイルを見つけられない場合を区別できた。ローカル解析、設計書の出力、移動後の履歴と注釈、MCP、破損した資産の拒否も確認。別の PC の実環境での試験は未実施。
 
 ## 0.1.14 の検証記録
 

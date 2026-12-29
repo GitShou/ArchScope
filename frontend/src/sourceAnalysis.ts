@@ -11,7 +11,13 @@ export type SourceRepo = {
   id: string;
   technologies: string[];
   languages: Language[];
-  issues: { file: string; reason: string }[];
+  issues: {
+    file: string;
+    reason: string;
+    category?: "unsupported" | "failed" | "excluded" | "other";
+  }[];
+  issue_counts?: Record<string, number>;
+  unsupported_key?: string;
   no_connections: number;
 };
 

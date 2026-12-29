@@ -1,6 +1,11 @@
 import { sourceReports } from "./analysisSummary";
 import type { Graph } from "./model";
-import { findings, type Finding, targetKey } from "./diagnostics";
+import {
+  findings,
+  type Finding,
+  targetKey,
+  investigationSteps,
+} from "./diagnostics";
 
 export type Difference = "" | "新規" | "継続" | "解消" | "未確認" | "再発";
 export type Entry = Finding & {
@@ -50,6 +55,14 @@ function comparisonScope(g: Graph) {
   return scopes;
 }
 
+// Completion of a different investigation (or a plan that was only
+// proposed to the model but not checked) cannot clear a previous failure.
+function recheckedInvestigation(g: Graph, other: Graph) {
+  const checked = new Set(investigationSteps(g, true));
+  const previous = investigationSteps(other);
+  return previous.length > 0 && previous.every((step) => checked.has(step));
+}
+
 function scope(g: Graph, other: Graph, rows: Finding[]) {
   const repos = new Set([
     ...(g.metadata?.repositories ?? []),
@@ -66,6 +79,7 @@ function scope(g: Graph, other: Graph, rows: Finding[]) {
     ).map((t) => [targetKey(t), t.inventory]),
   );
   const stacks = new Set(Object.values(g.nodes).map((n) => n.stack_id));
+  const templates = new Set(g.metadata?.templates ?? []);
   const paths = new Set<string>();
   for (const n of Object.values(g.nodes)) {
     const file = n.source?.template;
@@ -98,17 +112,47 @@ function scope(g: Graph, other: Graph, rows: Finding[]) {
       .flatMap((step) => [step.from, step.to]),
     ...(g.inferred ?? []).flatMap((row) => [row.from, row.to]),
   ]);
+  const unidentified = new Set(
+    rows.filter((x) => !x.identified).map((x) => x.family),
+  );
   const coverage = comparisonScope(g);
   const priorCoverage = comparisonScope(other);
   return (x: Finding) => {
     if (
       !checked ||
+      unidentified.has(x.family) ||
       (x.repo && !repos.has(x.repo)) ||
       (x.node && !active.has(x.node))
     )
       return false;
+    if (x.parameter) {
+      const rootId = x.stack.split("/")[0];
+      const root = g.cfn?.[rootId];
+      const schema = x.stack === rootId ? root : root?.children?.[x.stack];
+      return (
+        !!schema?.fields &&
+        Object.hasOwn(schema.fields, x.parameter) &&
+        (!x.d.source?.template || schema.file === x.d.source.template)
+      );
+    }
+    if (x.d.code.endsWith("PARAMETER_MISSING")) return false;
+    if (x.d.code === "TF_VARS_SKIPPED") {
+      const { scope: stack, file } = x.d;
+      return !!(
+        stack &&
+        file &&
+        g.metadata?.tf_vars_checked?.[stack]?.includes(file)
+      );
+    }
+    if (["TF_MODULE_UNREACHABLE", "TF_DEPENDENCY_SKIPPED"].includes(x.d.code)) {
+      const file = x.d.file || x.d.scope;
+      const prefix = g.metadata?.repositories && x.repo ? x.repo + "/" : "";
+      return !!file && templates.has(prefix + file);
+    }
     if (x.area === "AWS 照合") {
       const inv = aws.get(x.target);
+      if (x.missing?.length)
+        return x.missing.every((key) => inv?.coverage?.[key] === "complete");
       if (!inv || (x.kind && inv.coverage?.[x.kind] !== "complete"))
         return false;
       if (!["AWS_MATCH_UNKNOWN", "AWS_COVERAGE_MISSING"].includes(x.d.code))
@@ -116,12 +160,11 @@ function scope(g: Graph, other: Graph, rows: Finding[]) {
       const key = JSON.stringify([x.target, x.kind]);
       const a = priorCoverage.get(key),
         b = coverage.get(key);
-      return (
-        !!a &&
-        !!b &&
-        a.size === b.size &&
-        [...a.keys()].every((id) => b.get(id) === true)
-      );
+      // Only compare the affected subjects. A different unresolved object
+      // of the same type does not invalidate a confirmed result for this one.
+      if (!a || !b) return false;
+      const unknown = [...a].filter(([, known]) => !known);
+      return unknown.length > 0 && unknown.every(([id]) => b.get(id) === true);
     }
     if (x.area === "AI 推定") {
       // A fresh pass through one endpoint does not establish resolution
@@ -150,8 +193,11 @@ function scope(g: Graph, other: Graph, rows: Finding[]) {
         return false;
       if (!!g.investigation !== !!other.investigation) return false;
       if (x.node && !aiNodes.has(x.node)) return false;
+      if (x.d.code === "INVESTIGATION_STOPPED")
+        return recheckedInvestigation(g, other);
       return !g.investigation || g.investigation.reason === "complete";
     }
+    if (!x.identified) return false;
     if (x.area === "ソース解析")
       return sourceReports(g).some((r) => !x.repo || r.id === x.repo);
     if (x.d.code === "IAC_FILE_SKIPPED")
@@ -186,15 +232,19 @@ export function compareFindings(
     }));
   const old = findings(previous);
   const older = new Set(
-    earlier ? findings(earlier).map((x) => x.identity) : [],
+    earlier
+      ? findings(earlier)
+          .filter((x) => x.identified)
+          .map((x) => x.identity)
+      : [],
   );
   const counts = new Map<string, number>();
   for (const x of old)
-    counts.set(x.identity, (counts.get(x.identity) ?? 0) + 1);
+    if (x.identified) counts.set(x.identity, (counts.get(x.identity) ?? 0) + 1);
   const now = scope(g, previous, items),
     then = scope(previous, g, old);
   for (const x of items) {
-    const n = counts.get(x.identity) ?? 0;
+    const n = x.identified ? (counts.get(x.identity) ?? 0) : 0;
     const change = n
       ? "継続"
       : !then(x)
@@ -206,7 +256,7 @@ export function compareFindings(
     result.push({ ...x, change, past: false, key: "now-" + x.index });
   }
   for (const x of old) {
-    const n = counts.get(x.identity) ?? 0;
+    const n = x.identified ? (counts.get(x.identity) ?? 0) : 1;
     if (!n) continue;
     counts.set(x.identity, n - 1);
     result.push({
@@ -278,10 +328,7 @@ export function filterFindings(rows: Entry[], f: Filters) {
 export function groupKey(r: Entry, mode: string) {
   if (mode === "service") return r.service || "サービス未特定";
   if (mode === "stack") return r.stackName || "スタック未特定";
-  if (mode === "cause")
-    return [r.title, r.reason || r.d.reason || r.d.code]
-      .filter(Boolean)
-      .join(" ・ ");
+  if (mode === "cause") return [r.title, r.reason].filter(Boolean).join(" ・ ");
   return "";
 }
 

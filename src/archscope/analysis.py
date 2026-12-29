@@ -8,7 +8,7 @@ import yaml
 from .adapters import ANALYSIS_ERRORS, parse
 from .data_paths import overlaps_package
 from .discover import discover, file_skipped, root_id
-from .input_files import IAC_EXTENSIONS
+from .input_files import iac_candidate
 
 
 def analyze_project(
@@ -78,7 +78,7 @@ def _snapshot_issues(inventory, *, tf_modules: set[Path] | None = None) -> list[
             )
         )
         if tf_modules is None:
-            relevant = path.suffix.lower() in IAC_EXTENSIONS or tf_vars
+            relevant = iac_candidate(path) or tf_vars
         else:
             relevant = path.parent in tf_modules and (path.suffix.lower() == ".tf" or tf_vars)
         if relevant:
@@ -246,6 +246,8 @@ def _analyze_single(base, settings, *, preview=False):
             discovery_issues.append({**issue, "repository": scope[1]})
     warnings.extend(discovery_issues)
     result["_applications"] = [unit]
+    if "roots" not in settings and found["non_templates"]:
+        result["metadata"]["non_templates"] = {scope[1]: found["non_templates"]}
     result["metadata"]["iac_coverage"] = [
         _iac_coverage(scope[1], settings, roots, set(result["metadata"]["roots"]), discovery_issues)
     ]

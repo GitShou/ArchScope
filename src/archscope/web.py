@@ -35,6 +35,7 @@ from .connections import (
     environment,
     valid_profile,
 )
+from .discover import lost_template
 from .frontend import ensure_ui
 from .graph_facts import facts
 from .investigate import Progress
@@ -69,6 +70,10 @@ class Annotation(BaseModel):
 def compare(before, after):
     if any(g["metadata"].get("partial") for g in (before, after)):
         raise HTTPException(409, "部分解析を含むため比較できません")
+    if lost_template(before["metadata"], after["metadata"]) or lost_template(
+        after["metadata"], before["metadata"]
+    ):
+        raise HTTPException(409, "以前の構成ファイルを認識できません。形式と解析範囲を確認してください")
     left, right = facts(before), facts(after)
     return [
         {
@@ -118,7 +123,7 @@ def create_app(
     launcher=False,
     allow_external=False,
 ):
-    from . import diagram_mcp
+    from . import diagram_mcp, profile_check
 
     env = environment(deployment)
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
@@ -387,6 +392,7 @@ def create_app(
             status_code=422,
         )
 
+    profile_check.register(app)
     if launcher:
         return app
 
@@ -653,8 +659,10 @@ def create_app(
         return saved().get("limit", MAX_API_CALLS)
 
     @app.post("/api/cfn/stacks")
-    def list_stacks(target: StackPage):
-        return stack_page(target, stack_limit(target))
+    async def list_stacks(target: StackPage, request: Request):
+        return await profile_check.until_disconnect(
+            request, lambda pending: stack_page(target, stack_limit(target), pending)
+        )
 
     stack_previews = StackPreviews()
 
@@ -667,16 +675,20 @@ def create_app(
             return {}
 
     @app.post("/api/runs/{run_id}/cfn/batch")
-    def import_stacks(run_id: int, target: StackBatch):
-        roots = read(run_id).get("cfn", {})
-        return batch_inputs(
-            target,
-            roots,
-            stack_limit(target),
-            refresh_stack_templates,
-            stack_previews,
-            run_id,
-        )
+    async def import_stacks(run_id: int, target: StackBatch, request: Request):
+        def fetch(pending):
+            roots = read(run_id).get("cfn", {})
+            return batch_inputs(
+                target,
+                roots,
+                stack_limit(target),
+                refresh_stack_templates,
+                stack_previews,
+                run_id,
+                pending,
+            )
+
+        return await profile_check.until_disconnect(request, fetch)
 
     @app.post("/api/runs/{run_id}/cfn/rematch")
     def rematch_stacks(run_id: int, request: Rematch):
@@ -691,11 +703,14 @@ def create_app(
         return {"discarded": True}
 
     @app.post("/api/runs/{run_id}/cfn/inputs")
-    def import_stack(run_id: int, target: StackRequest):
-        root = read(run_id).get("cfn", {}).get(target.root)
-        if not root:
-            raise HTTPException(404, "対象テンプレートを選び直してください")
-        return stack_inputs(target, root["fields"], stack_limit(target))
+    async def import_stack(run_id: int, target: StackRequest, request: Request):
+        def fetch(pending):
+            root = read(run_id).get("cfn", {}).get(target.root)
+            if not root:
+                raise HTTPException(404, "対象テンプレートを選び直してください")
+            return stack_inputs(target, root["fields"], stack_limit(target), pending)
+
+        return await profile_check.until_disconnect(request, fetch)
 
     @app.put("/api/runs/{run_id}/review/{index}")
     def review(run_id: int, index: int, body: Review, include_graph: bool = False):

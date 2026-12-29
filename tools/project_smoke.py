@@ -62,6 +62,7 @@ if __name__ == "__main__":
     with (
         TemporaryDirectory() as temp,
         patch("boto3.Session", side_effect=AssertionError("AWS")) as aws,
+        patch("archscope.profile_check.verify_profile", return_value=False),
         patch("archscope.cloud.collect", side_effect=sample_inventory) as inventory,
         patch("archscope.projects.choose_folder") as pick,
     ):

@@ -6,6 +6,7 @@ from collections import Counter
 from functools import cached_property
 from pathlib import PurePosixPath
 
+from .diagnostic_records import issue_key
 from .input_files import (
     CONFIG,
     LANGUAGES,
@@ -89,16 +90,35 @@ class Inventory:
         self.php = PhpSources()
         self.files: dict[str, str] = {}
         self.states: dict[str, tuple[str, str]] = {}
-        self.issues: list[dict] = []
+        self.issues: dict[str, list[dict]] = {}
+        self.issue_counts: Counter[str] = Counter()
+        self.failed_files: set[str] = set()
         self.tech: set[str] = set()
         self.remaining = _MAX_BYTES
         self.limited = False
         self.omitted_files: dict[str, str] = {}
         self.omissions_incomplete = False
 
-    def issue(self, file, reason):
-        if len(self.issues) < 100:
-            self.issues.append({"file": file, "reason": reason})
+    def issue(self, file, reason, category="other"):
+        self.issue_counts[category] += 1
+        group = self.issues.setdefault(category, [])
+        if len(group) < 100:
+            group.append({"file": file, "reason": reason, "category": category})
+
+    def examples(self) -> list[dict]:
+        # Keep a bounded sample with room for every cause, even after thousands
+        # of test files. Redistribute unused slots in order of impact.
+        groups = [
+            self.issues[k]
+            for k in ("failed", "unsupported", "other", "excluded")
+            if k in self.issues
+        ]
+        if not groups:
+            return []
+        limit = 100 // len(groups)
+        selected = [row for group in groups for row in group[:limit]]
+        remaining = [row for group in groups for row in group[limit:]]
+        return selected + remaining[: 100 - len(selected)]
 
     def omissions(self, base):
         """Use only bounded display metadata. Never open a path listed in the marker."""
@@ -151,7 +171,7 @@ class Inventory:
         ext = path.suffix.lower()
         if ext in UNSUPPORTED:
             self.states[rel] = (UNSUPPORTED[ext], "unsupported")
-            self.issue(rel, "未対応の言語・拡張子")
+            self.issue(rel, "未対応の言語・拡張子", "unsupported")
             return False
         if path.name == "yarn.lock":
             self.tech.add("Yarn")
@@ -176,20 +196,19 @@ class Inventory:
             self.limited = True
         if rel in self.states:
             self.states[rel] = (self.states[rel][0], "excluded")
-        self.issue(rel, reason)
+        self.issue(rel, reason, "other" if "上限" in reason or "不完全" in reason else "excluded")
 
     def fail(self, rel):
         if rel in self.states:
             self.states[rel] = (self.states[rel][0], "failed")
-        if not any(i["file"] == rel for i in self.issues):
-            self.issue(rel, "読み込み・構文解析に失敗")
+        if rel not in self.failed_files:
+            self.issue(rel, "読み込み・構文解析に失敗", "failed")
+            self.failed_files.add(rel)
 
     def capture(self, path, rel, text):
         ext = path.suffix.lower()
         self.php.capture(rel, ext, text)
         if ext not in WEB and ext not in CONFIG and not path.name.startswith("Dockerfile"):
-            return
-        if path.name in {"package-lock.json", "npm-shrinkwrap.json"}:
             return
         if path.name == "package.json":
             self.tech.update(technologies(text))
@@ -238,8 +257,12 @@ class Inventory:
         for result in (client, server, deploy):
             if result.get("errors"):
                 self.limited = True
+            errors = set(result.get("errors", ()))
             for issue in result.get("issues", ()):
-                self.issue(issue["file"], issue["reason"])
+                failed = issue["file"] in errors
+                self.issue(issue["file"], issue["reason"], "failed" if failed else "other")
+                if failed:
+                    self.failed_files.add(issue["file"])
                 if "上限" in issue["reason"]:
                     self.limited = True
             for file in result.get("errors", ()):
@@ -307,6 +330,16 @@ class Inventory:
                 }
                 for name, c in sorted(counts.items())
             ],
-            "issues": self.issues,
+            "issues": self.examples(),
+            "issue_counts": dict(self.issue_counts),
+            **(
+                {
+                    "unsupported_key": issue_key(
+                        path for path, (_, status) in self.states.items() if status == "unsupported"
+                    )
+                }
+                if self.issue_counts["unsupported"]
+                else {}
+            ),
             "no_connections": 0,
         }

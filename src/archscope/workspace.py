@@ -28,6 +28,10 @@ class NoAnalysisTargets(ValueError):
             hints.append(f"1ファイルの容量は {MAX_FILE_BYTES // 1024**2} MiB 以下にしてください。")
         if "link" in reasons:
             hints.append("リンク先は読み込みません。対象の実ファイルを指定してください。")
+        if "invalid_template" in reasons:
+            hints.append("CloudFormation の Resources とテンプレート形式を確認してください。")
+        if "TF_MODULE_UNREACHABLE" in codes:
+            hints.append("Terraform のモジュール間に循環参照があります。")
         if "read_error" in reasons or "IAC_SCAN_INCOMPLETE" in codes:
             hints.append("ファイルとフォルダーの読み取り権限を確認してください。")
         if "IAC_OMISSIONS_INCOMPLETE" in codes:
@@ -86,7 +90,11 @@ def merge(target, part):
             else:
                 network.setdefault(collection, []).extend(entries)
     meta = target["metadata"]
+    if unrecognized := part["metadata"].get("non_templates"):
+        meta.setdefault("non_templates", {}).update(unrecognized)
     meta.setdefault("iac_coverage", []).extend(part["metadata"].get("iac_coverage", []))
+    if checks := part["metadata"].get("tf_vars_checked"):
+        meta.setdefault("tf_vars_checked", {}).update(checks)
     for key in ("roots", "templates"):
         meta[key].extend(part["metadata"][key])
     for key in ("input_formats", "stack_status"):

@@ -471,6 +471,21 @@ header button:first-of-type {
 .active-aws button {
   margin-left: auto;
 }
+.settings .aws-profile-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+  font-size: 13px;
+}
+.settings .aws-profile-check button {
+  margin: 0;
+}
+.aws-profile-check span {
+  flex: 1 1 190px;
+  overflow-wrap: anywhere;
+}
 
 .design-docs {
   margin: 10px 0 0;

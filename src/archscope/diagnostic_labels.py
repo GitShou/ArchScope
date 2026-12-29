@@ -3,8 +3,11 @@
 from template_diagram_generator.localization import diagnostic_text
 from template_diagram_generator.models import Diagnostic, SourceLocation
 
+from .diagnostic_records import diagnostic_records
+
 
 def label_diagnostics(graph: dict) -> None:
+    graph["diagnostics"] = diagnostic_records(graph)
     labels: dict[str, str] = {}
     for row in graph.get("diagnostics", []):
         row.pop("title", None)
