@@ -62,3 +62,26 @@ export function connectedView(
     distance,
   };
 }
+
+// Distances are shortest paths in the unmasked component. Retain every
+// connection within the requested range, including links across branches.
+export function withinHops(
+  component: ReturnType<typeof connectedView>,
+  limit: number | "all",
+) {
+  if (limit === "all") return component;
+  const distance = new Map<string, number>();
+  for (const [id, hops] of component.distance) {
+    if (hops <= limit) distance.set(id, hops);
+  }
+  if (distance.size === component.distance.size) return component;
+  return {
+    nodes: Object.fromEntries(
+      Array.from(distance.keys(), (id) => [id, component.nodes[id]]),
+    ),
+    lines: component.lines.filter(
+      (line) => distance.has(line.a) && distance.has(line.b),
+    ),
+    distance,
+  };
+}

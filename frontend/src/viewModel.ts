@@ -153,11 +153,40 @@ export function prepareView(g: Graph | undefined, options: ViewOptions) {
   // Keep the original graph for layout and for restoring unchecked choices.
   const original =
     source && filtered ? { ...source, nodes: filtered.nodes } : source;
-  const all = Object.values(original?.nodes ?? {});
-  const diagramCandidates = diagram ? all : [];
+  const shown = original
+    ? applyVisibility(
+        original,
+        filtered?.lines ?? [],
+        diagram ? options.hide : undefined,
+      )
+    : undefined;
+  const members =
+    filtered && "members" in filtered ? filtered.members : undefined;
+  return {
+    repoNodes,
+    filtering,
+    hidden,
+    placement,
+    edited,
+    diagramCandidates: diagram ? (shown?.all ?? []) : [],
+    beforeHide: shown?.beforeHide,
+    filtered,
+    subset: shown?.subset,
+    nodes: shown?.nodes ?? [],
+    lines: shown?.lines ?? [],
+    members,
+  };
+}
+
+// Both diagrams traverse and lay out the complete graph before masking cards.
+export function applyVisibility(
+  original: Graph,
+  originalLines: Link[],
+  hide?: ResourceFilter,
+) {
+  const all = Object.values(original.nodes);
   let nodes = all;
-  const hide = options.hide;
-  if (diagram && hide && filterCount(hide)) {
+  if (hide && filterCount(hide)) {
     const ids = new Set(hide.ids);
     const types = new Set(hide.types);
     const services = new Set(hide.excludedServices);
@@ -168,40 +197,27 @@ export function prepareView(g: Graph | undefined, options: ViewOptions) {
         !services.has(serviceOf(n.type)),
     );
   }
-  const originalLines = filtered?.lines ?? [];
-  const beforeHide =
-    original && nodes.length !== all.length
-      ? { graph: original, lines: originalLines }
-      : undefined;
-  const subset = beforeHide
-    ? {
-        ...beforeHide.graph,
-        nodes: Object.fromEntries(nodes.map((n) => [n.id, n])),
-      }
-    : original;
-  const lines =
-    beforeHide && subset
-      ? originalLines.filter(
-          (l) =>
-            Object.hasOwn(subset.nodes, l.a) &&
-            Object.hasOwn(subset.nodes, l.b),
-        )
-      : originalLines;
-  const members =
-    filtered && "members" in filtered ? filtered.members : undefined;
+  if (nodes.length === all.length)
+    return {
+      all,
+      nodes,
+      subset: original,
+      lines: originalLines,
+      beforeHide: undefined,
+    };
+  const subset = {
+    ...original,
+    nodes: Object.fromEntries(nodes.map((n) => [n.id, n])),
+  };
+  const lines = originalLines.filter(
+    (l) => Object.hasOwn(subset.nodes, l.a) && Object.hasOwn(subset.nodes, l.b),
+  );
   return {
-    repoNodes,
-    filtering,
-    hidden,
-    placement,
-    edited,
-    diagramCandidates,
-    beforeHide,
-    filtered,
-    subset,
+    all,
     nodes,
+    subset,
     lines,
-    members,
+    beforeHide: { graph: original, lines: originalLines },
   };
 }
 

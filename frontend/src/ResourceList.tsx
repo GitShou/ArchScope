@@ -251,12 +251,25 @@ function ResourcePicker(props: PickerProps) {
   const count = filterCount(filter);
   useEffect(() => {
     if (!open) return;
+    const dialog = picker.current?.closest("dialog");
+    // A bulk action can disable its own button, moving keyboard focus out
+    // of the picker. One Escape should still dismiss only the open menu.
+    const cancel = (event: Event) => {
+      event.preventDefault();
+      setOpen(false);
+      trigger.current?.focus();
+    };
     const close = (event: Event) => {
+      // In a native modal, pressing a label briefly focuses the dialog
+      // before its checkbox. Outside pointer presses still close the picker.
+      if (event.type === "focusin" && event.target === dialog) return;
       if (!picker.current?.contains(event.target as Node)) setOpen(false);
     };
+    dialog?.addEventListener("cancel", cancel);
     document.addEventListener("pointerdown", close);
     document.addEventListener("focusin", close);
     return () => {
+      dialog?.removeEventListener("cancel", cancel);
       document.removeEventListener("pointerdown", close);
       document.removeEventListener("focusin", close);
     };

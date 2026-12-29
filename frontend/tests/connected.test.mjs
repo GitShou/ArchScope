@@ -11,7 +11,7 @@ const bundle = buildSync({
   platform: "node",
   format: "esm",
 });
-const { connectedView } = await import(
+const { connectedView, withinHops } = await import(
   "data:text/javascript;base64," +
     Buffer.from(bundle.outputFiles[0].contents).toString("base64")
 );
@@ -215,4 +215,39 @@ test("more than 250 resources remain individual and traversal continues to the l
   assert.deepEqual(Object.keys(result.nodes), ids);
   assert.equal(result.lines.length, ids.length - 1);
   assert.equal(result.distance.get(ids.at(-1)), ids.length - 1);
+});
+
+test("range counts shortest steps and preserves cross-links within its boundary", () => {
+  const g = graph(
+    ["a", "b", "c", "d", "e", "f", "x"],
+    [
+      edge("a", "b"),
+      edge("c", "b"),
+      edge("c", "d"),
+      edge("d", "e"),
+      edge("a", "e"),
+      edge("d", "f"),
+    ],
+  );
+  const component = connectedView(g, "a", clear);
+  assert.deepEqual(
+    [...withinHops(component, 1).distance.keys()],
+    ["a", "b", "e"],
+  );
+  const two = withinHops(component, 2);
+  assert.deepEqual(Object.fromEntries(two.distance), {
+    a: 0,
+    b: 1,
+    c: 2,
+    d: 2,
+    e: 1,
+  });
+  assert.deepEqual(
+    two.lines.map((line) => line.a + line.b),
+    ["ab", "cb", "cd", "de", "ae"],
+  );
+  assert.equal(withinHops(component, 3), component);
+  assert.equal(withinHops(component, "all"), component);
+  assert.equal(component.distance.get("f"), 3);
+  assert.equal(component.distance.has("x"), false);
 });

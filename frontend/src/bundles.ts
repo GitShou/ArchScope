@@ -68,12 +68,7 @@ function outline(layout: Layout, sources: string[], outlines: Box[]) {
   }
 }
 
-export function bundleRoutes(
-  layout: Layout,
-  lines: Link[],
-  selected?: string,
-  skipBundling = false,
-) {
+export function bundleRoutes(layout: Layout, lines: Link[], selected?: string) {
   const branches = new Map<number, Branch>();
   const sources = new Set<string>();
   const targets = new Set<string>();
@@ -86,7 +81,6 @@ export function bundleRoutes(
       sources.add(a);
       targets.add(b);
     }
-    if (skipBundling) return;
     if (!incoming.has(b)) incoming.set(b, []);
     incoming.get(b)!.push(i);
   });

@@ -8,7 +8,7 @@ ArchScope は CloudFormation、Terraform、アプリケーションのコード�
 
 ## Windows ですぐに使う
 
-[ポータブル版 0.1.5 をダウンロード](releases/windows/ArchScope-Portable-0.1.5-win-x64.zip) · [SHA-256](releases/windows/SHA256SUMS.txt) · [起動・更新手順](docs/13-distribution.md)
+[ポータブル版 0.1.6 をダウンロード](releases/windows/ArchScope-Portable-0.1.6-win-x64.zip) · [SHA-256](releases/windows/SHA256SUMS.txt) · [起動・更新手順](docs/13-distribution.md)
 
 Windows x64 では ZIP を右クリックして **「すべて展開」** を選び、展開先の `ArchScope` フォルダーで **`ArchScope.exe`** をダブルクリックします。ブラウザーが開きます。インストールや管理者権限は不要です。
 
@@ -16,7 +16,7 @@ Windows x64 では ZIP を右クリックして **「すべて展開」** を選
 
 ## 利用目的から選ぶ
 
-画面上部の **「操作ガイド」** を選ぶと、作業中の画面を残して別タブで使い方を確認できます。Windows 版は 0.1.1 から同梱しています。ガイドの全20画面は 0.1.5 の合成サンプルで撮影しています。
+画面上部の **「操作ガイド」** を選ぶと、作業中の画面を残して別タブで使い方を確認できます。Windows 版は 0.1.1 から同梱しています。操作ガイドの図05は 0.1.6、ほかの19画面は 0.1.5 で合成サンプルを使って撮影しています。
 
 [単独で使える操作ガイド](docs/ArchScope-Guide.html)（HTML、約5.5 MB）には、20枚の画面と練習用サンプルが入っています。GitHub から取得する場合はリンク先の「Download raw file」で保存し、ブラウザーで開いてください。
 
@@ -270,9 +270,11 @@ EC2 などを選ぶと、関連付けを特定できた SG などを「配置・
 
 ### 非表示にした相手も含めて接続をたどる
 
-カードの詳細で **「このリソースと接続先に絞る」** を押します。例えば A → B ← C → D で B を隠していても、A を選ぶと別画面に A・B・C・D がすべて表示されます。右側の一覧には起点から最短で何段先かが表示されます。一覧を検索しても図のカードは消えません。
+カードの詳細で **「このリソースと接続先に絞る」** を押します。例えば A → B ← C → D で B を隠していても、A を選ぶと別画面に **2段先まで** の A・B・C が表示されます。「表示範囲」を「1段先まで（直接のみ）」にすると A・B、「3段先まで」または「すべて」にすると A・B・C・D が表示されます。右側の一覧には起点から最短で何段先かが表示されます。一覧を検索しても図のカードは消えません。
 
-「元の図に戻る」または Esc で元の選択・配置・非表示条件に戻ります。共有 HTML はファイルに収録された範囲だけをたどります。[対象になる接続と操作手順](docs/04-screen-design.md#connected-resources)も参照してください。
+接続画面の **「非表示」** で、名前・種別・サービスごとにカードを隠せます。図や一覧でカードを選んで「このカードを一時的に隠す」も使えます。Ctrl または Shift を押しながら選ぶとまとめて隠せます。「すべて」で中継する B を隠しても、C と D は同じ位置に残ります。段数を切り替えても非表示条件は維持されます。共通の宛先への線は通常の構成図と同じ条件でまとめ、矢印に「×件数」を表示します。「すべて再表示」は接続画面だけに作用します。
+
+「元の図に戻る」または Esc で元の選択・配置・非表示条件に戻ります。接続画面は開くたびに「2段先まで」で始まり、一時非表示は解除されます。共有 HTML はファイルに収録された範囲だけをたどります。[対象になる接続と操作手順](docs/04-screen-design.md#connected-resources)も参照してください。
 
 ### リソース一覧の絞り込み
 
@@ -332,7 +334,7 @@ uv run --frozen archscope-web --repo "$env:TEMP\archscope-md-demo" --port 8774
 uv build --wheel --out-dir diagram-output/wheel
 uv export --frozen --no-dev --no-emit-project --output-file diagram-output/wheel/deps.txt
 uv venv --python 3.12 .venv-check
-uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.5-py3-none-any.whl
+uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.6-py3-none-any.whl
 uv pip check --python .venv-check/Scripts/python.exe
 ```
 

@@ -163,6 +163,81 @@ async function pendingReview(browser) {
   console.log("Connected resources: late rejection returns selection to root");
 }
 
+function cardPositions(dialog) {
+  return dialog
+    .locator(".canvas g[data-index]")
+    .evaluateAll((cards) =>
+      Object.fromEntries(
+        cards.map((item) => [
+          item.getAttribute("aria-label"),
+          item.getAttribute("transform"),
+        ]),
+      ),
+    );
+}
+
+async function incomingArrows(browser, size) {
+  const writers = Array.from({ length: size }, (_, i) => ({
+    ...nodes.two,
+    id: "writer-" + i,
+    logical_id: "writer-" + i,
+    repository: "other",
+  }));
+  const page = await screen(browser, false, {
+    ...graph,
+    nodes: Object.fromEntries([nodes.one, ...writers].map((n) => [n.id, n])),
+    edges: writers.map((n) => ({
+      source_id: n.id,
+      target_id: "one",
+      kind: "TRAFFIC",
+      status: "active",
+    })),
+  });
+  if (size > 249)
+    await page.getByLabel("リポジトリ", { exact: true }).selectOption("main");
+  await card(page, "one").click();
+  const arrows = (scope) =>
+    scope.locator(".canvas g[data-edge] polyline[marker-end]").count();
+  const original = size < 250 ? await arrows(page) : null;
+  await button(page, "このリソースと接続先に絞る").click();
+  const dialog = page.locator('dialog[aria-label="接続リソース"]');
+  await card(dialog, "writer-0").waitFor();
+  const count = await arrows(dialog);
+  assert.equal(await dialog.locator(".canvas g[data-edge]").count(), size);
+  const labels = await dialog
+    .locator(".canvas g[data-count] text")
+    .evaluateAll((items) =>
+      items.map((item) => {
+        if (getComputedStyle(item).display === "none")
+          throw Error("hidden bundle count");
+        return item.textContent;
+      }),
+    );
+  assert.ok(labels.length > 0);
+  assert.ok(count < size);
+  assert.equal(
+    count +
+      labels.reduce((n, label) => n + Number(label.match(/×(\d+)/)[1]) - 1, 0),
+    size,
+  );
+  if (original !== null) assert.equal(count, original);
+  await card(dialog, "one").click();
+  await button(dialog, "このカードを一時的に隠す").click();
+  assert.equal(await arrows(dialog), 0);
+  assert.equal(await dialog.locator(".canvas g[data-count]").count(), 0);
+  await button(dialog, "すべて再表示").click();
+  assert.equal(await arrows(dialog), count);
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log(
+    "Connected resources:",
+    size,
+    "incoming routes,",
+    count,
+    "arrows, bundle counts and restore passed",
+  );
+}
+
 async function largeComponent(browser) {
   const chain = Array.from({ length: 251 }, (_, i) => ({
     ...nodes.one,
@@ -182,25 +257,156 @@ async function largeComponent(browser) {
   });
   await page.getByLabel("リポジトリ", { exact: true }).selectOption("main");
   await card(page, "card-0").click();
-  await button(page, "このリソースと接続先に絞る").click();
+  const open = button(page, "このリソースと接続先に絞る");
+  await open.click();
   const dialog = page.locator('dialog[aria-label="接続リソース"]');
+  const range = dialog.getByLabel("接続の表示範囲", { exact: true });
+  const rows = dialog.locator(".connection-items button[aria-pressed]");
+  async function checkRange(hops) {
+    assert.equal(await range.inputValue(), String(hops));
+    await card(dialog, "card-" + (hops + 1)).waitFor({ state: "detached" });
+    await card(dialog, "card-" + hops).waitFor();
+    assert.deepEqual(
+      Object.keys(await cardPositions(dialog)).sort(),
+      chain.slice(0, hops + 1).map((node) => node.id),
+    );
+    assert.equal(await dialog.locator(".canvas g[data-edge]").count(), hops);
+    assert.equal(await rows.count(), hops + 1);
+    await rows
+      .filter({ hasText: hops === 1 ? "直接" : "間接・" + hops + "段先" })
+      .waitFor();
+  }
+  await checkRange(2);
+  await range.selectOption("1");
+  await checkRange(1);
+  await range.selectOption("3");
+  await checkRange(3);
+  await range.selectOption("all");
   await card(dialog, "card-250").waitFor();
   assert.equal(await dialog.locator(".canvas g[data-index]").count(), 251);
   assert.equal(await dialog.locator(".canvas g[data-edge]").count(), 250);
+  assert.equal(await rows.count(), 251);
   const last = dialog.getByRole("button", { name: /間接・250段先.*card-250/ });
   await last.click();
   assert.equal(
     await card(dialog, "card-250").getAttribute("aria-pressed"),
     "true",
   );
+  // Crossing back below the layout threshold must not repack the other cards.
+  const positions = await cardPositions(dialog);
+  await dialog.getByRole("button", { name: /間接・125段先.*card-125/ }).click();
+  await button(dialog, "このカードを一時的に隠す").click();
+  await card(dialog, "card-125").waitFor({ state: "detached" });
+  const { "card-125": hidden, ...remaining } = positions;
+  assert.ok(hidden);
+  assert.deepEqual(await cardPositions(dialog), remaining);
+  assert.equal(await dialog.locator(".canvas g[data-edge]").count(), 248);
+  await last.waitFor();
+  // Narrowing the range past a hidden card must not clear its visibility rule.
+  await range.selectOption("3");
+  await checkRange(3);
+  await range.selectOption("all");
+  await card(dialog, "card-250").waitFor();
+  assert.deepEqual(await cardPositions(dialog), remaining);
+  assert.equal(await rows.count(), 250);
+  assert.equal(await dialog.locator(".canvas g[data-edge]").count(), 248);
+  await button(dialog, "すべて再表示").click();
+  await card(dialog, "card-125").waitFor();
+  assert.deepEqual(await cardPositions(dialog), positions);
+  assert.equal(await dialog.locator(".canvas g[data-edge]").count(), 250);
+  await button(dialog, "元の図に戻る").click();
+  await dialog.waitFor({ state: "detached" });
+  await open.click();
+  await checkRange(2);
   await button(dialog, "元の図に戻る").click();
   await dialog.waitFor({ state: "detached" });
   assert.equal(await page.locator(".canvas g[data-index]").count(), 1);
   assert.deepEqual(errors, []);
   await page.close();
   console.log(
-    "Connected resources: 251 cards and 250 edges without aggregation passed",
+    "Connected resources: 2-hop default, 1/3/all ranges and 251 cards without aggregation passed",
   );
+}
+
+async function connectionVisibility(dialog, rows) {
+  const positions = await cardPositions(dialog);
+  const edges = dialog.locator(".canvas g[data-edge]");
+  const restore = button(dialog, "すべて再表示");
+  assert.equal(await restore.count(), 0);
+
+  // The hidden bridge neither changes the component nor shortens the route.
+  await card(dialog, "two").click();
+  await button(dialog, "このカードを一時的に隠す").click();
+  await card(dialog, "two").waitFor({ state: "detached" });
+  assert.deepEqual(await cardPositions(dialog), {
+    one: positions.one,
+    four: positions.four,
+  });
+  assert.equal(await edges.count(), 0);
+  assert.equal(await rows.count(), 2);
+  assert.equal(await rows.filter({ hasText: "two" }).count(), 0);
+  assert.match(
+    await rows.filter({ hasText: "four" }).innerText(),
+    /間接・2段先/,
+  );
+  await button(dialog, "two の非表示を解除").click();
+  await card(dialog, "two").waitFor();
+  assert.deepEqual(await cardPositions(dialog), positions);
+  assert.equal(await edges.count(), 2);
+
+  await card(dialog, "one").click();
+  await card(dialog, "four").click({ modifiers: ["Control"] });
+  await button(dialog, "選択中の2件を一時的に隠す").click();
+  assert.deepEqual(await cardPositions(dialog), { two: positions.two });
+  assert.equal(await rows.count(), 1);
+  await restore.click();
+  await card(dialog, "four").waitFor();
+
+  await button(dialog, "非表示").click();
+  const choices = dialog.getByRole("group", { name: "非表示にするリソース" });
+  const query = choices.getByLabel("候補を検索");
+  assert.equal(await choices.getByRole("checkbox").count(), 3);
+  // Clicking the label in a native modal must toggle its checkbox without
+  // closing the picker while focus moves through the dialog itself.
+  const bridgeLabel = choices.locator("label").filter({ hasText: "two" });
+  await bridgeLabel.locator(".resource-name").click();
+  await card(dialog, "two").waitFor({ state: "detached" });
+  await bridgeLabel.locator(".resource-name").click();
+  await card(dialog, "two").waitFor();
+  await button(choices, "全選択").click();
+  await dialog.getByText(/この図のカードはすべて非表示/).waitFor();
+  await dialog.page().keyboard.press("Escape");
+  await choices.waitFor({ state: "detached" });
+  await restore.click();
+  await card(dialog, "two").waitFor();
+  await button(dialog, "非表示").click();
+  await query.fill("four");
+  assert.deepEqual(await cardPositions(dialog), positions);
+  await button(choices, "全選択").click();
+  await card(dialog, "four").waitFor({ state: "detached" });
+  assert.equal(await rows.count(), 2);
+  assert.equal(await edges.count(), 1);
+  await button(choices, "全解除").click();
+  await card(dialog, "four").waitFor();
+
+  // Combine type and service conditions to hide every card, including the root.
+  await button(choices, "リソース種別").click();
+  await choices.getByRole("checkbox", { name: /AWS::SQS::Queue/ }).check();
+  await card(dialog, "two").waitFor({ state: "detached" });
+  assert.equal(await rows.count(), 2);
+  await button(choices, "サービス").click();
+  const s3 = choices.getByRole("checkbox", { name: /S3/ });
+  await s3.check();
+  await dialog.getByText(/この図のカードはすべて非表示/).waitFor();
+  assert.equal(await rows.count(), 0);
+  assert.deepEqual(await cardPositions(dialog), {});
+  await s3.press("Escape");
+  await choices.waitFor({ state: "detached" });
+  await restore.click();
+  await card(dialog, "two").waitFor();
+  assert.deepEqual(await cardPositions(dialog), positions);
+  assert.equal(await edges.count(), 2);
+  assert.equal(await rows.count(), 3);
 }
 
 async function connectedResources(browser) {
@@ -208,6 +414,7 @@ async function connectedResources(browser) {
   // repository, and three is visible in the original diagram but unrelated.
   const page = await screen(browser, false, {
     ...graph,
+    nodes: { ...nodes, two: { ...nodes.two, type: "AWS::SQS::Queue" } },
     edges: ["one", "four"].map((source_id) => ({
       source_id,
       target_id: "two",
@@ -228,9 +435,7 @@ async function connectedResources(browser) {
   const before = await root.getAttribute("transform");
   const open = button(page, "このリソースと接続先に絞る");
   const dialog = page.locator('dialog[aria-label="接続リソース"]');
-  const rows = dialog.locator(
-    'section[aria-label="接続リソース一覧"] button[aria-pressed]',
-  );
+  const rows = dialog.locator(".connection-items button[aria-pressed]");
   await open.click();
   await dialog.locator(".canvas").waitFor();
   for (const [id, role] of [
@@ -246,6 +451,7 @@ async function connectedResources(browser) {
   assert.equal(await rows.count(), 3);
   assert.equal(await card(dialog, "three").count(), 0);
   assert.equal(await dialog.locator(".canvas g[data-edge]").count(), 2);
+  await connectionVisibility(dialog, rows);
   await dialog.getByLabel("接続リソース一覧を検索").fill("other");
   assert.equal(await rows.count(), 1);
   assert.equal(await dialog.locator(".canvas g[aria-pressed]").count(), 3);
@@ -253,10 +459,14 @@ async function connectedResources(browser) {
   await indirect.click();
   assert.equal(await indirect.getAttribute("aria-pressed"), "true");
   assert.equal(await card(dialog, "four").getAttribute("aria-pressed"), "true");
+  // Leave an independent condition active when closing each way.
+  await button(dialog, "このカードを一時的に隠す").click();
+  await card(dialog, "four").waitFor({ state: "detached" });
   await button(dialog, "元の図に戻る").click();
   async function checkRestored() {
     await dialog.waitFor({ state: "detached" });
     await button(page, "two の非表示を解除").waitFor();
+    assert.equal(await button(page, "four の非表示を解除").count(), 0);
     assert.equal(await repo.inputValue(), "main");
     assert.equal(await dependencies.isChecked(), false);
     assert.equal(await root.getAttribute("transform"), before);
@@ -267,13 +477,37 @@ async function connectedResources(browser) {
   }
   await checkRestored();
   await open.click();
-  await dialog.waitFor();
+  await card(dialog, "four").waitFor();
+  assert.equal(await rows.count(), 3);
+  assert.equal(await button(dialog, "すべて再表示").count(), 0);
+  await card(dialog, "one").click();
+  await button(dialog, "このカードを一時的に隠す").click();
+  await card(dialog, "one").waitFor({ state: "detached" });
+  for (const [width, height] of [
+    [320, 640],
+    [390, 844],
+    [740, 360],
+  ]) {
+    await page.setViewportSize({ width, height });
+    const box = await dialog.locator(".canvas").boundingBox();
+    assert.ok(box && box.height >= 180 && box.width > 200);
+    await dialog.locator(".resource-picker > button").click();
+    const picker = dialog.locator(".choice-items");
+    assert.ok((await picker.boundingBox()).height >= 70);
+    await picker.locator("label").filter({ hasText: "four" }).click();
+    await card(dialog, "four").waitFor({ state: "detached" });
+    await picker.locator("label").filter({ hasText: "four" }).click();
+    await card(dialog, "four").waitFor();
+    await page.keyboard.press("Escape");
+    await picker.waitFor({ state: "detached" });
+  }
+  await page.setViewportSize({ width: 1440, height: 950 });
   await page.keyboard.press("Escape");
   await checkRestored();
   assert.deepEqual(errors, []);
   await page.close();
   console.log(
-    "Connected resources: traversal, isolation and restoration passed",
+    "Connected resources: traversal, independent visibility and restoration passed",
   );
 }
 async function browserEdits(browser) {
@@ -460,6 +694,8 @@ async function run(browser) {
     await browserEdits(browser);
     await connectedResources(browser);
     await largeComponent(browser);
+    await incomingArrows(browser, 4);
+    await incomingArrows(browser, 250);
     await pendingReview(browser);
   } finally {
     await browser.close();

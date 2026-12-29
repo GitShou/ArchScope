@@ -14,7 +14,7 @@ import {
   visibleLayout,
   type BeforeHide,
 } from "./diagramScene";
-import { HiddenCards } from "./HiddenCards";
+import { HiddenCards, HideSelection } from "./HiddenCards";
 import { componentLabel, settingsFor } from "./physical";
 import { dashPattern, project, type Level } from "./share";
 import {
@@ -226,11 +226,11 @@ function Diagram({
   );
   const layout = useMemo(
     () =>
-      rendered ??
       visibleLayout(
-        drag?.preview
-          ? position(base, layoutLines, { ...editor.pins, ...drag.preview })
-          : fixed,
+        rendered ??
+          (drag?.preview
+            ? position(base, layoutLines, { ...editor.pins, ...drag.preview })
+            : fixed),
         graph,
         beforeHide,
       ),
@@ -304,7 +304,6 @@ function Diagram({
     layout,
     lines,
     selected,
-    largeConnection,
   );
   const place = positioner(
     Object.values(layout.pos),
@@ -367,12 +366,14 @@ function Diagram({
                 .replace(/EVENT/g, "イベント")
             : line.label;
           const compact =
-            placement && /^(転送|通信|データアクセス|イベント)$/.test(caption);
+            largeConnection ||
+            (placement &&
+              /^(転送|通信|データアクセス|イベント)$/.test(caption));
           const stroke =
             placement && line.label.includes("転送") ? "#1268bd" : color(line);
           const branch = branches.get(i);
           const trunk = branch?.trunk;
-          const hide = largeConnection || (branch ? !trunk : compact);
+          const hide = branch ? !trunk : compact;
           const label = trunk
             ? (compact ? "" : caption + " ") + "×" + trunk.count
             : caption;
@@ -397,7 +398,9 @@ function Diagram({
           );
           return (
             <g key={i} data-edge={i} data-count={trunk?.count}>
-              {largeConnection && <title>{caption}</title>}
+              {largeConnection && (
+                <title>{trunk ? caption + " ×" + trunk.count : caption}</title>
+              )}
               {draw(branch?.path ?? path, !branch)}
               {trunk && draw(trunk.rail, false)}
               {trunk && draw(trunk.arrow, true)}
@@ -2024,25 +2027,11 @@ function App() {
                       </small>
                       {diagram && (
                         <p>
-                          <button
-                            onClick={() =>
-                              setHide((current) => ({
-                                ...current,
-                                ids: [
-                                  ...new Set([
-                                    ...current.ids,
-                                    ...selectedCards,
-                                  ]),
-                                ],
-                              }))
-                            }
-                          >
-                            {selectedCards.length > 1
-                              ? "選択中の" +
-                                selectedCards.length +
-                                "件を一時的に隠す"
-                              : "このカードを一時的に隠す"}
-                          </button>
+                          <HideSelection
+                            ids={selectedCards}
+                            filter={hide}
+                            change={setHide}
+                          />
                         </p>
                       )}
                       {n.type.startsWith("Summary::") && (
@@ -2250,16 +2239,17 @@ function App() {
                             root={n.id}
                             edit={editor.data}
                             sharedLinks={snapshot?.sharedLinks}
+                            sort={listSort}
                             render={(
-                              graph,
-                              lines,
+                              { subset, lines, beforeHide },
                               layout,
-                              selected,
+                              ids,
                               select,
                             ) => (
                               <Diagram
                                 connection
-                                graph={graph}
+                                graph={subset}
+                                beforeHide={beforeHide}
                                 lines={lines}
                                 mode={0}
                                 depth={4}
@@ -2269,8 +2259,8 @@ function App() {
                                   ready: false,
                                   pins: clear.pins,
                                 }}
-                                selected={selected}
-                                selectedCards={[selected]}
+                                selected={ids[0] ?? ""}
+                                selectedCards={ids}
                                 select={select}
                               />
                             )}

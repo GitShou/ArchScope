@@ -2,10 +2,32 @@ import {
   type Resource,
   type ResourceFilter,
   noFilter,
+  chooseCandidates,
   toggleChoice,
 } from "./resourceFilter";
 import { resourceName } from "./resourceSort";
 import { ListIcon } from "./ResourceList";
+
+export function HideSelection({
+  ids,
+  filter,
+  change,
+}: {
+  ids: string[];
+  filter: ResourceFilter;
+  change: (filter: ResourceFilter) => void;
+}) {
+  return (
+    <button
+      disabled={!ids.length}
+      onClick={() => change(chooseCandidates(filter, "ids", ids, true))}
+    >
+      {ids.length > 1
+        ? "選択中の" + ids.length + "件を一時的に隠す"
+        : "このカードを一時的に隠す"}
+    </button>
+  );
+}
 
 export function HiddenCards({
   nodes,

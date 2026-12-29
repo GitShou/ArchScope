@@ -181,11 +181,14 @@ dialog.diagram-workspace {
 }
 
 .connection-explorer .workspace-grid > section {
+  height: auto;
+  min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
-.connection-explorer input {
+.connection-explorer .workspace-grid input[type="search"] {
   padding: 8px;
   border-radius: 6px;
   border: 1px solid #8996a888;
@@ -223,4 +226,118 @@ dialog.diagram-workspace {
 .connection-items small {
   display: block;
   margin-top: 4px;
+}
+
+.connection-list-heading,
+.connection-visibility {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.connection-visibility {
+  background: var(--panel);
+  padding: 6px 16px;
+  min-height: 58px;
+}
+.connection-visibility .resource-tags {
+  padding: 0;
+  flex-wrap: nowrap;
+  min-width: 0;
+  height: 46px;
+  white-space: nowrap;
+}
+.connection-visibility .resource-tags button {
+  flex: none;
+  max-width: none;
+}
+.connection-visibility .diagram-visibility {
+  flex: none;
+}
+.connection-visibility .resource-choices {
+  right: 12px;
+  width: min(435px, calc(100% - 24px));
+}
+.connection-visibility .choice-items {
+  min-height: 84px;
+}
+.connection-explorer .workspace-grid {
+  min-height: 220px;
+}
+.connection-explorer > header,
+.connection-visibility {
+  flex-shrink: 0;
+}
+.connection-explorer .workspace-grid > section > button {
+  padding-block: 6px;
+}
+@media (max-width: 760px) {
+  .connection-explorer .workspace-grid {
+    min-height: 438px;
+    grid-template-rows: minmax(190px, 1fr) minmax(248px, 1fr);
+  }
+  .connection-explorer > header span {
+    flex: 1 0 100%;
+    order: 1;
+    padding: 0;
+    border: 0;
+  }
+  .connection-explorer > header {
+    justify-content: space-between;
+    gap: 5px;
+  }
+  .connection-visibility {
+    padding-inline: 8px;
+  }
+  .connection-visibility .resource-choices {
+    max-height: max(270px, 52vh);
+  }
+}
+
+.connection-range {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  font-weight: 600;
+}
+.connection-visibility .resource-tags {
+  flex: 1;
+}
+@media (max-width: 760px) {
+  .connection-visibility {
+    flex-wrap: wrap;
+    row-gap: 3px;
+  }
+  .connection-visibility > small,
+  .connection-visibility .resource-tags {
+    flex: 1 0 100%;
+    height: 46px;
+    order: 1;
+    display: flex;
+    align-items: center;
+  }
+}
+@media (max-width: 500px) {
+  .connection-range span {
+    display: none;
+  }
+  .connection-range {
+    flex: 1;
+    min-width: 0;
+  }
+  .connection-range select {
+    min-width: 0;
+    padding-inline: 4px;
+    width: 100%;
+  }
+  .connection-visibility .resource-picker > button {
+    padding-inline: 7px;
+  }
+}
+
+@media (max-width: 380px) {
+  .connection-range select {
+    font-size: 12px;
+  }
 }
