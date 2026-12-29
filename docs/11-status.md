@@ -2,7 +2,9 @@
 
 ## 現在の対応状況
 
-Windows 版 0.1.12 は [配布 ZIP](../releases/windows/ArchScope-Portable-0.1.12-win-x64.zip) から展開してそのまま起動できる。利用中のデータは `data` に集約し、移動や更新時に引き継ぐ。外部リポジトリや認証情報は別途用意する。
+Windows 版 0.1.13 は [配布 ZIP](../releases/windows/ArchScope-Portable-0.1.13-win-x64.zip) から展開してそのまま起動できる。利用中のデータは `data` に集約し、移動や更新時に引き継ぐ。外部リポジトリや認証情報は別途用意する。
+
+0.1.13 では CloudFormation のスタックを名前とテンプレートのパスで表示する。同じファイルを使う子スタックは親と論理 ID で区別できる。構成図のスタック選択は独立したルートが複数ある場合にも使える。[検証記録](10-benchmarks.md#checks-stack-labels)を参照。
 
 0.1.12 では[接続図でカードを選ぶ](04-screen-design.md#connected-resources)ときに一覧のスクロール位置と検索語を維持する。各行のアイコンと、一覧で選んだカードを図の中央に表示する機能は継続して使える。[検証記録](10-benchmarks.md#checks-connection-list-position)を参照。
 

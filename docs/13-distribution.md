@@ -1,6 +1,6 @@
 # Windows ポータブル版の使い方
 
-[Windows x64 用 ZIP（0.1.12）](../releases/windows/ArchScope-Portable-0.1.12-win-x64.zip) · [SHA-256](../releases/windows/SHA256SUMS.txt) · [操作ガイド](ArchScope-Guide.html)
+[Windows x64 用 ZIP（0.1.13）](../releases/windows/ArchScope-Portable-0.1.13-win-x64.zip) · [SHA-256](../releases/windows/SHA256SUMS.txt) · [操作ガイド](ArchScope-Guide.html)
 
 ## 初めて起動する
 
@@ -51,7 +51,7 @@ CLI の例は `.\ArchScope.exe --cli generate --repo C:\work\example --output C:
 ZIP のあるフォルダーで次のコマンドを実行する。配布物と同じ場所にある SHA-256 は転送ミスを検出するために使う。発行元の身元を確認するには信頼できる経路で受け取った値と照合する。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\ArchScope-Portable-0.1.12-win-x64.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\ArchScope-Portable-0.1.13-win-x64.zip
 ```
 
 展開した `ArchScope.exe` のあるフォルダーでは次を実行できる。通常起動時も同梱ファイルを検査する。利用者の `data` は照合対象に含めない。
@@ -78,11 +78,17 @@ Windows x64 で Python 3.12 と uv を用意し、[画面をビルド](07-develo
 ```powershell
 $env:UV_PROJECT_ENVIRONMENT = Join-Path (Get-Location) "dist\venv"
 uv sync --frozen --no-dev --group distribution --python 3.12
-$package = .\dist\venv\Scripts\python.exe -B tools/build_windows.py --version 0.1.12 | Select-Object -Last 1
+$package = .\dist\venv\Scripts\python.exe -B tools/build_windows.py --version 0.1.13 | Select-Object -Last 1
 .\dist\venv\Scripts\python.exe -B tools/verify_windows.py $package
 ```
 
 [ビルド](../tools/build_windows.py)の最終行は生成した ZIP のパス。[配布試験](../tools/verify_windows.py)はビルドした信頼済みの ZIP を一時ユーザー領域で展開し、子プロセスの PATH を System32 に限定する。配布用 ZIP と `SHA256SUMS.txt` だけを `releases/windows/` に格納する。署名、依存ライブラリ、解析器、アイコン、フォントの再配布条件は[既存資産の留意点](01-reuse.md)も参照する。
+
+## 0.1.13 の検証記録
+
+2026年12月29日に Windows 11 x64 で[CloudFormation のスタック表示](10-benchmarks.md#checks-stack-labels)を検証した。署名なしの ZIP は 58,230,419 バイト、マニフェストを含めて 2,908 項目。全項目を照合し、同梱の画面と操作ガイドがビルド元と一致することを確認した。ZIP の SHA-256 は `5beb6c52ec57dfd0094bc45215c83121fca78b785e4f1942ac8f2ec4adb51b70`。
+
+配布版の画面で、スタック名の有無、同じ子テンプレートを使う兄弟の選択、リポジトリを切り替えた後の表示を検証した。配布フォルダーを移動した後も履歴と注釈を読み込めた。
 
 ## 0.1.12 の検証記録
 

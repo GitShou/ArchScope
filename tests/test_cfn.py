@@ -52,6 +52,48 @@ Resources:
             analyze_project(tmp_path, cfg, cfn_inputs={key: {"parameters": invalid}})
 
 
+def test_stack_names_belong_to_each_template_instance(tmp_path):
+    cfg = tmp_path / "roots.yaml"
+    cfg.write_text("roots: [{id: infra, kind: cfn, path: root.yaml, stack_name: base}]")
+    (tmp_path / "root.yaml").write_text("""Resources:
+  East:
+    Type: AWS::CloudFormation::Stack
+    Properties: {TemplateURL: child.yaml}
+  West:
+    Type: AWS::CloudFormation::Stack
+    Properties: {TemplateURL: child.yaml}
+""")
+    (tmp_path / "child.yaml").write_text("""Parameters:
+  Label: {Type: String, Default: example}
+Resources:
+  Queue: {Type: 'AWS::SQS::Queue'}
+""")
+    initial = analyze_project(tmp_path, cfg)["cfn"]
+    (key,) = initial
+    assert initial[key]["stack_name"] == "base"
+    assert all("stack_name" not in child for child in initial[key]["children"].values())
+    east, west = key + "/East", key + "/West"
+    inputs = {
+        key: {"stack_name": "Base-2"},
+        east: {
+            "stack_name": "Queue-East",
+            "account_id": "123456789012",
+            "parameters": {"Label": "private-value"},
+        },
+    }
+    schema = analyze_project(tmp_path, cfg, cfn_inputs=inputs)["cfn"]
+    assert schema[key]["stack_name"] == "Base-2"
+    children = schema[key]["children"]
+    assert children[east]["file"] == children[west]["file"] == "child.yaml"
+    assert children[east]["stack_name"] == "Queue-East"
+    assert "stack_name" not in children[west]
+    assert "private-value" not in json.dumps(schema)
+    assert "123456789012" not in json.dumps(schema)
+    for instance in (key, east):
+        with pytest.raises(ValueError, match="stack_name"):
+            analyze_project(tmp_path, cfg, cfn_inputs={instance: {"stack_name": "bad/name"}})
+
+
 def test_ambiguous(tmp_path):
     sub = tmp_path / "nested"
     sub.mkdir()

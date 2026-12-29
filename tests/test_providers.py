@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from archscope import codex_cli, providers
 from archscope.cli import main
-from archscope.cloud import Options, execute
+from archscope.cloud import Options, execute, preview
 from archscope.web import create_app
 
 SECRET = "PRIVATE_VALUE_NOT_FOR_UPLOAD"
@@ -78,6 +78,64 @@ def test_env_lock(tmp_path, monkeypatch):
         main(["generate", "--repo", str(tmp_path), "--environment", "personal", "--ai", "assist"])
         == 2
     )
+
+
+def test_stack_sources_use_the_preview_analysis(tmp_path):
+    ui = client(tmp_path)
+    initial = ui.post("/api/preview", json={}).json()
+    (key,) = initial["stacks"]
+    assert initial["stack_sources"] == {key: {"file": "app.yaml"}}
+    assert ui.post("/api/runs", json={"cfn_inputs": {key: {"stack_name": "Old"}}}).is_success
+    response = ui.post(
+        "/api/preview",
+        json={
+            "cfn_inputs": {key: {"stack_name": "Current", "account_id": "123456789012"}},
+            "stacks": {key: "Verification-Only"},
+        },
+    ).json()
+    assert response["stacks"] == [key]
+    assert response["stack_sources"] == {key: {"file": "app.yaml", "stack_name": "Current"}}
+    assert "Verification-Only" not in json.dumps(response)
+    assert "123456789012" not in json.dumps(response)
+    assert ui.get("/api/runs/1").json()["cfn"][key]["stack_name"] == "Old"
+
+
+def test_stack_sources_only_include_target_templates():
+    child = "one/Network/Database"
+    data = {
+        "metadata": {},
+        "diagnostics": [],
+        "nodes": {
+            "db": {"type": "AWS::RDS::DBInstance", "stack_id": child, "repository": "a"},
+            "api": {"type": "AWS::Lambda::Function", "stack_id": "two", "repository": "b"},
+            "tf": {"type": "AWS::S3::Bucket", "stack_id": "tf", "input_type": "terraform"},
+        },
+        "cfn": {
+            "one": {
+                "file": "infra/app.yaml",
+                "stack_name": "Service",
+                "fields": {"Label": {"choices": [SECRET]}},
+                "children": {
+                    child: {"file": "db.yaml", "stack_name": "DB", "fields": {"key": SECRET}},
+                    "one/Other": {"file": "unselected.yaml"},
+                },
+            },
+            "two": {"file": "infra/app.yaml", "region": "us-east-1"},
+        },
+    }
+    result = preview(data, Options(), None)
+    assert result["stacks"] == [child, "two"]
+    assert result["stack_sources"] == {
+        child: {
+            "repository": "a",
+            "file": "db.yaml",
+            "stack_name": "DB",
+            "root_file": "infra/app.yaml",
+            "root_name": "Service",
+        },
+        "two": {"repository": "b", "file": "infra/app.yaml"},
+    }
+    assert SECRET not in json.dumps(result)
 
 
 def test_preview_rejects_changed_destination_or_limits(tmp_path, monkeypatch):

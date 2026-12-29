@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import type { Graph } from "./model";
+import { resourceContext, graphStacks } from "./stackLabels";
 import {
   consoleIndex,
   liveInventory,
@@ -79,6 +80,7 @@ export function AwsResource({
 }
 
 function compareRows(graph: Graph, inv: Inventory) {
+  const { labels } = graphStacks(graph);
   const byState: Record<State, Pair[]> = {
     changed: [],
     not_found: [],
@@ -89,7 +91,7 @@ function compareRows(graph: Graph, inv: Inventory) {
   for (const row of graph.comparison ?? []) {
     const n = graph.nodes[row.node];
     if (!n) continue;
-    const label = [n.repository, n.stack_id?.split("__").at(-1), n.logical_id]
+    const label = [resourceContext(n, labels), n.logical_id]
       .filter(Boolean)
       .join(" / ");
     (row.instances ?? [row]).forEach((x, index) => {

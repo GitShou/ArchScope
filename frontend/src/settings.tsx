@@ -1,4 +1,5 @@
 import { planIds } from "./plan";
+import { stackCaption, type StackSource } from "./stackLabels";
 import { PrimaryAwsFields } from "./PrimaryAwsFields";
 import { scopeError } from "./projectForm";
 import {
@@ -85,6 +86,7 @@ export type Options = {
 type Preview = {
   preview_digest: string;
   stacks: string[];
+  stack_sources?: Record<string, StackSource>;
   model?: string;
   intent: string[];
   nodes: Record<string, string>;
@@ -414,6 +416,10 @@ export function Settings({
     });
   }
   const needsPreview = (live || o.ai) && !preview;
+  function previewStack(id: string) {
+    const source = preview?.stack_sources?.[id];
+    return source ? stackCaption(id, source) : id;
+  }
   const targets = useMemo(
     () => investigationTargets(preview?.nodes ?? {}, preview?.investigation),
     [preview],
@@ -943,7 +949,7 @@ export function Settings({
                   </h3>
                   {preview.stacks.map((s) => (
                     <label key={s}>
-                      スタック名 ・ {s.split("__").pop()}
+                      スタック名 ・ {previewStack(s)}
                       <input
                         placeholder="CloudFormation デプロイ名（任意）"
                         value={target.stacks?.[s] || ""}
@@ -995,7 +1001,7 @@ export function Settings({
                   )}
                   {Object.entries(preview.nodes).map(([id, label]) => (
                     <label key={id}>
-                      {label} ・ {id.split("#")[0]}
+                      {label} ・ {previewStack(id.split("#")[0])}
                       <input
                         placeholder="物理 ID または ARN（空欄は自動）"
                         value={target.mapping[id] || ""}
@@ -1041,7 +1047,7 @@ export function Settings({
                       <option value="">全候補</option>
                       {Array.from(targets, ([id, label]) => (
                         <option key={id} value={id}>
-                          {label} ・ {id.split("#")[0]}
+                          {label} ・ {previewStack(id.split("#")[0])}
                         </option>
                       ))}
                     </select>

@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef, useLayoutEffect } from "react";
 import type { Inputs, Schema } from "./cloudformation";
+import { templateCaption, type StackRepositories } from "./stackLabels";
 import { request, stackConnections } from "./settings";
 import { stackPage, stackPreviewSession } from "./stackImportState";
 
@@ -24,12 +25,14 @@ type Connections = Awaited<ReturnType<typeof stackConnections>>;
 
 export function StackImport({
   schema,
+  repositories,
   runId,
   pending,
   current,
   apply,
 }: {
   schema: Schema;
+  repositories: StackRepositories;
   runId: number;
   pending: (message: string) => void;
   current: Inputs;
@@ -130,7 +133,7 @@ export function StackImport({
   );
   const templates = { ...schema, ...preview?.children };
   function label(id: string) {
-    return templates[id].file + " （" + id + "）";
+    return templateCaption(id, templates, repositories);
   }
   function clear() {
     session.current?.clear();

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { StackImport } from "./StackImport";
+import { templateCaption, type StackRepositories } from "./stackLabels";
 export type Schema = Record<
   string,
   {
     file: string;
+    stack_name?: string;
     children?: Schema;
     region?: string;
     fields: Record<
@@ -24,12 +26,14 @@ export type Inputs = Record<
 export function Parameters({
   runId,
   schema,
+  repositories,
   initial,
   close,
   apply,
 }: {
   runId: number;
   schema: Schema;
+  repositories: StackRepositories;
   initial: Inputs;
   close: () => void;
   apply: (value: Inputs) => void;
@@ -66,12 +70,13 @@ export function Parameters({
           空欄は設定ファイルまたはテンプレートの既定値を使用します。値がない項目は未確定のまま解析します。
         </p>
         <p>
-          機密情報は入力しないでください。指定はページ内で保持し、解決されたリソース名や設定は履歴に残ります。
+          機密情報は入力しないでください。指定はページ内で保持し、指定したスタック名、解決されたリソース名や設定は履歴に残ります。
         </p>
         <StackImport
           key={runId + "-" + reset}
           pending={setPending}
           schema={templates}
+          repositories={repositories}
           runId={runId}
           current={list}
           apply={(next, children) => {
@@ -93,11 +98,10 @@ export function Parameters({
           if (id.includes("/") && !list[id] && !search) return null;
           return (
             <section key={id} className="target">
-              <h3>
+              <h3 title={"内部 ID " + id}>
                 {id.includes("/") && "子スタック ・ "}
-                {root.file}
+                {templateCaption(id, templates, repositories)}
               </h3>
-              <small>{id}</small>
               <label>
                 解析リージョン
                 <input

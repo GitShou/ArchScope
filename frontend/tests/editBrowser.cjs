@@ -736,6 +736,116 @@ async function changeConnectionRoot(browser) {
   );
 }
 
+async function stackLabels(browser) {
+  const root = "R1__cfn0123456789ab";
+  const unnamed = "R1__cfnba9876543210";
+  const front = root + "/Frontend";
+  const back = root + "/Backend";
+  const child = { file: "nested/store.yaml", fields: {} };
+  const cfn = {
+    [root]: {
+      file: "infra/app.yaml",
+      stack_name: "example-prod",
+      fields: {},
+      children: { [front]: child, [back]: child },
+    },
+    [unnamed]: { file: "infra/batch.yaml", fields: {} },
+  };
+  function resource(stack_id, logical_id) {
+    const id = stack_id + "#" + logical_id;
+    const source = { template: (cfn[stack_id] ?? child).file, line: 1 };
+    return [id, { ...nodes.one, id, logical_id, stack_id, source }];
+  }
+  const page = await screen(browser, false, {
+    ...graph,
+    cfn,
+    nodes: Object.fromEntries([
+      resource(root, "Site"),
+      resource(unnamed, "Jobs"),
+      resource(front, "UiData"),
+      resource(back, "ApiData"),
+    ]),
+  });
+  const picker = page.getByLabel("スタックを絞り込み");
+  const labels = await picker.evaluate((select) =>
+    Object.fromEntries(
+      Array.from(select.options, (option) => [option.value, option.text]),
+    ),
+  );
+  assert.match(labels[root], /example-prod/);
+  assert.match(labels[unnamed], /infra\/batch\.yaml/);
+  // The same nested template is used twice. Its path alone is ambiguous.
+  for (const [id, path] of [
+    [front, "Frontend"],
+    [back, "Backend"],
+  ]) {
+    assert.ok(labels[id].startsWith(path), labels[id]);
+    assert.match(labels[id], /store\.yaml/);
+    assert.doesNotMatch(labels[id], /cfn[a-f0-9]{12}/);
+  }
+  await picker.selectOption({ label: labels[front] });
+  assert.equal(await picker.inputValue(), front);
+  await card(page, "UiData").waitFor();
+  await waitForCards(page, 1);
+  await card(page, "UiData").click();
+  const details = page.getByRole("complementary").filter({ hasText: "UiData" });
+  assert.match(await details.innerText(), /Frontend/);
+  assert.doesNotMatch(await details.innerText(), /cfn[a-f0-9]{12}/);
+  await button(page, "リソース一覧").click();
+  for (const [name, label] of [
+    ["Site", "example-prod"],
+    ["Jobs", "infra/batch.yaml"],
+    ["UiData", "Frontend"],
+    ["ApiData", "Backend"],
+  ]) {
+    const row = await page
+      .getByRole("row")
+      .filter({ hasText: name })
+      .innerText();
+    assert.ok(row.includes(label), row);
+    assert.doesNotMatch(row, /cfn[a-f0-9]{12}/);
+  }
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log(
+    "CloudFormation: named, unnamed and repeated nested stack labels and filtering passed",
+  );
+}
+
+async function stackRepositorySwitch(browser) {
+  // Each repository has a single root stack and no nested templates.
+  const first = "R1__cfn0123456789ab";
+  const second = "R2__cfnba9876543210";
+  const template = { file: "example.yml", fields: {} };
+  function resource(stack_id, repository, logical_id) {
+    const id = stack_id + "#" + logical_id;
+    return [id, { ...nodes.one, id, stack_id, repository, logical_id }];
+  }
+  const page = await screen(browser, false, {
+    ...graph,
+    cfn: { [first]: template, [second]: template },
+    nodes: Object.fromEntries([
+      resource(first, "main", "Site"),
+      resource(second, "other", "Jobs"),
+    ]),
+  });
+  const repo = page.getByLabel("リポジトリ", { exact: true });
+  const picker = page.getByLabel("スタックを絞り込み");
+  assert.equal(await repo.inputValue(), "");
+  await picker.selectOption(first);
+  await waitForCards(page, 1);
+  await card(page, "Site").waitFor();
+  await repo.selectOption("other");
+  await card(page, "Jobs").waitFor();
+  await waitForCards(page, 1);
+  await repo.selectOption("");
+  assert.equal(await picker.inputValue(), "");
+  await waitForCards(page, 2);
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log("CloudFormation: switching repositories clears the stack filter");
+}
+
 async function longConnectionRow(browser) {
   const fixture = chainGraph(3);
   const name = "W".repeat(85);
@@ -1407,6 +1517,8 @@ async function run(browser) {
     await browserEdits(browser);
     await connectedResources(browser);
     await changeConnectionRoot(browser);
+    await stackLabels(browser);
+    await stackRepositorySwitch(browser);
     await longConnectionRow(browser);
     await largeComponent(browser);
     await incomingArrows(browser, 4);

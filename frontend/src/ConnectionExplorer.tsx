@@ -10,6 +10,7 @@ import { applyVisibility } from "./viewModel";
 import { filterCount, noFilter } from "./resourceFilter";
 import { DiagramVisibility, ResourceIcon } from "./ResourceList";
 import { HiddenCards } from "./HiddenCards";
+import type { StackLabels } from "./stackLabels";
 
 export type ConnectionView = {
   root: string;
@@ -19,6 +20,7 @@ export type ConnectionView = {
 
 type Props = {
   graph: Graph;
+  stackLabels: StackLabels;
   root: string;
   edit: Edit;
   sharedLinks?: Link[];
@@ -51,6 +53,7 @@ export function ConnectionExplorer(props: Props) {
 function Explorer({
   graph,
   root: initialRoot,
+  stackLabels,
   edit,
   sharedLinks,
   sort,
@@ -195,6 +198,7 @@ function Explorer({
           <small>ここでの非表示はこの画面を閉じるまで有効です。</small>
         )}
         <DiagramVisibility
+          stackLabels={stackLabels}
           nodes={shown.all}
           filter={hide}
           change={changeVisibility}

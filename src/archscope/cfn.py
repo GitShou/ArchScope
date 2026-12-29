@@ -222,6 +222,14 @@ class StackResolver(_Resolver):
         return super()._target(scope, name, kind, attribute, site, source)
 
 
+def _stack_name(name: str | None) -> str | None:
+    if name is not None and (
+        not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,127}", name)
+    ):
+        raise ValueError("stack_name")
+    return name
+
+
 def evaluate(base, roots, inputs):
     loader = Loader()
     configured = []
@@ -245,17 +253,13 @@ def evaluate(base, roots, inputs):
         ):
             raise ValueError("account_id")
         name = item.get("stack_name")
-        if name is not None and (
-            not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,127}", name)
-        ):
-            raise ValueError("stack_name")
         configured.append(
             replace(
                 root,
                 region=region,
                 account_id=account,
                 parameters=values,
-                stack_name=name or root.stack_name,
+                stack_name=_stack_name(name if name is not None else root.stack_name),
             )
         )
         schema[root.id] = {
@@ -308,8 +312,9 @@ def evaluate(base, roots, inputs):
         loader.pseudo[key] = {
             "AWS::Region": custom.get("region") or root.region,
             "AWS::AccountId": custom.get("account_id") or root.account_id,
-            "AWS::StackName": custom.get("stack_name")
-            or (root.stack_name if not scope.parent_id else None),
+            "AWS::StackName": _stack_name(custom.get("stack_name"))
+            if scope.parent_id
+            else root.stack_name,
         }
         loader.conditions[key] = {
             name: symbol.value
@@ -319,12 +324,17 @@ def evaluate(base, roots, inputs):
             and type(symbol.value) is bool
         }
         if scope.parent_id:
-            root_schema = schema[key.partition("/")[0]]
-            root_schema["children"][key] = {
+            template = {
                 "file": scope.path.relative_to(base).as_posix(),
                 "fields": descriptors(loader.docs[scope.path]),
                 "region": loader.pseudo[key]["AWS::Region"],
             }
+            schema[key.partition("/")[0]]["children"][key] = template
+        else:
+            template = schema[key]
+        # Only record the explicit name of this instance, never its other inputs.
+        if stack_name := loader.pseudo[key]["AWS::StackName"]:
+            template["stack_name"] = stack_name
     return graph, schema, {k: v.as_posix() for k, v in paths.items()}, loader
 
 

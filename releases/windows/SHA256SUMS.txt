@@ -1,3 +1,3 @@
-d8386cf9bbde86c71ef728b54a1ce066e83df56c9b8d88bf3957784d571d103e  ArchScope-Portable-0.1.10-win-x64.zip
 cc9de3f95781d839aa980c3cf04786f8b6b153dfe52e674427d951c07f5b28e6  ArchScope-Portable-0.1.11-win-x64.zip
 1fe1834b3e36f02df9392bdea134418296835f48929cd52a44eb92df15f13c65  ArchScope-Portable-0.1.12-win-x64.zip
+5beb6c52ec57dfd0094bc45215c83121fca78b785e4f1942ac8f2ec4adb51b70  ArchScope-Portable-0.1.13-win-x64.zip

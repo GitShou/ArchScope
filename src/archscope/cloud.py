@@ -166,9 +166,41 @@ class Options(Target):
             raise HTTPException(422, "Bedrock のリージョンを確認してください") from exc
 
 
+def _stack_sources(data: dict, stacks: list[str]) -> dict[str, dict[str, str]]:
+    """Label only preview targets, without exposing the template input schema."""
+    roots = data.get("cfn", {})
+    repositories = {
+        node["stack_id"]: node["repository"]
+        for node in data["nodes"].values()
+        if node.get("stack_id") and node.get("repository")
+    }
+    sources = {}
+    for key in stacks:
+        root_id, _, child = key.partition("/")
+        root = roots.get(root_id)
+        if not root:
+            continue
+        template = root.get("children", {}).get(key) if child else root
+        if not template:
+            continue
+        source = {"file": template["file"]}
+        if repo := repositories.get(key):
+            source["repository"] = repo
+        if name := template.get("stack_name"):
+            source["stack_name"] = name
+        if child:
+            source["root_file"] = root["file"]
+            if name := root.get("stack_name"):
+                source["root_name"] = name
+        sources[key] = source
+    return sources
+
+
 def preview(data, opts, runtime, *, registration=None):
+    stacks = sorted(stack_ids(data["nodes"]))
     result = {
-        "stacks": sorted(stack_ids(data["nodes"])),
+        "stacks": stacks,
+        "stack_sources": _stack_sources(data, stacks),
         "nodes": resource_names(data["nodes"]),
         "endpoint": (runtime.url or "リージョン標準") if runtime else None,
         "provider": runtime.provider if runtime else None,

@@ -62,6 +62,12 @@ IaC以外では、対応するSDK呼び出し、接続先、DockerfileやCI定�
 
 [services.yaml](../src/archscope/services.yaml) はAWS一覧取得と照合の台帳。CloudFormation型ごとに対応するTerraform型、サービス、API、応答の配列・ID・比較対象の項目を定義する。[型の別名とページ送り](../src/archscope/catalog.py)、関係ルール、表示用アイコンは別に管理する。
 
+### スタックの表示名
+
+[解析処理](../src/archscope/cfn.py)は検証済みの解析スタック名があれば、対応するルートまたは子のスキーマに `stack_name` を記録する。構成図・一覧・詳細・差分は[共通の表示処理](../frontend/src/stackLabels.ts)で相対パスと論理 ID の経路を組み合わせる。再照合した子は更新後のテンプレートを使う。AWS 照合のプレビューは、その対象の解析履歴から表示に必要なファイル名、指定名、リポジトリ名だけを `stack_sources` に抽出する。
+
+内部の `stack_id`、履歴、照合キーは変更しない。以前の履歴は既存のファイル情報を使用する。自分用 HTML では収録済みの定義元パスを使い、共有用 HTML にスタック名やファイルパスを追加しない。
+
 ### 実スタックの取得と再照合
 
 [Web API](../src/archscope/web.py) と [スタック照合処理](../src/archscope/stack_inputs.py) で取得と再照合を分離する。以下は Web 画面が使う POST 操作。

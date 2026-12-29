@@ -4,6 +4,7 @@ import { Operations } from "./Operations";
 import { useDownload } from "./useDownload";
 import { DesignExport, useDocuments } from "./DesignExport";
 import { RunDiff } from "./RunDiff";
+import { graphStacks, resourceContext } from "./stackLabels";
 import { drawing, listLinks } from "./documentData";
 import { displayPositions } from "./export";
 import { AwsResource, AwsDifference } from "./AwsDifference";
@@ -760,6 +761,21 @@ function App() {
     () => (targetGraph && expanding ? instanceGraph(targetGraph) : targetGraph),
     [targetGraph, expanding],
   );
+  const {
+    labels: stackLabels,
+    repositories: stackRepositories,
+    choices: allStacks,
+  } = useMemo(() => graphStacks(g), [g]);
+  const stackChoices = useMemo(
+    () =>
+      repository
+        ? allStacks.filter(
+            ([id]) => stackRepositories.get(id.split("/")[0]) === repository,
+          )
+        : allStacks,
+    [allStacks, stackRepositories, repository],
+  );
+  const hasChildren = stackChoices.some(([id]) => id.includes("/"));
   const repos = useMemo(
     () =>
       Array.from(
@@ -775,7 +791,7 @@ function App() {
   function resourceLabel(id: string) {
     const node = g?.nodes[id];
     const name = node?.logical_id || short(id);
-    return [node?.repository, node?.stack_id?.split("__").at(-1), name]
+    return [node && resourceContext(node, stackLabels), name]
       .filter(Boolean)
       .join(" / ");
   }
@@ -1143,6 +1159,7 @@ function App() {
         <Parameters
           runId={id}
           schema={g.cfn}
+          repositories={stackRepositories}
           initial={cfn}
           close={() => setDialog(false)}
           apply={(next) => {
@@ -1672,6 +1689,12 @@ function App() {
                   onChange={(e) => {
                     const v = e.target.value;
                     filterRepo(v);
+                    if (
+                      stack &&
+                      v &&
+                      stackRepositories.get(stack.split("/")[0]) !== v
+                    )
+                      pickStack("");
                     setFocusFilter(noFilter);
                     setHide(noFilter);
                     setListFilter((current) => ({
@@ -1782,46 +1805,34 @@ function App() {
                     />
                     無効も表示
                   </label>
-                  {Object.keys(g.nodes).some((id) =>
-                    g.nodes[id].stack_id?.includes("/"),
-                  ) && (
-                    <>
-                      <label>
-                        <input
-                          type="checkbox"
-                          disabled={depth <= 2}
-                          checked={stacks}
-                          onChange={(e) => groupStacks(e.target.checked)}
-                        />
-                        スタック枠
-                      </label>
-                      <select
-                        aria-label="スタックを絞り込み"
-                        value={stack}
-                        onChange={(e) => {
-                          pickStack(e.target.value);
-                          pick("");
-                        }}
-                      >
-                        <option value="">全スタック</option>
-                        {Array.from(
-                          new Set(
-                            Object.values(g.nodes)
-                              .map((n) => n.stack_id)
-                              .filter(
-                                (id): id is string =>
-                                  !!id && !!g.cfn?.[id.split("/")[0]],
-                              ),
-                          ),
-                        )
-                          .sort()
-                          .map((id) => (
-                            <option key={id} value={id}>
-                              {id.split("__").pop()}
-                            </option>
-                          ))}
-                      </select>
-                    </>
+                  {hasChildren && (
+                    <label>
+                      <input
+                        type="checkbox"
+                        disabled={depth <= 2}
+                        checked={stacks}
+                        onChange={(e) => groupStacks(e.target.checked)}
+                      />
+                      スタック枠
+                    </label>
+                  )}
+                  {(hasChildren || stackChoices.length > 1 || !!stack) && (
+                    <select
+                      aria-label="スタックを絞り込み"
+                      title={stackLabels.get(stack) || "全スタック"}
+                      value={stack}
+                      onChange={(e) => {
+                        pickStack(e.target.value);
+                        pick("");
+                      }}
+                    >
+                      <option value="">全スタック</option>
+                      {stackChoices.map(([id, label]) => (
+                        <option key={id} value={id}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
                   )}
                 </>
               )}
@@ -1894,6 +1905,7 @@ function App() {
                 )}
               {tab === 0 && (
                 <DiagramVisibility
+                  stackLabels={stackLabels}
                   sort={listSort}
                   nodes={diagramCandidates}
                   filter={hide}
@@ -1902,6 +1914,7 @@ function App() {
               )}
               {tab === 1 && (
                 <ResourceTools
+                  stackLabels={stackLabels}
                   sort={listSort}
                   nodes={nodes}
                   filter={listFilter}
@@ -1993,6 +2006,7 @@ function App() {
                   )
                 ) : (
                   <ResourceTable
+                    stackLabels={stackLabels}
                     nodes={nodes}
                     rows={rows}
                     sort={listSort}
@@ -2219,9 +2233,9 @@ function App() {
                       {n.instance_count !== undefined && (
                         <p>静的なインスタンス数　{n.instance_count}</p>
                       )}
-                      {n.stack_id && g.cfn && (
-                        <p>
-                          {n.stack_id.split("__").pop()} ・{" "}
+                      {n.stack_id && stackLabels.has(n.stack_id) && (
+                        <p title={"内部 ID " + n.stack_id}>
+                          スタック　{stackLabels.get(n.stack_id)} ・{" "}
                           {n.state === "false"
                             ? "無効"
                             : n.state === "unknown"
@@ -2239,6 +2253,7 @@ function App() {
                         (Object.hasOwn(g.nodes, n.id) ||
                           Object.hasOwn(editor.data.external ?? {}, n.id)) && (
                           <ConnectionExplorer
+                            stackLabels={stackLabels}
                             graph={g}
                             root={n.id}
                             edit={editor.data}

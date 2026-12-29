@@ -1,5 +1,6 @@
 import { memo, useEffect, useId, useRef, useState } from "react";
 import { icon } from "./layout";
+import { resourceContext, type StackLabels } from "./stackLabels";
 import { icons } from "./icons";
 import {
   chooseCandidates,
@@ -75,21 +76,25 @@ export function ResourceIcon({ type }: { type: string }) {
 }
 
 type Props = {
+  stackLabels: StackLabels;
   nodes: Resource[];
   filter: ResourceFilter;
   change: (next: ResourceFilter) => void;
 };
 
-function ResourceName({ node }: { node: Resource }) {
+function ResourceName({
+  node,
+  stackLabels,
+}: {
+  node: Resource;
+  stackLabels: StackLabels;
+}) {
+  const context = resourceContext(node, stackLabels);
   return (
-    <span className="resource-name" title={node.id}>
+    <span className="resource-name" title={context || node.id}>
       {resourceName(node)}
       <small>
-        {[
-          node.repository,
-          node.stack_id?.split("__").pop(),
-          node.annotation?.label && node.logical_id,
-        ]
+        {[context, node.annotation?.label && node.logical_id]
           .filter(Boolean)
           .join(" / ")}
       </small>
@@ -104,6 +109,7 @@ const choiceOrder: ChoiceKey[] = ["types", "ids", "excludedServices"];
 
 function Choices({
   nodes,
+  stackLabels,
   filter,
   change,
   sort,
@@ -224,7 +230,11 @@ function Choices({
             />
             {!services && <ResourceIcon type={type} />}
             <span>
-              {node ? <ResourceName node={node} /> : type}
+              {node ? (
+                <ResourceName node={node} stackLabels={stackLabels} />
+              ) : (
+                type
+              )}
               {node && <small>{description}</small>}
             </span>
             {!node && <small>{description} 件</small>}
@@ -329,7 +339,7 @@ export function ResourceTools(props: ChoiceProps) {
   );
 }
 
-export function ResourceTags({ nodes, filter, change }: Props) {
+export function ResourceTags({ nodes, filter, change, stackLabels }: Props) {
   if (!filterCount(filter) && !filter.query) return null;
   const byId = filter.ids.length
     ? new Map(nodes.map((n) => [n.id, n]))
@@ -356,7 +366,11 @@ export function ResourceTags({ nodes, filter, change }: Props) {
           <button
             key={key + value}
             aria-label={label + " を解除"}
-            title={node?.id || label}
+            title={
+              (node?.stack_id && stackLabels.get(node.stack_id)) ||
+              node?.id ||
+              label
+            }
             onClick={() => change(toggleChoice(filter, key, value))}
           >
             {key !== "excludedServices" && (
@@ -376,10 +390,12 @@ export function ResourceTags({ nodes, filter, change }: Props) {
 
 const ResourceRow = memo(function ResourceRow({
   n,
+  stackLabels,
   selected,
   pick,
 }: {
   n: Resource;
+  stackLabels: StackLabels;
   selected: boolean;
   pick: (id: string) => void;
 }) {
@@ -388,7 +404,7 @@ const ResourceRow = memo(function ResourceRow({
       <td>
         <button aria-current={selected}>
           <ResourceIcon type={n.type} />
-          <ResourceName node={n} />
+          <ResourceName node={n} stackLabels={stackLabels} />
         </button>
       </td>
       <td>{n.type}</td>
@@ -398,6 +414,7 @@ const ResourceRow = memo(function ResourceRow({
 
 export function ResourceTable({
   nodes,
+  stackLabels,
   filter,
   change,
   selected,
@@ -437,7 +454,12 @@ export function ResourceTable({
 
   return (
     <section className="resource-table">
-      <ResourceTags nodes={nodes} filter={filter} change={change} />
+      <ResourceTags
+        stackLabels={stackLabels}
+        nodes={nodes}
+        filter={filter}
+        change={change}
+      />
       {rows.length ? (
         <table>
           <thead>
@@ -449,6 +471,7 @@ export function ResourceTable({
           <tbody>
             {rows.map((n) => (
               <ResourceRow
+                stackLabels={stackLabels}
                 key={n.id}
                 n={n}
                 selected={selected === n.id}
