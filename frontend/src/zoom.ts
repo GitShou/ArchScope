@@ -1,3 +1,24 @@
+import type { ConnectionView } from "./ConnectionExplorer";
+
+// Changing range/origin starts a new view. A list selection moves only the
+// center, and a diagram click or deselection leaves the camera untouched.
+export function connectionCamera(
+  root: string | undefined,
+  focus: ConnectionView["focus"] | undefined,
+  positions: Record<string, { x: number; y: number }>,
+) {
+  if (root === undefined || !focus) return;
+  const id = focus === "root" ? root : focus.id;
+  if (!Object.hasOwn(positions, id))
+    return focus === "root" ? ({ mode: "fit" } as const) : undefined;
+  const point = positions[id];
+  return {
+    mode: focus === "root" ? "zoom" : "center",
+    x: point.x + 100,
+    y: point.y + 43,
+  } as const;
+}
+
 // At fit, a large connected component can shrink a 200 × 86 card to a few
 // pixels. Aim for 240 CSS pixels, keeping the card clear of the zoom bar.
 export function connectionZoom(

@@ -1,6 +1,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { connectionZoom, panAxis, wheelFactor, zoomAxis } from "../src/zoom.ts";
+import {
+  connectionCamera,
+  connectionZoom,
+  panAxis,
+  wheelFactor,
+  zoomAxis,
+} from "../src/zoom.ts";
+
+test("only the root resets zoom, while list navigation preserves it and diagram selection stays put", () => {
+  const pos = { root: { x: 1, y: 2 }, row: { x: 101, y: 202 } };
+  assert.deepEqual(connectionCamera("root", "root", pos), {
+    mode: "zoom",
+    x: 101,
+    y: 45,
+  });
+  assert.deepEqual(connectionCamera("root", { id: "row" }, pos), {
+    mode: "center",
+    x: 201,
+    y: 245,
+  });
+  assert.deepEqual(connectionCamera("root", "root", {}), { mode: "fit" });
+  assert.equal(connectionCamera("root", null, pos), undefined);
+  assert.equal(connectionCamera("root", { id: "hidden" }, pos), undefined);
+});
 
 test("wheel direction, line and page units and small deltas", () => {
   assert.equal(wheelFactor(-100, 0, 600), 1.3);

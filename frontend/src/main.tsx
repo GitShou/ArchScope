@@ -1,5 +1,6 @@
 import { DiagnosticPanel, useDiagnosticCursor } from "./DiagnosticPanel";
 import { comparisonCounts } from "./analysisSummary";
+import { comparisonLabel } from "./awsComparison";
 import { AnalysisNotice } from "./AnalysisNotice";
 import { AnalysisGuide } from "./AnalysisGuide";
 import { Operations } from "./Operations";
@@ -31,7 +32,14 @@ import { captureCamera } from "./ZoomCanvas";
 import { downloadFigure, bindLayout } from "./export";
 import { NetworkPanel } from "./NetworkPanel";
 import { ZoomCanvas } from "./ZoomCanvas";
-import { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import {
+  useState,
+  useEffect,
+  useRef,
+  useMemo,
+  useCallback,
+  useReducer,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { NodeName, fitText, Frames, icon, color, type Layout } from "./layout";
 import "./style.css";
@@ -45,13 +53,9 @@ import {
   ListIcon,
   ResourceIcon,
 } from "./ResourceList";
+import { initialWorkspace, workspaceNavigation } from "./workspaceNavigation";
 import { resourceRows } from "./resourceRows";
-import { defaultResourceSort } from "./resourceSort";
-import {
-  filterCount,
-  noFilter,
-  type ResourceFilter,
-} from "./resourceFilter";
+import { filterCount, noFilter, type ResourceFilter } from "./resourceFilter";
 import { names } from "./views";
 import { destination, prepareView } from "./viewModel";
 import { useEdits } from "./edit";
@@ -679,25 +683,44 @@ function App() {
   const analysisBlocked = busy || checking || !!monitorError;
   const source = useSourceCursor(h.view_key, id);
   const diagnosticCursor = useDiagnosticCursor(h.view_key, id);
-  const [loadedGraph, setG] = useState<Graph | undefined>(snapshot?.graph),
-    [loadedId, setLoadedId] = useState(id),
-    [selection, selectDiagram] = useState(initial?.sel ?? ""),
-    [rowSelection, selectRow] = useState(initial?.sel ?? ""),
-    [listFilter, setListFilter] = useState(noFilter),
-    [listSort, setListSort] = useState(defaultResourceSort);
+  const [workspace, dispatch] = useReducer(
+    workspaceNavigation,
+    initial,
+    initialWorkspace,
+  );
+  const {
+    selection,
+    extraCards,
+    rowSelection,
+    listFilter,
+    listSort,
+    sourceSite,
+    stack,
+    repository,
+    expandTF,
+    mode,
+    choice,
+    hide,
+    nearby,
+    focusFilter,
+  } = workspace;
+  const [loadedGraph, setG] = useState<Graph | undefined>(snapshot?.graph);
+  const [loadedId, setLoadedId] = useState(id);
   const raw = loadedId === id ? loadedGraph : undefined;
   const [loadFailure, setLoadFailure] = useState<{
     id: number;
     message: string;
   }>();
   const [retryLoad, reloadGraph] = useState(0);
-  const [extraCards, setExtraCards] = useState<string[]>([]);
-  const [sourceSite, setSourceSite] = useState<SourceStep>();
-  const pick = useCallback((id: string) => {
-    setExtraCards([]);
-    selectDiagram(id);
-    selectRow(id);
-  }, []);
+  const pick = useCallback((id: string) => dispatch({ type: "pick", id }), []);
+  const setHide = useCallback(
+    (filter: ResourceFilter) => dispatch({ type: "visibility", filter }),
+    [],
+  );
+  const setListFilter = useCallback(
+    (filter: ResourceFilter) => dispatch({ type: "filter", filter }),
+    [],
+  );
   const [dep, show] = useState(initial?.dep ?? false);
   useEffect(() => {
     if (!id || snapshot) return;
@@ -710,19 +733,13 @@ function App() {
         if (alive) {
           setLoadedId(id);
           setG(data);
-          setSourceSite(undefined);
-          setListFilter(noFilter);
-          pickStack("");
+          dispatch({ type: "history" });
           if (
             Object.keys(data.nested_templates || {}).length ||
             data.edges.some((e) => e.rule_id === "terraform.expression")
           )
             show(true);
           choose(0);
-          filterRepo("");
-          setFocusFilter(noFilter);
-          setHide(noFilter);
-          pick("");
         }
       })
       .catch((e) => {
@@ -736,16 +753,13 @@ function App() {
   const [dialog, setDialog] = useState(false);
   const [inactive, showInactive] = useState(initial?.inactive ?? false);
   const [stacks, groupStacks] = useState(initial?.stacks ?? true);
-  const [stack, pickStack] = useState(initial?.stack ?? "");
   const [settings, configure] = useState(false);
   const [diagnosticFocus, focusDiagnostic] = useState<{
     node: string;
     label: string;
   }>();
   const [targetIndex, choose] = useState(initial?.targetIndex ?? 0);
-  const [repository, filterRepo] = useState(initial?.repository ?? "");
   const current = raw?.targets?.[targetIndex];
-  const [expandTF, setExpandTF] = useState(initial?.expandTF ?? false);
   const hasTF = useMemo(
     () =>
       Object.values(raw?.nodes ?? {}).some((n) => n.tf_instances !== undefined),
@@ -828,8 +842,6 @@ function App() {
     if (!snapshot && g && ((tab === 4 && !hasAWS) || (tab === 5 && !hasAI)))
       view(0);
   }, [g, tab, hasAWS, hasAI]);
-  const [mode, changeMode] = useState(initial?.mode ?? 0);
-  const [choice, setDepth] = useState<number | undefined>(initial?.depth);
   const resourceCount = useMemo(
     () => Object.keys(g?.nodes || {}).length,
     [g?.nodes],
@@ -864,14 +876,6 @@ function App() {
     embeddedEdit(mode, repository),
     !snapshot && !!h.server_edits,
   );
-  const [hide, setHide] = useState<ResourceFilter>(initial?.hide ?? noFilter);
-  const [nearby, includeNearby] = useState(initial?.nearby ?? false);
-  const [focusFilter, setFocusFilter] = useState<ResourceFilter>({
-    excludedServices: initial?.excludedServices ?? [],
-    query: initial?.narrow ?? "",
-    types: initial?.resourceTypes ?? [],
-    ids: initial?.resourceIds ?? [],
-  });
   const diagram = tab === 0;
   const traversalRoot = diagram && mode === 10 ? selection : "";
   const options = useMemo(
@@ -937,7 +941,7 @@ function App() {
   }, [source.cursor]);
   useEffect(() => {
     navigation.current++;
-    setExtraCards([]);
+    dispatch({ type: "clearExtra" });
   }, [
     editScope,
     depth,
@@ -973,18 +977,8 @@ function App() {
       return;
     }
     alert("");
-    if (repository !== next.repository)
-      setListFilter((current) => ({ ...noFilter, query: current.query }));
-    setExpandTF(individual);
-    filterRepo(next.repository);
-    pickStack(next.stack);
+    dispatch({ type: "resource", id, target: next, individual });
     showInactive(next.inactive);
-    changeMode(next.mode);
-    includeNearby(next.nearby);
-    setFocusFilter(next.filter);
-    setHide(noFilter);
-    setDepth(next.depth);
-    pick(id);
     view(0);
   }
   const sel =
@@ -992,17 +986,13 @@ function App() {
       ? ((rows.find((row) => row.id === rowSelection) ?? rows[0])?.id ?? "")
       : selection;
   const n = subset?.nodes[sel];
-  function openSource(step: SourceStep) {
-    if (!step.node || !g?.nodes[step.node]) return;
-    if (repository && repository !== g.nodes[step.node].repository) {
-      filterRepo("");
-      setFocusFilter(noFilter);
-      setHide(noFilter);
-    }
-    setListFilter({ ...noFilter, ids: [step.node] });
-    setSourceSite(step);
-    selectRow(step.node);
+  function openDetails(id: string, step?: SourceStep) {
+    if (!g?.nodes[id]) return;
+    dispatch({ type: "details", id, repository: g.nodes[id].repository, step });
     view(1);
+  }
+  function openSource(step: SourceStep) {
+    if (step.node) openDetails(step.node, step);
   }
   const application = g?.application?.version === 1 ? g.application : undefined;
   const hasFlow = useMemo(
@@ -1019,8 +1009,7 @@ function App() {
   const allowBatch = depth !== 1 && !filtered?.summary;
   function pickCard(key: string, extend: boolean) {
     const ids = selectCards(selectedCards, key, allowBatch && extend);
-    pick(ids[0] ?? "");
-    setExtraCards(ids.slice(1));
+    dispatch({ type: "pick", id: ids[0] ?? "", extra: ids.slice(1) });
   }
   const members = n && groupsById?.[n.id];
   // The impact view needs its selected resource as the traversal root.
@@ -1034,12 +1023,6 @@ function App() {
       (x) => x.state === "true" && /^AWS::EC2::(VPC|Subnet)$/.test(x.type),
     );
   const state = g?.comparison?.find((d) => d.node === sel);
-  const status: Record<string, string> = {
-    present: "存在確認",
-    unknown: "判定不能",
-    changed: "設定変更",
-    not_found: "指定IDなし",
-  };
   function download() {
     const url = URL.createObjectURL(
       new Blob(
@@ -1103,8 +1086,11 @@ function App() {
     () => preview && JSON.stringify(preview, null, 2),
     [preview],
   );
-  function switchDiagram(kind: number) {
-    changeMode(kind);
+  function switchDiagram(
+    action: { type: "diagram"; mode: number } | { type: "adjust" },
+  ) {
+    const kind = action.type === "adjust" ? 0 : action.mode;
+    dispatch(action);
     show(
       [6, 7, 8, 9, 10].includes(kind) ||
         ([0, 1, 2].includes(kind) &&
@@ -1280,13 +1266,7 @@ function App() {
             settings={() => configure(true)}
             adjust={() => {
               view(0);
-              switchDiagram(0);
-              setFocusFilter(noFilter);
-              setHide(noFilter);
-              setDepth(2);
-              filterRepo("");
-              pickStack("");
-              pick("");
+              switchDiagram({ type: "adjust" });
             }}
           />
         )}
@@ -1705,21 +1685,11 @@ function App() {
                   aria-label="リポジトリ"
                   value={repository}
                   onChange={(e) => {
-                    const v = e.target.value;
-                    filterRepo(v);
-                    if (
-                      stack &&
-                      v &&
-                      stackRepositories.get(stack.split("/")[0]) !== v
-                    )
-                      pickStack("");
-                    setFocusFilter(noFilter);
-                    setHide(noFilter);
-                    setListFilter((current) => ({
-                      ...noFilter,
-                      query: current.query,
-                    }));
-                    pick("");
+                    dispatch({
+                      type: "repository",
+                      repository: e.target.value,
+                      stackOwner: stackRepositories.get(stack.split("/")[0]),
+                    });
                   }}
                 >
                   <option value="">全リポジトリ</option>
@@ -1748,7 +1718,10 @@ function App() {
                   aria-label="構成図の種類"
                   value={mode}
                   onChange={(e) => {
-                    switchDiagram(Number(e.target.value));
+                    switchDiagram({
+                      type: "diagram",
+                      mode: Number(e.target.value),
+                    });
                   }}
                 >
                   {names.map((name, i) => (
@@ -1764,8 +1737,7 @@ function App() {
                     aria-label="構成図の詳細度"
                     value={depth}
                     onChange={(e) => {
-                      setDepth(+e.target.value);
-                      pick("");
+                      dispatch({ type: "depth", depth: +e.target.value });
                     }}
                   >
                     {(shared ? sharedLevels : levels).map((name, i) => (
@@ -1790,11 +1762,7 @@ function App() {
                     type="checkbox"
                     checked={expandTF}
                     onChange={(e) => {
-                      setExpandTF(e.target.checked);
-                      setFocusFilter(noFilter);
-                      setHide(noFilter);
-                      pick("");
-                      setDepth(4);
+                      dispatch({ type: "instances", expand: e.target.checked });
                     }}
                   />
                   TF 個別展開
@@ -1840,8 +1808,7 @@ function App() {
                       title={stackLabels.get(stack) || "全スタック"}
                       value={stack}
                       onChange={(e) => {
-                        pickStack(e.target.value);
-                        pick("");
+                        dispatch({ type: "stack", stack: e.target.value });
                       }}
                     >
                       <option value="">全スタック</option>
@@ -1964,14 +1931,19 @@ function App() {
                 )}
                 {filtering && (
                   <>
-                    <button onClick={() => setFocusFilter(noFilter)}>
+                    <button onClick={() => dispatch({ type: "clearFocus" })}>
                       対象表示を終了
                     </button>
                     <label>
                       <input
                         type="checkbox"
                         checked={nearby}
-                        onChange={(e) => includeNearby(e.target.checked)}
+                        onChange={(e) =>
+                          dispatch({
+                            type: "nearby",
+                            include: e.target.checked,
+                          })
+                        }
                       />
                       直接の接続先も表示
                     </label>
@@ -2029,9 +2001,7 @@ function App() {
                     rows={rows}
                     sort={listSort}
                     onSort={(next) => {
-                      // A fallback row in the list must not select a diagram card.
-                      selectRow(sel);
-                      setListSort(next);
+                      dispatch({ type: "sort", activeRow: sel, sort: next });
                     }}
                     selected={sel}
                     pick={pick}
@@ -2083,13 +2053,12 @@ function App() {
                           className="rel"
                           key={key}
                           onClick={() => {
-                            setDepth(4);
-                            setHide(noFilter);
-                            pick(key);
-                            if (Object.keys(edited?.nodes || {}).length > 250) {
-                              includeNearby(false);
-                              setFocusFilter({ ...noFilter, ids: [key] });
-                            }
+                            dispatch({
+                              type: "member",
+                              id: key,
+                              isolate:
+                                Object.keys(edited?.nodes || {}).length > 250,
+                            });
                           }}
                         >
                           {edited?.nodes[key].logical_id} ・{" "}
@@ -2324,7 +2293,7 @@ function App() {
                           <b>
                             {state.instances
                               ? "個別照合 " + state.instances.length + " 件"
-                              : status[state.status]}
+                              : comparisonLabel(state.status)}
                           </b>
                         </p>
                       )}
@@ -2474,14 +2443,7 @@ function App() {
                   view(kind);
                 }}
                 locate={openResource}
-                details={(node) => {
-                  if (repository && g.nodes[node]?.repository !== repository)
-                    filterRepo("");
-                  setListFilter({ ...noFilter, ids: [node] });
-                  setSourceSite(undefined);
-                  selectRow(node);
-                  view(1);
-                }}
+                details={openDetails}
                 settings={() => configure(true)}
                 investigate={(node) => {
                   focusDiagnostic({ node, label: resourceLabel(node) });
@@ -2554,12 +2516,12 @@ function App() {
                           <b>
                             {x.instances
                               ? "Plan 個別照合 " + x.instances.length + " 件"
-                              : status[x.status]}
+                              : comparisonLabel(x.status)}
                           </b>
                           　{short(x.node)}{" "}
                           {x.instances?.map((i, index) => (
                             <div key={index}>
-                              {i.id || "未確定"} ・ {status[i.status]}
+                              {i.id || "未確定"} ・ {comparisonLabel(i.status)}
                               {Object.entries(i.changes).map(([field, d]) => (
                                 <div key={field}>
                                   {field}　

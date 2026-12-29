@@ -10,6 +10,7 @@ import {
 import type { Layout } from "./layout";
 import type { ConnectionView } from "./ConnectionExplorer";
 import {
+  connectionCamera,
   connectionZoom,
   panAxis,
   positionAxis,
@@ -345,11 +346,9 @@ export function ZoomCanvas({
       const top = dialog.getBoundingClientRect().top + dialog.clientTop;
       const bottom = top + dialog.clientHeight;
       if (frame.height > dialog.clientHeight)
-        dialog.scrollTop +=
-          frame.top + frame.height / 2 - (top + bottom) / 2;
+        dialog.scrollTop += frame.top + frame.height / 2 - (top + bottom) / 2;
       else if (frame.top < top) dialog.scrollTop += frame.top - top;
-      else if (frame.bottom > bottom)
-        dialog.scrollTop += frame.bottom - bottom;
+      else if (frame.bottom > bottom) dialog.scrollTop += frame.bottom - bottom;
     }
   }
 
@@ -357,19 +356,16 @@ export function ZoomCanvas({
   const limit = connection?.limit;
   const focus = connection?.focus;
   useLayoutEffect(() => {
-    if (origin === undefined || !focus) return;
+    const move = connectionCamera(origin, focus, layout.pos);
+    if (!move) return;
     const area = canvas.current!;
-    const id = focus === "root" ? origin : focus.id;
-    const target = Object.hasOwn(layout.pos, id) ? layout.pos[id] : null;
     const applyFocus = () => {
       const frame = area.getBoundingClientRect();
       if (!frame.width || !frame.height) return false;
-      // List navigation only moves the diagram. Range and root changes
-      // start a fresh view, falling back to fit when the root is hidden.
-      if (focus === "root") {
+      if (move.mode !== "center") {
         reset();
         maxZoom.current = 16;
-        if (!target) return true;
+        if (move.mode === "fit") return true;
         const bar = diagram
           .current!.querySelector(".zoom")!
           .getBoundingClientRect();
@@ -384,10 +380,8 @@ export function ZoomCanvas({
         zoom.current = next;
         area.style.setProperty("--zoom", String(next));
       }
-      if (target) {
-        center(target.x + 100, target.y + 43);
-        revealConnectionDiagram(area, frame);
-      }
+      center(move.x, move.y);
+      revealConnectionDiagram(area, frame);
       return true;
     };
     // Synchronous grid layouts mount before showModal gives the dialog a size.
