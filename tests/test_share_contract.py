@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from archscope.design_data import Document
-from archscope.design_render import spreadsheet
+from archscope.design_render import slides, spreadsheet, word
 
 CONTRACT = json.loads(
     (Path(__file__).parents[1] / "frontend/tests/shareContract.json").read_text(encoding="utf-8")
@@ -34,6 +34,20 @@ def data_rows(book, index):
     sheet = ET.fromstring(book.read(f"xl/worksheets/sheet{index}.xml"))
     rows = sheet.findall(".//{*}sheetData/{*}row")[3:]
     return [[table[int(v.text)] for v in row.findall("{*}c/{*}v")] for row in rows]
+
+
+def check_forbidden(office, level):
+    # Include metadata, relationships and unreferenced strings, not just the visible rows.
+    tokens = [
+        token
+        for rule in CONTRACT["forbidden"]
+        if level in rule["levels"]
+        for token in rule["tokens"]
+    ]
+    for path in office.namelist():
+        part = office.read(path)
+        for token in tokens:
+            assert token.encode() not in part, (path, token)
 
 
 @pytest.mark.parametrize("level", CONTRACT["levels"])
@@ -62,12 +76,25 @@ def test_real_workbook_contains_only_agreed_labels_and_links(level):
             for n in expected["nodes"]
             for c in n.get("changes", [])
         ]
-        # Include metadata, relationships and unreferenced shared strings in the leak check.
-        parts = [book.read(path) for path in book.namelist()]
-        for rule in CONTRACT["forbidden"]:
-            if level in rule["levels"]:
-                for token in rule["tokens"]:
-                    assert all(token.encode() not in part for part in parts), token
+        check_forbidden(book, level)
+
+
+@pytest.mark.parametrize("level", CONTRACT["levels"])
+@pytest.mark.parametrize(
+    "fmt,writer,path",
+    [("docx", word, "word/document.xml"), ("pptx", slides, "ppt/notesSlides/notesSlide1.xml")],
+)
+def test_document_and_speaker_notes_follow_the_same_policy(level, fmt, writer, path):
+    document = Document.model_validate(dict(payload(level), format=fmt))
+    expected = CONTRACT["levels"][level]
+    with ZipFile(BytesIO(writer(document))) as office:
+        text = "\n".join(ET.fromstring(office.read(path)).itertext())
+        for node in expected["nodes"]:
+            for key in ("id", "name", "type"):
+                assert node[key] in text
+        for edge in expected["edges"]:
+            assert edge["label"] in text
+        check_forbidden(office, level)
 
 
 @pytest.mark.parametrize("field", ["name", "type"])

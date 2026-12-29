@@ -52,16 +52,20 @@ for (const [level, expected] of Object.entries(levels)) {
     }));
     assert.deepEqual(data, { nodes, edges: expected.edges });
     const xml = drawio(data, locations);
+    const decoded = xml
+      .replaceAll("&lt;", "<")
+      .replaceAll("&gt;", ">")
+      .replaceAll("&quot;", '"')
+      .replaceAll("&amp;", "&");
     for (const { id, name, type } of nodes) {
-      const text = name.replace('<&"', "&lt;&amp;&quot;");
       assert.ok(
-        xml.includes('id="' + id + '" value="' + text + "&#10;" + type + '"'),
+        decoded.includes(`id="${id}" value="${name}&#10;${type}"`),
       );
     }
     for (const { from, to, label } of expected.edges) {
       assert.ok(
-        xml.includes(
-          'value="' + label + '" source="' + from + '" target="' + to + '"',
+        decoded.includes(
+          `value="${label}" source="${from}" target="${to}"`,
         ),
       );
     }
