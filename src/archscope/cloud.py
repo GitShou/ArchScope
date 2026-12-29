@@ -338,6 +338,7 @@ def execute(data, opts, runtime, repo=None, progress=None, *, keep_partial=False
             check()  # the AI setting may have changed while acquiring the inventory
         progress.stage = runtime.provider + " 解析"
         runtime.check_cancel = progress.check
+        runtime.check_selection = getattr(progress, "check_selection", None)
         if opts.investigation:
             investigate(data, opts, runtime, repo, progress)
         else:

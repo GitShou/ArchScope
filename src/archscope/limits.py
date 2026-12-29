@@ -119,6 +119,14 @@ class Usage:
             usage["reserved_usd"] = str(self.reserved_usd)
 
 
+def check_dispatch(runtime) -> None:
+    """Recheck saved settings immediately before sending, never during settlement."""
+    if validate := getattr(runtime, "check_selection", None):
+        validate()
+    if check := getattr(runtime, "check_cancel", None):
+        check()
+
+
 def metered(runtime, maximum, call):
     budget = getattr(runtime, "monthly", None)
     check = getattr(runtime, "check_cancel", None)
@@ -126,15 +134,15 @@ def metered(runtime, maximum, call):
         ledger, limit = budget
         month, _ = ledger.update(maximum, limit)
         runtime.usage.reserved_usd = maximum
-        try:
-            if check:
-                check()
-        except InterruptedError:
-            # The lock for this reservation can outlast a cancel request. No
-            # inference was sent, so return the full amount to the same month.
+    try:
+        check_dispatch(runtime)
+    except Exception:
+        # The reservation can outlast a cancellation or settings change.
+        # Any failed preflight is still before dispatch. Return it in full.
+        if budget:
             ledger.update(-maximum, month=month)
             runtime.usage.reserved_usd = None
-            raise
+        raise
     # If usage is lost after dispatch, retain the reservation for this UTC month.
     runtime.calls += 1
     runtime.usage.unknown = True

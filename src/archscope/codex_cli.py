@@ -9,6 +9,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
+from .limits import check_dispatch
+
 
 class MissingCLI(ValueError):
     pass
@@ -122,6 +124,7 @@ def login():
 
 
 def infer(runtime, prompt, schema):
+    check_dispatch(runtime)
     end = monotonic() + runtime.timeout
     binary = login()
     with TemporaryDirectory(prefix="archscope-task-") as folder:
@@ -157,8 +160,7 @@ def infer(runtime, prompt, schema):
             cmd.extend(["--model", runtime.model])
         cmd.append("-")
         raw = ("Use only the following input. Do not call tools or read files. " + prompt).encode()
-        if runtime.check_cancel:
-            runtime.check_cancel()
+        check_dispatch(runtime)
         with subprocess.Popen(
             cmd,
             cwd=root,
@@ -168,9 +170,11 @@ def infer(runtime, prompt, schema):
             stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ) as proc:
-            runtime.calls += 1
-            runtime.usage.unknown = True
             try:
+                # The child may take time to start. No prompt has crossed stdin yet.
+                check_dispatch(runtime)
+                runtime.calls += 1
+                runtime.usage.unknown = True
                 while True:
                     if runtime.check_cancel:
                         runtime.check_cancel()

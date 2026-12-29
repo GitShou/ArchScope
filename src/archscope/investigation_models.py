@@ -92,6 +92,7 @@ class InvestigationModels:
         start = self._start(step)
         client = self.clients[start]
         client.check_cancel = self.primary.check_cancel
+        client.check_selection = getattr(self.primary, "check_selection", None)
         if client.check_cancel:
             client.check_cancel()
         total = self._totals()

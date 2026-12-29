@@ -8,7 +8,7 @@ from decimal import Decimal
 
 from .bedrock import Runtime
 from .connections import NAMES, available, environment, provider_name, valid_profile
-from .limits import Usage, metered, prices, request_cost
+from .limits import Usage, check_dispatch, metered, prices, request_cost
 
 # Retain the existing policy imports for callers of this module.
 __all__ = [
@@ -109,6 +109,7 @@ def openai_call(runtime, prompt, schema, maximum):
         },
     }
     key = _openai_key()
+    check_dispatch(runtime)
     runtime.calls += 1
     count = api_request("responses/input_tokens", base, runtime.timeout, key=key)["input_tokens"]
     if type(count) is not int or count < 0:
@@ -167,6 +168,7 @@ class Adapter:
         self.calls = 0
         self.usage = Usage()
         self.check_cancel = None
+        self.check_selection = None
 
     def probe(self):
         if self.provider == "codex":

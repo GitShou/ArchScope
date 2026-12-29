@@ -13,7 +13,7 @@ from .bedrock_check import explain, https_check
 from .connections import bedrock_defaults
 from .connections import bedrock_endpoint as endpoint
 from .data_paths import data_dir
-from .limits import BudgetExceeded, Usage, metered, prices, request_cost
+from .limits import BudgetExceeded, Usage, check_dispatch, metered, prices, request_cost
 
 
 class Runtime:
@@ -66,14 +66,14 @@ class Runtime:
             raise ValueError("model")
         self.input_rate, self.output_rate, self.limit = prices(args)
         self.check_cancel = None
+        self.check_selection = None
         self.calls = 0
         self.usage = Usage()
 
     def converse(self, *, modelId, messages, inferenceConfig, plan=False):
         if self.calls or modelId != self.model:
             raise ValueError("unexpected request")
-        if self.check_cancel:
-            self.check_cancel()
+        check_dispatch(self)
         session = self.session
         if session is None:
             session = boto3.Session(profile_name=self.profile, region_name=self.region)
@@ -90,8 +90,7 @@ class Runtime:
             ),
         )
         if self.use_count_tokens:
-            if self.check_cancel:
-                self.check_cancel()
+            check_dispatch(self)
             self.operation = "CountTokens"
             self.calls += 1
             count = api.count_tokens(modelId=modelId, input={"converse": {"messages": messages}})[

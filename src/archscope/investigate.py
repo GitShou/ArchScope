@@ -149,6 +149,8 @@ def observe(opts, kind, identity, progress):
 
     def client(name):
         api = session.client(name, region_name=opts.region, config=config)
+        if validate := getattr(progress, "check_selection", None):
+            validate()
         progress.check()
         return api
 
