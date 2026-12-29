@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 assert.match(process.argv[2], /^\d{1,5}$/);
 const root = "http://127.0.0.1:" + process.argv[2];
 (async () => {
-  const browser = await chromium.launch({ channel: "msedge" });
+  const browser = await chromium.launch({ channel: process.env.UI_BROWSER || "msedge" });
   let page;
   const errors = [];
   const forbidden = [

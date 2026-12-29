@@ -11,7 +11,22 @@ jobs:
       - run: uv sync --frozen --python 3.12
       - run: uv run ruff check .
       - run: uv run mypy src
+      - run: uv run python tools/diagnostic_contract.py
       - run: uv run pytest
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+        working-directory: frontend
+      - run: npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
+        working-directory: frontend
+      - name: Check diagnosis, visibility and generated Excel sheets in Edge
+        shell: pwsh
+        run: |
+          $env:ARCHSCOPE_BENCH_PYTHON = (Resolve-Path .venv/Scripts/python.exe).Path
+          node frontend/tests/diagnosticBrowser.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node frontend/tests/resourceOutputBrowser.cjs
   frontend:
     runs-on: windows-latest
     defaults:

@@ -177,7 +177,7 @@ async function check(browser, repo, term) {
   await page.close();
 }
 (async () => {
-  const browser = await chromium.launch({ channel: "msedge" });
+  const browser = await chromium.launch({ channel: process.env.UI_BROWSER || "msedge" });
   try {
     await check(browser, "legacy-orders", "orders");
     if (process.argv.includes("--public")) {
