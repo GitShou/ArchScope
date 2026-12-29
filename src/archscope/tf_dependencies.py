@@ -192,6 +192,10 @@ def cardinalities(tree):
                     yield names[1] + "." + names[2], name, shape(item.children[-1])
 
 
+def _cardinality_facts(sid: str, digest: bytes, tree: Tree) -> list:
+    return file_facts(("tf", sid, digest), lambda: list(cardinalities(tree)))
+
+
 def supplement(base: Path, graph, result) -> None:
     modules = {}
     contents: dict = {}
@@ -227,10 +231,7 @@ def supplement(base: Path, graph, result) -> None:
                     )
                 digest, tree = contents[rel]
                 module.add(tree, rel)
-                facts = file_facts(
-                    ("tf", sid, digest),
-                    lambda tree=tree: list(cardinalities(tree)),
-                )
+                facts = _cardinality_facts(sid, digest, tree)
                 for key, field, cardinality in facts:
                     if cardinality and cardinality[0] == "var":
                         cardinality = variables.get(cardinality[1])

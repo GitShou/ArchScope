@@ -52,7 +52,7 @@ def next_page_token(page: dict, seen: set[str], outgoing: str = "NextToken") -> 
 
 def read_pages(call, service, method, params):
     incoming, outgoing = pagination(service, method)
-    seen = set()
+    seen: set[str] = set()
     while True:
         page = call(service, method, **params)
         if service == "cloudfront":
@@ -285,7 +285,7 @@ def collect(
         raise ValueError("invalid identity")
     if identity["Account"] != account:
         raise ValueError("account mismatch")
-    conflicts = set()
+    conflicts: set[tuple[str, str]] = set()
     for kind in SOURCES:
         if kind in PARENTS or kind == WAF_ASSOCIATION:
             # Do not follow a parent whose own identity is out of scope.
@@ -300,7 +300,7 @@ def collect(
         result["stacks"] = {}
         for stack in sorted(set(stacks)):
             try:
-                entries = {}
+                entries: dict[str, list[str] | None] = {}
                 for page in read_pages(
                     call, "cloudformation", "list_stack_resources", {"StackName": stack}
                 ):
@@ -371,7 +371,7 @@ def compare(nodes, snapshot, mapping, bindings=None, plan=None):
     if not isinstance(mapping, dict) or set(mapping) - nodes.keys():
         raise ValueError("unknown mapping")
     nodes, mapping, owners = instances(nodes, mapping, plan)
-    groups = {}
+    groups: dict[str, dict] = {}
     for key, identity, via, actual, candidates in correlate(
         nodes, snapshot, mapping, bindings, plan, owners
     ):
