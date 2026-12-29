@@ -75,6 +75,16 @@ const root = "http://127.0.0.1:" + process.argv[2];
     );
   const first = () => button(/最初の解析/);
   const filter = () => page.locator(".resource-picker > button");
+  async function checkChoiceOrder() {
+    const modes = page.locator(".resource-choices .choice-mode button");
+    await modes.first().waitFor();
+    assert.deepEqual(await modes.allTextContents(), [
+      "リソース種別",
+      "リソース名",
+      "サービス",
+    ]);
+    assert.equal(await modes.first().getAttribute("aria-pressed"), "true");
+  }
   async function checkGuide(scope = page) {
     const link = scope.getByRole("link", { name: "操作ガイド", exact: true });
     assert.equal(await link.getAttribute("href"), "/guide.html");
@@ -955,6 +965,7 @@ const root = "http://127.0.0.1:" + process.argv[2];
     const listRows = page.locator(".resource-table tbody tr");
     await waitCount(listRows, 4);
     await filter().click();
+    await checkChoiceOrder();
     await button("全選択").click();
     await button("全解除").click();
     await button("サービス").click();
@@ -995,6 +1006,8 @@ const root = "http://127.0.0.1:" + process.argv[2];
       name: "非表示にするリソース",
     });
     await hiddenChoices.waitFor();
+    await checkChoiceOrder();
+    await button("リソース名", hiddenChoices).click();
     const query = label("候補を検索");
     await query.fill("Files");
     assert.deepEqual(await geometry(), original);
@@ -1022,6 +1035,7 @@ const root = "http://127.0.0.1:" + process.argv[2];
     assert.equal(await mode.inputValue(), "1");
     assert.equal(await label("作成依存を表示").count(), 0);
     await filter().click();
+    await button("リソース名", hiddenChoices).click();
     await query.fill("BucketPolicy");
     assert.equal(await hiddenChoices.locator(".choice-items input").count(), 0);
     await query.fill("Lambda");

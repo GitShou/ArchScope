@@ -148,6 +148,37 @@ header .active-provider {
   color: #17304b;
   padding: 10px 24px;
 }
+.analysis-notices:empty {
+  display: none;
+}
+.analysis-notices > :is(.usage, .edit-warning, p) + .usage {
+  border-top: 1px solid #778b912e;
+}
+.usage.analysis-notice {
+  position: relative;
+  padding-right: 56px;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+}
+.analysis-notice .notice-close {
+  position: absolute;
+  top: 5px;
+  right: 12px;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font-size: 21px;
+  line-height: 1;
+}
+.analysis-notice .notice-close:is(:hover, :focus-visible) {
+  background: #658d982b;
+  border-color: currentColor;
+}
 .usage strong {
   color: inherit;
 }
@@ -430,10 +461,11 @@ header button:first-of-type {
 }
 
 .active-aws {
+  height: auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem 1rem;
+  gap: 12px;
   overflow-wrap: anywhere;
 }
 .active-aws button {
@@ -466,10 +498,4 @@ header button:first-of-type {
 .design-docs p[role="alert"] {
   color: #bc403d;
   white-space: normal;
-}
-.active-aws {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
 }

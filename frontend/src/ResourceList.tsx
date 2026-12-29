@@ -100,6 +100,8 @@ function ResourceName({ node }: { node: Resource }) {
 type ChoiceProps = Props & { sort: ResourceSort };
 type PickerProps = ChoiceProps & { hide: boolean };
 
+const choiceOrder: ChoiceKey[] = ["types", "ids", "excludedServices"];
+
 function Choices({
   nodes,
   filter,
@@ -108,10 +110,7 @@ function Choices({
   hide,
   id,
 }: PickerProps & { id: string }) {
-  const keys: ChoiceKey[] = hide
-    ? ["ids", "types", "excludedServices"]
-    : ["types", "ids", "excludedServices"];
-  const [key, setKey] = useState<ChoiceKey>(keys[0]);
+  const [key, setKey] = useState<ChoiceKey>(choiceOrder[0]);
   const [text, search] = useState("");
   const [limit, show] = useState(100);
   const term = text.trim().toLowerCase();
@@ -161,7 +160,7 @@ function Choices({
         </div>
       )}
       <div className="choice-mode">
-        {keys.map((k) => (
+        {choiceOrder.map((k) => (
           <button
             key={k}
             aria-pressed={key === k}

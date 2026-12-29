@@ -385,6 +385,7 @@ async function reopen(page, level, expected, forbidden = []) {
       assert.equal(await dialog.locator(".canvas g[data-index]").count(), reachable.size - 1);
       await dialog.locator(".resource-picker > button").click();
       const choices = dialog.getByRole("group", { name: "非表示にするリソース" });
+      await choices.getByRole("button", { name: /^リソース名/ }).click();
       assert.equal(await choices.getByRole("checkbox").count(), reachable.size);
       const dialogText = await dialog.innerText();
       for (const value of forbidden) assert.ok(!dialogText.includes(value), "Disclosure in shared connections");
@@ -428,6 +429,7 @@ async function smoke(browser, files) {
   const startZoom=await scale();
   assert.ok(Number(startZoom)>1);
   const picker = await visibility(page);
+  await picker.getByRole("button", { name: "リソース名", exact: true }).click();
   const search = picker.getByLabel("候補を検索");
   await search.fill("flowMiddle");
   assert.deepEqual(await positions(), original);
@@ -447,6 +449,7 @@ async function smoke(browser, files) {
   await page.getByRole("button", {name:"全体表示",exact:true}).click();
   assert.deepEqual(await positions(), original);
   await visibility(page);
+  await picker.getByRole("button", { name: "リソース名", exact: true }).click();
   await picker.getByRole("checkbox", { name: /extra/ }).check();
   await page.keyboard.press("Escape");
   await card("extra").waitFor({ state: "detached" });

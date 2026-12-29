@@ -2,7 +2,9 @@
 
 ## 現在の対応状況
 
-Windows 版 0.1.6 は [配布 ZIP](../releases/windows/ArchScope-Portable-0.1.6-win-x64.zip) から展開してそのまま起動できる。利用中のデータは `data` に集約し、移動や更新時に引き継ぐ。外部リポジトリや認証情報は別途用意する。
+Windows 版 0.1.7 は [配布 ZIP](../releases/windows/ArchScope-Portable-0.1.7-win-x64.zip) から展開してそのまま起動できる。利用中のデータは `data` に集約し、移動や更新時に引き継ぐ。外部リポジトリや認証情報は別途用意する。
+
+0.1.7 では[通知欄](04-screen-design.md#analysis-notices)をタブ直下にまとめ、解析完了、部分解析、通常の AI 利用状況を個別に閉じられるようにした。構成図・接続画面の「非表示」と一覧の「絞り込み」は「リソース種別」「リソース名」「サービス」の順に統一した。[検証記録](10-benchmarks.md#checks-analysis-notices)を参照。
 
 0.1.6 では接続画面で、表示範囲を初期の2段先から直接のみ、3段先以降、全件に切り替えられる。元の図とは別にカードを一時的に隠せる。設定は接続画面を閉じると破棄する。大きな接続図にも通常の図と同じ矢印の統合処理を適用する。[検証記録](10-benchmarks.md#checks-connection-visibility)を参照。
 

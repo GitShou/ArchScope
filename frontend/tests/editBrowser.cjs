@@ -104,13 +104,14 @@ async function intercept(route, server_edits, result) {
 const card = (page, id) => page.locator('.canvas g[aria-label="' + id + '"]');
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const tools = (page) => page.locator("details.edits > summary");
-async function screen(browser, serverEdits = true, result = graph) {
+async function screen(browser, serverEdits = true, result = graph, apiFixture) {
   const page = await browser.newPage({
     viewport: { width: 1440, height: 950 },
     serviceWorkers: "block",
   });
   page.setDefaultTimeout(6000);
   await page.route("**/*", (route) => intercept(route, serverEdits, result));
+  if (apiFixture) await page.route(origin + home + "api/**", apiFixture);
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(origin + home);
   return page;
@@ -120,6 +121,183 @@ async function committed(page) {
     .getByText("編集を保存中…", { exact: true })
     .waitFor({ state: "detached" });
 }
+async function analysisNotices(browser) {
+  const partialRuns = runs.map((run) => ({ ...run, partial: 1 }));
+  const result = {
+    ...graph,
+    metadata: { partial: true },
+    ai_usage: {
+      provider: "mock",
+      model: "notice-test",
+      mode: "local",
+      api_attempts: 1,
+    },
+  };
+  const job = {
+    job: "first",
+    status: "completed",
+    run: 2,
+    analysed: 4,
+    reused: 0,
+  };
+  let starts = 0,
+    polls = 0;
+  const finish = Promise.withResolvers();
+  const page = await screen(browser, false, result, async (route) => {
+    const request = route.request();
+    const api = new URL(request.url()).pathname.slice(home.length);
+    if (api === "api/runs")
+      return route.fulfill({
+        json: { view_key, repo: "demo", runs: partialRuns },
+      });
+    if (api === "api/jobs")
+      return route.fulfill({
+        json: request.method() === "POST" ? { job: "retry-" + ++starts } : job,
+      });
+    if (api === "api/jobs/retry-1") {
+      const running = {
+        job: "retry-1",
+        status: "running",
+        stage: "解析中のテスト",
+        analysed: 0,
+        reused: 0,
+      };
+      if (!polls++) return route.fulfill({ json: running });
+      await finish.promise;
+      return route.fulfill({
+        json: { ...running, status: "failed", message: "テスト用の失敗" },
+      });
+    }
+    if (api === "api/jobs/retry-2") {
+      partialRuns.unshift({ ...partialRuns[0], id: 3 });
+      return route.fulfill({ json: { ...job, job: "retry-2", run: 3 } });
+    }
+    if (api === "api/runs/3") return route.fulfill({ json: result });
+    return route.fallback();
+  });
+  const dark = button(page, "ダークモード");
+  if ((await dark.getAttribute("aria-pressed")) !== "true") await dark.click();
+  await page.locator("body.night").waitFor();
+  const notices = page.getByRole("region", { name: "通知", exact: true });
+  await notices.waitFor();
+  assert.equal(await page.locator("nav + .analysis-notices").count(), 1);
+  const completed = button(notices, "解析完了の通知を閉じる");
+  const partial = button(notices, "部分解析の通知を閉じる");
+  const usage = button(notices, "AI利用状況の通知を閉じる");
+  const history = page.getByLabel("解析履歴", { exact: true });
+  await partial.waitFor();
+  await completed.click();
+  await page
+    .locator('[data-status="completed"]')
+    .waitFor({ state: "detached" });
+  await partial.click();
+  await page.getByText(/部分解析です/).waitFor({ state: "detached" });
+  await usage.click();
+  await button(page, "リソース一覧").click();
+  await button(page, "構成図").click();
+  await card(page, "one").waitFor();
+  assert.equal(await completed.count(), 0);
+  assert.equal(await partial.count(), 0);
+  assert.equal(await usage.count(), 0);
+  await history.selectOption("1");
+  await partial.waitFor();
+  await usage.waitFor();
+  assert.equal(await completed.count(), 0);
+  await usage.click();
+  await partial.click();
+
+  const start = page.getByRole("button", { name: /解析を実行/ });
+  await start.click();
+  try {
+    await button(page, "中断").waitFor();
+    assert.equal(await completed.count(), 0);
+    assert.equal(
+      await page
+        .locator('[data-status="running"] button[aria-label*="閉じる"]')
+        .count(),
+      0,
+    );
+  } finally {
+    finish.resolve();
+  }
+  await page.locator('[data-status="failed"]').waitFor();
+  assert.equal(await completed.count(), 0);
+  assert.equal(
+    await page
+      .locator('[data-status="failed"] button[aria-label*="閉じる"]')
+      .count(),
+    0,
+  );
+  await start.click();
+  await completed.waitFor();
+  await partial.waitFor();
+  await usage.waitFor();
+  assert.equal(await history.inputValue(), "3");
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log(
+    "Analysis notices: independent dismissal, dark mode, run change and retry passed",
+  );
+}
+
+async function noticeWarnings(browser) {
+  const result = {
+    ...graph,
+    metadata: { partial: true },
+    diagnostics: [
+      { code: "AWS_TARGET_FAILED", scope: "test-only" },
+      { code: "OPENAI_SKIPPED", scope: "mock-warning" },
+    ],
+    ai_usage: { provider: "mock", model: "mock", api_attempts: 1 },
+  };
+  const page = await screen(browser, false, result, async (route) => {
+    const api = new URL(route.request().url()).pathname.slice(home.length);
+    if (api === "api/runs")
+      return route.fulfill({
+        json: {
+          view_key,
+          repo: "demo",
+          runs,
+          active_aws: {
+            account: "000000000000",
+            region: "ap-northeast-1",
+            profile: "mock",
+            limit: 1,
+            cache_minutes: 0,
+          },
+        },
+      });
+    if (api === "api/jobs")
+      return route.fulfill({
+        json: {
+          job: "cancelled",
+          status: "cancelled",
+          analysed: 1,
+          reused: 0,
+          resumable: true,
+          run: 1,
+        },
+      });
+    return route.fallback();
+  });
+  const notices = page.getByRole("region", { name: "通知", exact: true });
+  await button(notices, "部分解析の通知を閉じる").waitFor();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await button(notices, "部分解析の通知を閉じる").click();
+  assert.equal(await notices.getByRole("alert").count(), 2);
+  assert.equal(await notices.locator(".notice-close").count(), 0);
+  await button(notices, "再開").waitFor();
+  await button(notices, "結果を表示").waitFor();
+  const aws = page.getByRole("region", { name: "通常の解析の AWS 照合先" });
+  await button(aws, "今回だけローカル解析").waitFor();
+  assert.ok((await aws.boundingBox()).height < 320);
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log(
+    "Analysis notices: warnings, resume controls and compact AWS options retained",
+  );
+}
+
 async function pendingReview(browser) {
   const inference = {
     from: "one",
@@ -328,6 +506,24 @@ async function largeComponent(browser) {
   );
 }
 
+async function openConnectionNames(dialog) {
+  await dialog.locator(".resource-picker > button").click();
+  const choices = dialog.getByRole("group", { name: "非表示にするリソース" });
+  await choices.waitFor();
+  const modes = choices.locator(".choice-mode button");
+  // An existing hide condition adds a count, not a different default tab.
+  assert.deepEqual(
+    (await modes.allTextContents()).map((text) =>
+      text.replace(/ \(\d+\)$/, ""),
+    ),
+    ["リソース種別", "リソース名", "サービス"],
+  );
+  assert.equal(await modes.first().getAttribute("aria-pressed"), "true");
+  assert.equal(await choices.getByRole("checkbox").count(), 2);
+  await choices.getByRole("button", { name: /^リソース名/ }).click();
+  return choices;
+}
+
 async function connectionVisibility(dialog, rows) {
   const positions = await cardPositions(dialog);
   const edges = dialog.locator(".canvas g[data-edge]");
@@ -362,8 +558,7 @@ async function connectionVisibility(dialog, rows) {
   await restore.click();
   await card(dialog, "four").waitFor();
 
-  await button(dialog, "非表示").click();
-  const choices = dialog.getByRole("group", { name: "非表示にするリソース" });
+  const choices = await openConnectionNames(dialog);
   const query = choices.getByLabel("候補を検索");
   assert.equal(await choices.getByRole("checkbox").count(), 3);
   // Clicking the label in a native modal must toggle its checkbox without
@@ -379,7 +574,7 @@ async function connectionVisibility(dialog, rows) {
   await choices.waitFor({ state: "detached" });
   await restore.click();
   await card(dialog, "two").waitFor();
-  await button(dialog, "非表示").click();
+  await openConnectionNames(dialog);
   await query.fill("four");
   assert.deepEqual(await cardPositions(dialog), positions);
   await button(choices, "全選択").click();
@@ -491,7 +686,7 @@ async function connectedResources(browser) {
     await page.setViewportSize({ width, height });
     const box = await dialog.locator(".canvas").boundingBox();
     assert.ok(box && box.height >= 180 && box.width > 200);
-    await dialog.locator(".resource-picker > button").click();
+    await openConnectionNames(dialog);
     const picker = dialog.locator(".choice-items");
     assert.ok((await picker.boundingBox()).height >= 70);
     await picker.locator("label").filter({ hasText: "four" }).click();
@@ -697,6 +892,8 @@ async function run(browser) {
     await incomingArrows(browser, 4);
     await incomingArrows(browser, 250);
     await pendingReview(browser);
+    await analysisNotices(browser);
+    await noticeWarnings(browser);
   } finally {
     await browser.close();
   }

@@ -8,7 +8,7 @@ ArchScope は CloudFormation、Terraform、アプリケーションのコード�
 
 ## Windows ですぐに使う
 
-[ポータブル版 0.1.6 をダウンロード](releases/windows/ArchScope-Portable-0.1.6-win-x64.zip) · [SHA-256](releases/windows/SHA256SUMS.txt) · [起動・更新手順](docs/13-distribution.md)
+[ポータブル版 0.1.7 をダウンロード](releases/windows/ArchScope-Portable-0.1.7-win-x64.zip) · [SHA-256](releases/windows/SHA256SUMS.txt) · [起動・更新手順](docs/13-distribution.md)
 
 Windows x64 では ZIP を右クリックして **「すべて展開」** を選び、展開先の `ArchScope` フォルダーで **`ArchScope.exe`** をダブルクリックします。ブラウザーが開きます。インストールや管理者権限は不要です。
 
@@ -16,7 +16,7 @@ Windows x64 では ZIP を右クリックして **「すべて展開」** を選
 
 ## 利用目的から選ぶ
 
-画面上部の **「操作ガイド」** を選ぶと、作業中の画面を残して別タブで使い方を確認できます。Windows 版は 0.1.1 から同梱しています。操作ガイドの図05は 0.1.6、ほかの19画面は 0.1.5 で合成サンプルを使って撮影しています。
+画面上部の **「操作ガイド」** を選ぶと、作業中の画面を残して別タブで使い方を確認できます。Windows 版は 0.1.1 から同梱しています。操作ガイドは合成サンプルで撮影し、通知欄や「非表示」の画面を 0.1.7 に合わせて更新しています。
 
 [単独で使える操作ガイド](docs/ArchScope-Guide.html)（HTML、約5.5 MB）には、20枚の画面と練習用サンプルが入っています。GitHub から取得する場合はリンク先の「Download raw file」で保存し、ブラウザーで開いてください。
 
@@ -129,6 +129,8 @@ uv run archscope generate --repo examples/orders --ai assist --provider bedrock 
     .\Start-Demo.ps1
 
 任意のローカルリポジトリでは .venv\Scripts\python.exe -m archscope.web --repo PATH を使用します。--config で入力設定、--snapshot と --mapping の組で照合用の保存済みデータ、--port でポート、--db で履歴ファイルを指定できます。通常の解析ボタンでは外部へ接続しません。AWS・AI 設定から別途実行できます。
+
+[解析の通知](docs/04-screen-design.md#analysis-notices)はタブのすぐ下にまとまっています。「解析完了」「部分解析です」や AI の利用状況は、右端の **×** で個別に閉じられます。閉じても履歴や解析結果は変わりません。次の解析が完了すると新しい通知が表示されます。
 
 履歴はポータブル版で `data/history.sqlite`、ソース版で `%LOCALAPPDATA%/ArchScope/history.sqlite` に保存します。機密情報を含み得るため社外共有は避けてください。履歴比較は同じ起動対象内でノード、比較対象の設定項目、関係、コード操作を比較します。部分解析を含む比較は行いません。通常・ローカル用の JSON には、選択した回の全対象が含まれます。注釈は含みません。[共有用の範囲](#sharing)も確認してください。ローカルのアプリは実行中のみ利用可能です。
 
@@ -261,7 +263,9 @@ EC2 などを選ぶと、関連付けを特定できた SG などを「配置・
 
 ### 構成図からカードを一時的に隠す
 
-構成図の **「非表示」** を開き、隠したいリソース名にチェックを入れます。種別やサービスでも選べます。たとえば「サービス」で S3 にチェックすると、今の図から S3 のカードとそこにつながる線だけが消えます。ほかのカードの位置、グループや集約の内訳は保たれます。
+構成図と接続画面の **「非表示」**、リソース一覧の **「絞り込み」** は、どれも **「リソース種別」→「リソース名」→「サービス」** の順に並びます。開くたびに先頭の「リソース種別」が選択されます。
+
+構成図の **「非表示」** では、隠したい項目にチェックを入れます。たとえば「サービス」で S3 にチェックすると、今の図から S3 のカードとそこにつながる線だけが消えます。ほかのカードの位置、グループや集約の内訳は保たれます。
 
 - 「候補を検索」は候補だけを絞ります。「全選択」「全解除」は開いている欄で検索に一致する全候補に作用します。複数の欄にチェックがある場合は、どれかに該当すれば非表示になります。
 - 図のカードをクリックして詳細の「このカードを一時的に隠す」も使えます。Ctrl または Shift で複数選択した場合はまとめて隠せます。
@@ -272,7 +276,7 @@ EC2 などを選ぶと、関連付けを特定できた SG などを「配置・
 
 カードの詳細で **「このリソースと接続先に絞る」** を押します。例えば A → B ← C → D で B を隠していても、A を選ぶと別画面に **2段先まで** の A・B・C が表示されます。「表示範囲」を「1段先まで（直接のみ）」にすると A・B、「3段先まで」または「すべて」にすると A・B・C・D が表示されます。右側の一覧には起点から最短で何段先かが表示されます。一覧を検索しても図のカードは消えません。
 
-接続画面の **「非表示」** で、名前・種別・サービスごとにカードを隠せます。図や一覧でカードを選んで「このカードを一時的に隠す」も使えます。Ctrl または Shift を押しながら選ぶとまとめて隠せます。「すべて」で中継する B を隠しても、C と D は同じ位置に残ります。段数を切り替えても非表示条件は維持されます。共通の宛先への線は通常の構成図と同じ条件でまとめ、矢印に「×件数」を表示します。「すべて再表示」は接続画面だけに作用します。
+接続画面の **「非表示」** で、リソース種別・リソース名・サービスごとにカードを隠せます。図や一覧でカードを選んで「このカードを一時的に隠す」も使えます。Ctrl または Shift を押しながら選ぶとまとめて隠せます。「すべて」で中継する B を隠しても、C と D は同じ位置に残ります。段数を切り替えても非表示条件は維持されます。共通の宛先への線は通常の構成図と同じ条件でまとめ、矢印に「×件数」を表示します。「すべて再表示」は接続画面だけに作用します。
 
 「元の図に戻る」または Esc で元の選択・配置・非表示条件に戻ります。接続画面は開くたびに「2段先まで」で始まり、一時非表示は解除されます。共有 HTML はファイルに収録された範囲だけをたどります。[対象になる接続と操作手順](docs/04-screen-design.md#connected-resources)も参照してください。
 
@@ -334,7 +338,7 @@ uv run --frozen archscope-web --repo "$env:TEMP\archscope-md-demo" --port 8774
 uv build --wheel --out-dir diagram-output/wheel
 uv export --frozen --no-dev --no-emit-project --output-file diagram-output/wheel/deps.txt
 uv venv --python 3.12 .venv-check
-uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.6-py3-none-any.whl
+uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.7-py3-none-any.whl
 uv pip check --python .venv-check/Scripts/python.exe
 ```
 

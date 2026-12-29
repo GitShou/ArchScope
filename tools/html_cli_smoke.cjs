@@ -59,6 +59,7 @@ async function verify(browser, file, level) {
   const original = await positions();
   await page.getByRole("button", { name: "非表示", exact: true }).click();
   const picker = page.getByRole("group", { name: "非表示にするリソース" });
+  await picker.getByRole("button", { name: "リソース名", exact: true }).click();
   await picker.getByLabel("候補を検索").fill(
     level === "local" ? "WorkerAlpha" : "Lambda",
   );

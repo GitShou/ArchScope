@@ -1,3 +1,4 @@
+import { AnalysisNotice } from "./AnalysisNotice";
 import { AnalysisGuide } from "./AnalysisGuide";
 import { Operations } from "./Operations";
 import { useDownload } from "./useDownload";
@@ -1204,74 +1205,6 @@ function App() {
           </button>
         </header>
       )}
-      {!snapshot && h.active_aws && (
-        <section
-          className="usage active-aws"
-          aria-label="通常の解析の AWS 照合先"
-        >
-          <b>次回の AWS 照合先</b>
-          <span>
-            {h.active_aws.account} ・ {h.active_aws.region} ・{" "}
-            {h.active_aws.profile}
-          </span>
-          <small>
-            API 上限 {h.active_aws.limit} 回{" "}
-            {h.active_aws.cache_minutes > 0
-              ? "・一覧を最大 " + h.active_aws.cache_minutes + " 分再利用"
-              : ""}
-          </small>
-          <button
-            disabled={analysisBlocked || saving || !h.repo}
-            title="AWS 取得と AI 解析を今回だけ省略します"
-            onClick={() => runLocal()}
-          >
-            今回だけローカル解析
-          </button>
-        </section>
-      )}
-      {job && (
-        <div className="usage" role="status" data-status={job.status}>
-          {job.status === "running"
-            ? job.stage
-            : job.status === "completed"
-              ? "解析完了"
-              : job.status === "cancelled"
-                ? "中断済み"
-                : "解析失敗"}
-          {job.run &&
-            h.runs.some((r) => r.id === job.run) &&
-            " " + runLabel(job.run)}
-          {job.run &&
-            job.run !== id &&
-            h.runs.some((r) => r.id === job.run) && (
-              <button disabled={saving} onClick={() => setId(job.run!)}>
-                結果を表示
-              </button>
-            )}
-          　解析 {job.analysed} 件 ・ 再利用 {job.reused} 件{" "}
-          {!!job.file_hits &&
-            "・式または接続情報を再利用 " + job.file_hits + " ファイル"}
-          {job.status === "running" && (
-            <button
-              disabled={job.cancelled}
-              onClick={() => cancel().catch((e) => alert(String(e)))}
-            >
-              {job.cancelled ? "中断要求済み" : "中断"}
-            </button>
-          )}
-          {job.status === "cancelled" &&
-            (job.resumable ? (
-              <button
-                disabled={analysisBlocked || saving}
-                onClick={() => run(undefined, job.job)}
-              >
-                再開
-              </button>
-            ) : (
-              "解析条件・接続先を確認して再実行してください"
-            ))}
-        </div>
-      )}
       <nav className={snapshot ? undefined : "app-tabs"}>
         {[
           "構成図",
@@ -1471,34 +1404,175 @@ function App() {
           </details>
         )}
       </nav>
-      {checking && <p role="status">解析状況を確認中…</p>}
-      {monitorError && (
-        <p role="alert">
-          {monitorError}
-          <button disabled={busy || checking || saving} onClick={reconnect}>
-            状態を再取得
-          </button>
-        </p>
-      )}
-      {!!id &&
-        !raw &&
-        (loadFailure?.id === id ? (
+      <div className="analysis-notices" role="region" aria-label="通知">
+        {job && (
+          <AnalysisNotice key={job.job} label="解析完了" status={job.status}>
+            {job.status === "running"
+              ? job.stage
+              : job.status === "completed"
+                ? "解析完了"
+                : job.status === "cancelled"
+                  ? "中断済み"
+                  : "解析失敗"}
+            {job.run &&
+              h.runs.some((r) => r.id === job.run) &&
+              " " + runLabel(job.run)}
+            {job.run &&
+              job.run !== id &&
+              h.runs.some((r) => r.id === job.run) && (
+                <button disabled={saving} onClick={() => setId(job.run!)}>
+                  結果を表示
+                </button>
+              )}
+            　解析 {job.analysed} 件 ・ 再利用 {job.reused} 件{" "}
+            {!!job.file_hits &&
+              "・式または接続情報を再利用 " + job.file_hits + " ファイル"}
+            {job.status === "running" && (
+              <button
+                disabled={job.cancelled}
+                onClick={() => cancel().catch((e) => alert(String(e)))}
+              >
+                {job.cancelled ? "中断要求済み" : "中断"}
+              </button>
+            )}
+            {job.status === "cancelled" &&
+              (job.resumable ? (
+                <button
+                  disabled={analysisBlocked || saving}
+                  onClick={() => run(undefined, job.job)}
+                >
+                  再開
+                </button>
+              ) : (
+                "解析条件・接続先を確認して再実行してください"
+              ))}
+          </AnalysisNotice>
+        )}
+        {checking && <p role="status">解析状況を確認中…</p>}
+        {monitorError && (
           <p role="alert">
-            解析履歴 {runLabel(id)} を読み込めません。{loadFailure.message}
-            <button onClick={() => reloadGraph((n) => n + 1)}>
-              履歴を再取得
+            {monitorError}
+            <button disabled={busy || checking || saving} onClick={reconnect}>
+              状態を再取得
             </button>
           </p>
-        ) : (
-          <p role="status">解析履歴 {runLabel(id)} を読み込み中…</p>
-        ))}
-      {error && <p role="alert">{error}</p>}
-      {g?.metadata?.partial && (
-        <div className="usage" role="status">
-          部分解析です。読み取れなかった構成があるため、図にないリソースの削除や不在は判断できません。
-        </div>
+        )}
+        {!!id &&
+          !raw &&
+          (loadFailure?.id === id ? (
+            <p role="alert">
+              解析履歴 {runLabel(id)} を読み込めません。{loadFailure.message}
+              <button onClick={() => reloadGraph((n) => n + 1)}>
+                履歴を再取得
+              </button>
+            </p>
+          ) : (
+            <p role="status">解析履歴 {runLabel(id)} を読み込み中…</p>
+          ))}
+        {error && <p role="alert">{error}</p>}
+        {g?.metadata?.partial && (
+          <AnalysisNotice key={"partial:" + id} label="部分解析">
+            部分解析です。読み取れなかった構成があるため、図にないリソースの削除や不在は判断できません。
+          </AnalysisNotice>
+        )}
+        {g && editor.status}
+        {invalidAI && (
+          <div role="alert" className="usage">
+            {invalidAI.scope ||
+              "AI の設定に不足があるため、補助解析を行いませんでした。"}
+            「AWS・AI 設定」を確認してください。
+          </div>
+        )}
+        {!!failedTargets?.length && (
+          <div role="alert" className="usage">
+            AWS の取得に失敗した対象が {failedTargets.length} 件あります。
+            {failedTargets.map((item, i) => (
+              <div key={i}>{item.scope}</div>
+            ))}
+          </div>
+        )}
+        {g?.ai_usage && (
+          <AnalysisNotice
+            key={"ai:" + id}
+            label="AI利用状況"
+            warning={!!(skippedCodex || skippedApi)}
+          >
+            {skippedCodex && (
+              <strong>
+                静的解析は完了しました。Codexの結果は反映されていません。
+                {(
+                  {
+                    MissingCLI: "Codex CLI のインストールを確認してください。",
+                    LoginRequired: "ChatGPT のログインを確認してください。",
+                    TimeoutError:
+                      "タイムアウトしました。設定で制限時間を延ばしてください。",
+                    CLIExecutionFailed:
+                      "CLI が異常終了しました。モデル設定と接続を確認してください。",
+                    InvalidCLIResponse: "CLI の出力を確認できませんでした。",
+                    JSONDecodeError: "CLI の応答を読み取れませんでした。",
+                  } as Record<string, string>
+                )[skippedCodex.scope || ""] || "診断を確認してください。"}{" "}
+              </strong>
+            )}
+            {g.operation_summary && (
+              <span>
+                操作別の推定　
+                {Object.entries(g.operation_summary)
+                  .map(([k, v]) => k + " " + v + "件")
+                  .join(" ・ ") || "なし"}
+                　
+              </span>
+            )}
+            {(
+              {
+                codex: "Codex CLI",
+                openai: "OpenAI API",
+                mock: "モック",
+              } as Record<string, string>
+            )[g.ai_usage.provider || ""] ||
+              "Bedrock " + (g.ai_usage.mode === "private" ? "VPC" : "標準")}
+            　
+            {g.ai_usage.models?.length
+              ? g.ai_usage.models.map((m) => m.model).join(" → ")
+              : g.ai_usage.model}{" "}
+            ・ {g.ai_usage.provider === "codex" ? "CLI" : "API"}{" "}
+            {g.ai_usage.api_attempts} 回 ・ 推定 {g.inferred?.length || 0} 件　
+            {usageText(g.ai_usage)}{" "}
+            {skippedApi && (
+              <strong>
+                補助解析を停止しました。
+                {skippedApi.scope || "診断を確認してください。"}
+              </strong>
+            )}
+            {g.ai_usage.models && <ModelUsage models={g.ai_usage.models} />}
+          </AnalysisNotice>
+        )}
+      </div>
+      {!snapshot && h.active_aws && (
+        <section
+          className="usage active-aws"
+          aria-label="通常の解析の AWS 照合先"
+        >
+          <b>次回の AWS 照合先</b>
+          <span>
+            {h.active_aws.account} ・ {h.active_aws.region} ・{" "}
+            {h.active_aws.profile}
+          </span>
+          <small>
+            API 上限 {h.active_aws.limit} 回{" "}
+            {h.active_aws.cache_minutes > 0
+              ? "・一覧を最大 " + h.active_aws.cache_minutes + " 分再利用"
+              : ""}
+          </small>
+          <button
+            disabled={analysisBlocked || saving || !h.repo}
+            title="AWS 取得と AI 解析を今回だけ省略します"
+            onClick={() => runLocal()}
+          >
+            今回だけローカル解析
+          </button>
+        </section>
       )}
-      {g && editor.status}
       {!id ? (
         <article>
           <small>ARCHSCOPE</small>
@@ -1529,80 +1603,6 @@ function App() {
                 data={g.investigation}
                 label={resourceLabel}
               />
-            )}
-            {invalidAI && (
-              <div role="alert" className="usage">
-                {invalidAI.scope ||
-                  "AI の設定に不足があるため、補助解析を行いませんでした。"}
-                「AWS・AI 設定」を確認してください。
-              </div>
-            )}
-            {!!failedTargets?.length && (
-              <div role="alert" className="usage">
-                AWS の取得に失敗した対象が {failedTargets.length} 件あります。
-                {failedTargets.map((item, i) => (
-                  <div key={i}>{item.scope}</div>
-                ))}
-              </div>
-            )}
-            {g.ai_usage && (
-              <div
-                className="usage"
-                role={skippedCodex || skippedApi ? "alert" : "status"}
-              >
-                {skippedCodex && (
-                  <strong>
-                    静的解析は完了しました。Codexの結果は反映されていません。
-                    {(
-                      {
-                        MissingCLI:
-                          "Codex CLI のインストールを確認してください。",
-                        LoginRequired: "ChatGPT のログインを確認してください。",
-                        TimeoutError:
-                          "タイムアウトしました。設定で制限時間を延ばしてください。",
-                        CLIExecutionFailed:
-                          "CLI が異常終了しました。モデル設定と接続を確認してください。",
-                        InvalidCLIResponse:
-                          "CLI の出力を確認できませんでした。",
-                        JSONDecodeError: "CLI の応答を読み取れませんでした。",
-                      } as Record<string, string>
-                    )[skippedCodex.scope || ""] ||
-                      "診断を確認してください。"}{" "}
-                  </strong>
-                )}
-                {g.operation_summary && (
-                  <span>
-                    操作別の推定　
-                    {Object.entries(g.operation_summary)
-                      .map(([k, v]) => k + " " + v + "件")
-                      .join(" ・ ") || "なし"}
-                    　
-                  </span>
-                )}
-                {(
-                  {
-                    codex: "Codex CLI",
-                    openai: "OpenAI API",
-                    mock: "モック",
-                  } as Record<string, string>
-                )[g.ai_usage.provider || ""] ||
-                  "Bedrock " + (g.ai_usage.mode === "private" ? "VPC" : "標準")}
-                　
-                {g.ai_usage.models?.length
-                  ? g.ai_usage.models.map((m) => m.model).join(" → ")
-                  : g.ai_usage.model}{" "}
-                ・ {g.ai_usage.provider === "codex" ? "CLI" : "API"}{" "}
-                {g.ai_usage.api_attempts} 回 ・ 推定 {g.inferred?.length || 0}{" "}
-                件　
-                {usageText(g.ai_usage)}{" "}
-                {skippedApi && (
-                  <strong>
-                    補助解析を停止しました。
-                    {skippedApi.scope || "診断を確認してください。"}
-                  </strong>
-                )}
-                {g.ai_usage.models && <ModelUsage models={g.ai_usage.models} />}
-              </div>
             )}
             <div
               className={
