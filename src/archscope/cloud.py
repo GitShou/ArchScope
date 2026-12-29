@@ -25,7 +25,13 @@ from .investigate import Progress, intent, investigate
 from .investigation_models import configure_switch, model_schedule
 from .limits import inventory
 from .providers import record, select
-from .reconciliation import record_coverage, resource_names, stack_ids, validate_bindings
+from .reconciliation import (
+    failed_target,
+    record_coverage,
+    resource_names,
+    stack_ids,
+    validate_bindings,
+)
 
 
 class Target(BaseModel):
@@ -290,13 +296,12 @@ def execute(data, opts, runtime, repo=None, progress=None, *, keep_partial=False
                     raise HTTPException(
                         502, "AWSの認証先、プロファイルまたは接続を確認してください"
                     ) from exc
+                detail = scope
                 if keep_partial:
                     data["metadata"]["partial"] = True
                     reason = "アカウント不一致" if account_mismatch(exc) else "認証または接続失敗"
-                    scope += f"（未取得・{reason}）"
-                data["diagnostics"].append(
-                    {"severity": "warning", "code": "AWS_TARGET_FAILED", "scope": scope}
-                )
+                    detail += f"（未取得・{reason}）"
+                data["diagnostics"].append(failed_target(scope, detail, exc))
                 results.append(
                     {
                         "account": target.account,
@@ -312,7 +317,7 @@ def execute(data, opts, runtime, repo=None, progress=None, *, keep_partial=False
                 item["comparison"] = compare(
                     data["nodes"], snap, target.mapping, target.stacks, target.plan
                 )
-            record_coverage(data, snap, scope + " ")
+            record_coverage(data, snap, scope + " ", comparison=item.get("comparison"))
             results.append(item)
         if opts.additional or "error" in results[0]:
             data["targets"] = results

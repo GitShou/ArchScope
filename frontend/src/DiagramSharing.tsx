@@ -97,6 +97,9 @@ export function DiagramSharing({
   const [message, info] = useState("");
   const active = useRef<ReturnType<typeof startSharing> | undefined>(undefined);
   const scope = useMemo(() => shareScope(before, ids), [before, ids]);
+  // A different selection, an ended grant or another share needs fresh consent.
+  const [consent, setConsent] = useState<typeof scope>();
+  const includeDiagnostics = consent === scope;
   const { nodes, edges, omitted, unresolved } = scope;
   const tooMany = nodes.length > 200 || edges.length > 1000;
   const ticket = sharing?.ticket;
@@ -120,12 +123,16 @@ export function DiagramSharing({
       send: request,
       version,
       scope,
+      includeDiagnostics,
       before,
       preview,
       receive,
       update(state, text) {
         setSharing(state);
-        if (!state) active.current = undefined;
+        if (!state) {
+          active.current = undefined;
+          setConsent(undefined);
+        }
         if (!state || !state.ticket) info(text ?? "");
         locked(
           !state
@@ -162,6 +169,18 @@ export function DiagramSharing({
           <p>
             選択したカードの分類・位置・接続を仮IDで共有します。図の名前・役割名・注釈は渡しません。接続先が外部に情報を送信する場合があります。
           </p>
+          <label>
+            <input
+              type="checkbox"
+              checked={includeDiagnostics}
+              disabled={!ids.length || hasDraft || tooMany}
+              onChange={(e) => setConsent(e.target.checked ? scope : undefined)}
+            />
+            今回だけ、選択したカードの診断要約も共有する
+          </label>
+          <p>
+            診断の分類・重要度・件数と、原因を表す定型語だけを共有します。原文・ファイル名・パス・選択外の診断は渡しません。
+          </p>
           {tooMany && (
             <p role="alert">
               カード200件、接続1,000件以内に絞り込んでください。
@@ -191,6 +210,9 @@ export function DiagramSharing({
                 (connection?.expires_in ?? ticket.expires_in) +
                 " 秒"}
           </p>
+          {ticket && !reviewOnly && includeDiagnostics && (
+            <p>選択したカードの診断要約も共有中です。</p>
+          )}
           {ticket?.token && (
             <details>
               <summary>接続情報</summary>

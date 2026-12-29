@@ -404,6 +404,8 @@ def bootstrap(base, graph, loader, result):
             }
         )
 
+    occurrences: dict[tuple[str, str], dict] = {}
+
     def named(r, service, name, *, config):
         store = secrets if service == "SecretsManager" else ssm
         choices = store.get((boundaries[r.stack_id], name), [])
@@ -413,9 +415,14 @@ def bootstrap(base, graph, loader, result):
         context = "DYNAMIC" if config else "STARTUP"
         reason = "AMBIGUOUS" if len(choices) > 1 else "UNRESOLVED"
         code = f"CFN_{context}_{reason}"
-        if (r.id, code) not in seen:
-            seen.add((r.id, code))
-            result["diagnostics"].append({"severity": "warning", "code": code, "scope": r.id})
+        key = (r.id, code)
+        if key not in occurrences:
+            row = {"severity": "warning", "code": code, "scope": r.id}
+            occurrences[key] = row
+            result["diagnostics"].append(row)
+        else:
+            row = occurrences[key]
+            row["count"] = row.get("count", 1) + 1
 
     renderers = {
         key: HintText(stack, loader.conditions[key], {**loader.pseudo[key], **parameter_names[key]})

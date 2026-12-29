@@ -1,3 +1,5 @@
+import { DiagnosticPanel } from "./DiagnosticPanel";
+import { comparisonCounts } from "./analysisSummary";
 import { AnalysisNotice } from "./AnalysisNotice";
 import { AnalysisGuide } from "./AnalysisGuide";
 import { Operations } from "./Operations";
@@ -73,7 +75,7 @@ import { GuideLink } from "./GuideLink";
 import { Projects } from "./projects";
 import { SourcePanel } from "./SourcePanel";
 import { sourceLocation, type SourceStep } from "./sourceAnalysis";
-import { useAnalysis, type Run } from "./useAnalysis";
+import { useAnalysis, runStamp } from "./useAnalysis";
 import {
   useDiagramChoice,
   useSourceCursor,
@@ -89,7 +91,7 @@ const roleNames: Record<string, string> = {
   delivery: "配布・ビルド",
 };
 const short = (s: string) => s.split("#").pop()!;
-const stamp = (r: Run) => new Date(r.stamp).toLocaleString("ja-JP");
+
 function SystemIcon({ type }: { type: string }) {
   const database = type === "CI::Endpoint::DB";
   const workload = type.startsWith("CI::Kubernetes::");
@@ -735,6 +737,10 @@ function App() {
   const [stacks, groupStacks] = useState(initial?.stacks ?? true);
   const [stack, pickStack] = useState(initial?.stack ?? "");
   const [settings, configure] = useState(false);
+  const [diagnosticFocus, focusDiagnostic] = useState<{
+    node: string;
+    label: string;
+  }>();
   const [targetIndex, choose] = useState(initial?.targetIndex ?? 0);
   const [repository, filterRepo] = useState(initial?.repository ?? "");
   const current = raw?.targets?.[targetIndex];
@@ -1149,7 +1155,7 @@ function App() {
   const runLabel = useMemo(() => projectRunLabels(h.runs), [h.runs]);
   const historyOptions = h.runs.map((r) => (
     <option key={r.id} value={r.id} title={"内部 ID " + r.id}>
-      {runLabel(r.id)}　{stamp(r)} {r.partial ? "・部分" : ""}
+      {runLabel(r.id)}　{runStamp(r)} {r.partial ? "・部分" : ""}
     </option>
   ));
   return (
@@ -1171,13 +1177,17 @@ function App() {
       )}
       {settings && (
         <Settings
+          diagnostic={diagnosticFocus}
           cfn={cfn}
           busy={busy}
           job={job}
           cancel={cancel}
           start={run}
           onSaved={onSaved}
-          close={() => configure(false)}
+          close={() => {
+            focusDiagnostic(undefined);
+            configure(false);
+          }}
         />
       )}
       {!snapshot && (
@@ -1651,7 +1661,11 @@ function App() {
               {tab === 0 && mode === 2 && !snapshot && targetGraph?.network && (
                 <NetworkPanel graph={targetGraph} />
               )}
-              {tab === 6 ? (
+              {tab === 3 ? (
+                <span>
+                  プロジェクト全体 ・ {snapshot ? "保存時の記録" : runLabel(id)}
+                </span>
+              ) : tab === 6 ? (
                 <span>全リポジトリ</span>
               ) : (
                 <span>
@@ -1712,7 +1726,7 @@ function App() {
                   ))}
                 </select>
               )}
-              {tab !== 6 && g.targets && (
+              {tab !== 6 && tab !== 3 && g.targets && (
                 <select
                   aria-label="AWS 対象"
                   value={targetIndex}
@@ -2436,6 +2450,40 @@ function App() {
                   )}
                 </aside>
               </main>
+            ) : tab === 3 ? (
+              <DiagnosticPanel
+                key={id}
+                id={id}
+                runs={h.runs}
+                graph={raw!}
+                offline={!!snapshot}
+                aws={hasAWS}
+                ai={hasAI}
+                go={(kind, target) => {
+                  if (kind === 4 && target) {
+                    const pos = raw?.targets?.findIndex(
+                      (t) => t.account + "/" + t.region === target,
+                    );
+                    if (pos != null && pos >= 0) choose(pos);
+                  }
+                  view(kind);
+                }}
+                locate={openResource}
+                details={(node) => {
+                  if (repository && g.nodes[node]?.repository !== repository)
+                    filterRepo("");
+                  setListFilter({ ...noFilter, ids: [node] });
+                  setSourceSite(undefined);
+                  selectRow(node);
+                  view(1);
+                }}
+                settings={() => configure(true)}
+                investigate={(node) => {
+                  focusDiagnostic({ node, label: resourceLabel(node) });
+                  configure(true);
+                }}
+                disabled={analysisBlocked || saving}
+              />
             ) : tab === 6 ? (
               <SourcePanel
                 key={id}
@@ -2489,14 +2537,7 @@ function App() {
                           : "保存済みスナップショットとの比較"}
                       </h2>
                       <p>
-                        設定変更{" "}
-                        {
-                          g.comparison.filter(
-                            (x) =>
-                              x.status === "changed" ||
-                              x.instances?.some((i) => i.status === "changed"),
-                          ).length
-                        }{" "}
+                        設定変更 {comparisonCounts(g.comparison).changed}{" "}
                         件　・　薄い橙色のノードは設定変更を示します。
                       </p>
                       {g.comparison.map((x) => (
@@ -2544,16 +2585,8 @@ function App() {
                   ) : (
                     "この解析結果に AWS の取得・照合結果はありません。"
                   )
-                ) : tab === 2 ? (
-                  <RunDiff key={id + "/" + base} base={base} run={id} />
-                ) : g.diagnostics.length ? (
-                  g.diagnostics.map((d, i) => (
-                    <p key={i}>
-                      {d.code}　{d.scope}
-                    </p>
-                  ))
                 ) : (
-                  "診断項目はありません。"
+                  <RunDiff key={id + "/" + base} base={base} run={id} />
                 )}
                 {tab === 4 && g.inventory && (
                   <details open>
@@ -2594,7 +2627,7 @@ function App() {
                 )}
               </article>
             )}
-            {tab !== 6 && (
+            {tab !== 6 && tab !== 3 && (
               <footer>
                 青は通信、緑はデータ操作、橙は送信、紫はイベント、灰は構成上の関係です。通信実績は未確認です。
               </footer>

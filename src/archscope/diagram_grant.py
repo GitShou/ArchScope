@@ -11,7 +11,8 @@ from typing import Annotated, Literal
 from fastapi import HTTPException
 from pydantic import Field
 
-from . import diagram_store, history
+from . import diagram_revision, diagram_store
+from .diagram_diagnostics import selected_diagnostics
 from .layout_store import Id, Model
 
 LIFETIME = 600
@@ -57,6 +58,7 @@ class Share(Model):
     edges: list[Edge] = Field(max_length=1000)
     omitted: Count = 0
     unresolved: Count = 0
+    include_diagnostics: bool = False
 
 
 class Revoke(Model):
@@ -120,7 +122,10 @@ class Proposal(ViewKey):
 
 
 TOOLS = {
-    "get_view": (GetView, "Read selected cards, temporary IDs and the active view ID."),
+    "get_view": (
+        GetView,
+        "Read selected cards, temporary IDs, view ID and optional classified diagnostic counts.",
+    ),
     "inspect_neighborhood": (Neighbors, "Read up to 50 directed links between selected cards."),
     "preview_edits": (
         Preview,
@@ -334,8 +339,12 @@ class Bridge:
         with self.lock:
             if isinstance(body, Share):
                 context = body.context
-                check(current(context, nodes=body.nodes), 409)
+                summaries = {} if body.include_diagnostics else None
+                check(current(context, nodes=body.nodes, summaries=summaries), 409)
                 grant = Grant(owner, lambda: current(context), body)
+                if summaries:
+                    for node, rows in summaries.items():
+                        grant.nodes[grant.aliases[node]]["diagnostics"] = rows
                 self.grant = grant
                 return {"share_id": grant.share_id, "token": grant.token, "expires_in": LIFETIME}
             if not isinstance(body, Poll):
@@ -397,7 +406,9 @@ def _valid_selection(graph, context: Context, edit, nodes: list[Node]) -> bool:
     return all(n.id in visible and (n.fixed or n.id not in fixed) for n in nodes)
 
 
-def authorized(db, scope, view_key, active, context: Context, *, nodes=None) -> bool:
+def authorized(
+    db, scope, view_key, active, context: Context, *, nodes=None, summaries=None
+) -> bool:
     """Recheck registration, explicit opt-in and saved revision on every operation."""
     try:
         if context.view_key != view_key or not active():
@@ -420,11 +431,20 @@ def authorized(db, scope, view_key, active, context: Context, *, nodes=None) -> 
         )
         with closing(sqlite3.connect(db)) as c:
             c.execute("BEGIN")
-            state = diagram_store.read_view(c, key, view_key)
+            snapshot = diagram_revision.read(c, key, view_key, with_graph=True)
+            state = snapshot.state
             if state["context"] != context.context or state["revision"] != context.revision:
                 return False
-            graph = history.read(c, scope, context.run_id)
-            valid = _valid_selection(graph, context, state["edit"] or {}, nodes)
+            graph = snapshot.graph
+            if graph is None:
+                return False
+            edit = state["edit"] or {}
+            valid = _valid_selection(graph, context, edit, nodes)
+            if valid and summaries is not None:
+                ids = {n.id for n in nodes if n.kind != "group"}
+                ids.difference_update(edit.get("external", {}))
+                ids.difference_update(group["id"] for group in edit.get("groups", []))
+                summaries.update(selected_diagnostics(graph, ids))
     except (HTTPException, KeyError, ValueError, TypeError, AttributeError, sqlite3.Error, OSError):
         return False
     check(valid)

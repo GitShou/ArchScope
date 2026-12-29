@@ -37,10 +37,44 @@ export type Link = {
 };
 import type { Network } from "./network";
 import type { Investigation, ModelStats, Proposal } from "./investigation";
+export type Diagnostic = {
+  code: string;
+  severity?: string;
+  scope?: string;
+  entity_id?: string;
+  repository?: string;
+  file?: string;
+  source?: { template?: string; line?: number; column?: number };
+  path?: string;
+  reason?: string;
+  target?: string;
+  kind?: string;
+  count?: number;
+  title?: string;
+};
+export type IacCoverage = {
+  by_kind?: Record<
+    "cfn" | "terraform",
+    { roots: number; analyzed: number; skipped: number }
+  >;
+  repository: string;
+  mode: string;
+  roots: number;
+  analyzed: number;
+  skipped: number;
+  excluded_files: number;
+};
 export type Graph = {
   application?: Application;
   network?: Network;
-  metadata?: { repository_roles?: Record<string, string[]>; partial?: boolean };
+  metadata?: {
+    repository_roles?: Record<string, string[]>;
+    partial?: boolean;
+    diagnostics_recorded?: boolean;
+    iac_coverage?: IacCoverage[];
+    repositories?: string[];
+    scope?: { repository?: string };
+  };
   unmappedEdges?: number;
   cfn?: Schema;
   nested_templates?: Record<string, string>;
@@ -48,7 +82,7 @@ export type Graph = {
   references?: Record<
     string,
     {
-      source?: { template: string; line?: number };
+      source?: { template: string; line?: number; column?: number };
       source_entity: string;
       path: string;
       status: string;
@@ -139,5 +173,5 @@ export type Graph = {
     operation: string;
     source: { file: string; operation_line: number };
   }[];
-  diagnostics: { code: string; scope?: string }[];
+  diagnostics: Diagnostic[];
 };

@@ -51,6 +51,7 @@ function session(
   t,
   handlers,
   preview = async () => ({ scene: before, operations: ops }),
+  includeDiagnostics = false,
 ) {
   const calls = [],
     states = [],
@@ -58,6 +59,7 @@ function session(
   const active = startSharing({
     version,
     scope,
+    includeDiagnostics,
     before,
     preview,
     send: async (path, method, body) => {
@@ -95,6 +97,18 @@ test("local share and measurement payloads omit roles, names, notes, opaque tick
   assert.equal(first.omitted, 1);
   assert.equal(first.unresolved, 1);
   assert.doesNotMatch(JSON.stringify(s.calls), /private-|outside/);
+});
+
+test("diagnostics consent sends only a boolean for that share", async (t) => {
+  const first = session(t, {}, undefined, true);
+  await flush();
+  const { include_diagnostics, ...body } = first.calls[0][1];
+  assert.equal(include_diagnostics, true);
+  assert.doesNotMatch(JSON.stringify(body), /diagnostic|outside|private-/);
+  first.stop();
+  const next = session(t, {});
+  await flush();
+  assert.equal("include_diagnostics" in next.calls[0][1], false);
 });
 
 test("page exit before share issuance revokes only the late ticket and never reopens it", async (t) => {

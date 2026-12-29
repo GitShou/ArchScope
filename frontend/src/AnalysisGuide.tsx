@@ -1,5 +1,5 @@
 import { useRunLabel } from "./runNavigation";
-import { useRef } from "react";
+import { useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import type { Graph } from "./model";
 import { analysisSummary } from "./analysisSummary";
@@ -29,7 +29,7 @@ export function AnalysisGuide({
   busy: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const s = analysisSummary(graph);
+  const s = useMemo(() => analysisSummary(graph), [graph]);
   const runLabel = useRunLabel();
   function action(fn: () => void) {
     dialog.current?.close();
@@ -75,6 +75,12 @@ export function AnalysisGuide({
                     s.unknown +
                     " 件"}
               </p>
+              {s.instances > 0 && (
+                <p>
+                  個別照合 {s.instances} 件 ・ 設定変更 {s.instanceChanges} 件
+                  ・ 判定不能 {s.instanceUnknown} 件
+                </p>
+              )}
               <button onClick={() => action(() => go(4))}>
                 選択中の照合先を確認
               </button>

@@ -23,6 +23,59 @@ def fingerprint(item: dict) -> str:
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
 
 
+def _valid_diagnostic(row: object) -> bool:
+    if not isinstance(row, dict) or not isinstance(row.get("code"), str) or not row["code"].strip():
+        return False
+    for field in (
+        "severity",
+        "scope",
+        "reason",
+        "message",
+        "repository",
+        "file",
+        "entity_id",
+        "target",
+        "kind",
+        "path",
+        "title",
+    ):
+        if row.get(field) is not None and not isinstance(row[field], str):
+            return False
+    count = row.get("count", 1)
+    if type(count) is not int or not 0 < count < 2**53:
+        return False
+    source = row.get("source")
+    if source is None:
+        return True
+    return (
+        isinstance(source, dict)
+        and isinstance(source.get("template"), str)
+        and isinstance(source.get("path", ""), str)
+        and all(
+            source.get(k) is None or type(source[k]) is int and 0 <= source[k] < 2**53
+            for k in ("line", "column")
+        )
+    )
+
+
+def _read_diagnostics(graph: dict) -> None:
+    # A missing collection in an older snapshot is not evidence of a clean analysis.
+    if "diagnostics" not in graph:
+        graph["metadata"]["diagnostics_recorded"] = False
+        graph["diagnostics"] = []
+        return
+    if type(graph["metadata"].get("diagnostics_recorded", True)) is not bool:
+        raise TypeError("diagnostics_recorded")
+    rows = graph["diagnostics"]
+    if not isinstance(rows, list):
+        raise TypeError("diagnostics")
+    valid = [row for row in rows if _valid_diagnostic(row)]
+    if invalid := len(rows) - len(valid):
+        # Keep the rest of the run usable. Never echo the malformed values.
+        valid.append({"severity": "warning", "code": "DIAGNOSTIC_INVALID", "count": invalid})
+        graph["diagnostics"] = valid
+
+
 def _validate(graph: dict) -> None:
     nodes = graph["nodes"]
     if not isinstance(nodes, dict) or not all(
@@ -32,7 +85,6 @@ def _validate(graph: dict) -> None:
     for key, fields in (
         ("edges", ("source_id", "target_id", "kind", "status")),
         ("code_operations", ("from", "to", "operation", "kind")),
-        ("diagnostics", ()),
         ("inferred", ()),
     ):
         rows = graph.get(key, [])
@@ -54,8 +106,11 @@ def load(db: Path, scope: str, run_id: int, *, details: bool = False) -> dict:
         conn.execute("BEGIN")
         graph = read(conn, scope, run_id)
         if details:
+            from .diagnostic_labels import label_diagnostics
+
             _decorate(conn, scope, graph)
             _application_details(conn, scope, run_id, graph)
+            label_diagnostics(graph)
         return graph
 
 
@@ -87,7 +142,7 @@ def decode(raw: str, partial: int) -> dict:
             metadata["partial"] = True
         graph.setdefault("edges", [])
         graph.setdefault("code_operations", [])
-        graph.setdefault("diagnostics", [])
+        _read_diagnostics(graph)
     except (AttributeError, KeyError, TypeError, ValueError, RecursionError) as exc:
         raise HTTPException(422, "保存した解析履歴の形式を確認してください") from exc
     return graph

@@ -108,3 +108,64 @@ test("a long numeric identifier cannot leave twelve consecutive digits in team r
   );
   assert.equal(item.nodes[0].name, "Data********0000");
 });
+
+test("plan instance changes and unverified instances are counted by design resource", () => {
+  const entry = {
+    status: "unknown",
+    instances: [{ status: "changed" }, { status: "present" }],
+  };
+  const a = analysisSummary({ ...graph, comparison: [entry] });
+  assert.deepEqual(
+    [a.comparison, a.changed, a.unknown, a.instances, a.instanceChanges],
+    [1, 1, 0, 2, 1],
+  );
+  const b = analysisSummary({
+    ...graph,
+    comparison: [
+      { ...entry, instances: [...entry.instances, { status: "unknown" }] },
+    ],
+  });
+  assert.deepEqual([b.changed, b.unknown, b.instanceUnknown], [1, 1, 1]);
+});
+test("investigation limits, cancellation and empty targets are explicit", () => {
+  for (const [reason, expected] of [
+    ["api_limit", /上限/],
+    ["cancelled", /中止/],
+    ["no_targets", /対象なし/],
+    ["error", /エラー/],
+  ]) {
+    assert.match(
+      analysisSummary({
+        ...graph,
+        investigation: { reason },
+        ai_usage: { api_attempts: 1 },
+      }).state,
+      expected,
+    );
+  }
+});
+
+test("missing references are counted once and separate redacted sites are retained", () => {
+  const source = { line: 5, column: 19, template: "root.yml" };
+  const path = "/Resources/Api/Properties/[redacted]";
+  const ref = { source, source_entity: "a", path, status: "unresolved" };
+  const withIssues = {
+    ...graph,
+    inferred: [],
+    diagnostics: [
+      { code: "NESTED_UNRESOLVED_REFERENCE", entity_id: "a", path, source },
+    ],
+    references: { first: ref },
+  };
+  assert.equal(analysisSummary(withIssues).diagnostics, 1);
+  assert.equal(
+    analysisSummary({
+      ...withIssues,
+      references: {
+        first: ref,
+        second: { ...ref, source: { ...source, line: 6 } },
+      },
+    }).diagnostics,
+    2,
+  );
+});

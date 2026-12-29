@@ -93,6 +93,137 @@ def share(project):
     return call, poll, headers
 
 
+def test_diagnostics_require_new_explicit_consent_and_never_copy_raw_data(project):
+    ui, body, db, _ = project
+    graph = history.load(db, SCOPE, 1)
+    entry = {
+        "entity_id": A,
+        "source": {"template": "SECRET/template.yml", "line": 555},
+        "code": "UNRESOLVED_REFERENCE",
+        "reason": "SECRET prompt",
+        "message": "SECRET command",
+        "path": "/SECRET",
+        "file": "SECRET",
+    }
+    graph["diagnostics"] = [
+        entry,
+        entry,
+        {**entry, "entity_id": "SECRET-outside", "scope": A},
+        {**entry, "code": "UNRESOLVED_REFERENCE_SECRET"},
+        {**entry, "code": "AWS_TARGET_FAILED"},
+        {"code": "NETWORK_RULE_OWNER_UNRESOLVED", "scope": A},  # a category, not a node ID
+        {"code": "CFN_DYNAMIC_AMBIGUOUS", "scope": B, "reason": "SECRET"},
+        {"code": "TF_EXPRESSION_UNRESOLVED", "scope": "SECRET-outside"},
+    ]
+    graph["references"] = {
+        "a": {"source_entity": A, "status": "unresolved", "path": "/SECRET"},
+        "b": {"source_entity": B, "status": "ambiguous", "path": "/SECRET-other"},
+        "c": {"source_entity": "SECRET-outside", "status": "ambiguous"},
+    }
+    with closing(sqlite3.connect(db)) as c, c:
+        c.execute("UPDATE runs SET data=?", (history.encode(graph),))
+    state = ui.get(DIAGRAM + "?mode=0").json()
+    body["context"] = {k: state[k] for k in diagram_grant.Context.model_fields}
+    previous, _, _ = share(project)
+    assert all("diagnostics" not in node for node in previous("get_view")["nodes"])
+    previous("get_view", {"include_diagnostics": True}, status=422)
+    for injected in ({"diagnostics": [entry]}, {"include_diagnostics": "true"}):
+        assert ui.post(MCP + "share", json={**body, **injected}).status_code == 422
+    body["include_diagnostics"] = True
+    call, poll, _ = share(project)
+    view = call("get_view")
+    first, second = view["nodes"]
+    assert first["diagnostics"] == [
+        {"category": "reference", "severity": "warning", "reason": "unresolved", "count": 2}
+    ]
+    assert sorted(second["diagnostics"], key=lambda row: row["category"]) == [
+        {"category": "cloudformation", "severity": "warning", "reason": "ambiguous", "count": 1},
+        {"category": "reference", "severity": "warning", "reason": "ambiguous", "count": 1},
+    ]
+    assert "diagnostics" not in call(
+        "inspect_neighborhood", {"view_id": view["view_id"], "ids": [first["id"]]}
+    )
+    assert draft(call, view)["status"] == "pending"
+    ui.post(MCP + "revoke", json={"share_id": poll["share_id"]}).raise_for_status()
+    call("get_view", status=403)
+    del body["include_diagnostics"]
+    fresh, _, _ = share(project)
+    assert all("diagnostics" not in node for node in fresh("get_view")["nodes"])
+
+
+def test_diagnostics_response_is_bounded_at_the_selection_limit(project):
+    from archscope.diagram_diagnostics import _TF_REASONS, RULES
+
+    ui, body, db, _ = project
+    graph = history.load(db, SCOPE, 1)
+    ids = [f"SECRET-{i}" for i in range(200)]
+    graph["nodes"] = {k: graph["nodes"][A] for k in ids}
+    graph["edges"] = []
+    graph["diagnostics"] = [
+        {"code": code, "entity_id": k, "reason": "SECRET", "count": 2**53 - 1}
+        for k in ids
+        for code in RULES
+    ] + [
+        {"code": "TF_EXPRESSION_UNRESOLVED", "scope": k, "reason": reason}
+        for k in ids
+        for reason in _TF_REASONS
+    ]
+    with closing(sqlite3.connect(db)) as c, c:
+        c.execute("UPDATE runs SET data=?", (history.encode(graph),))
+    state = ui.get(DIAGRAM + "?mode=0").json()
+    body.update(
+        nodes=[{**NODES[0], "id": k} for k in ids],
+        edges=[],
+        context={k: state[k] for k in diagram_grant.Context.model_fields},
+        include_diagnostics=True,
+    )
+    call, _, _ = share(project)
+    view = call("get_view")
+    assert len(view["nodes"]) == 200
+    assert all(node["diagnostics"] for node in view["nodes"])
+    assert len(diagram_mcp._encode(view)) < diagram_mcp._RESPONSE
+
+
+def test_selected_diagnostics_only_count_active_conflicts_inside_the_share():
+    from archscope.diagram_diagnostics import selected_diagnostics
+
+    graph = {
+        "nodes": {A: {}, B: {}, "C": {}, "outside": {}},
+        "diagnostics": [
+            {"code": "INVALID_RESOURCE", "entity_id": B, "severity": "SECRET"},
+            {"code": "TF_EXPRESSION_UNRESOLVED", "scope": A, "reason": "cycle"},
+            {"code": "TF_EXPRESSION_UNRESOLVED", "scope": A, "reason": "SECRET"},
+            {"code": "CFN_STARTUP_UNRESOLVED", "scope": "outside"},
+            {"code": "SOURCE_UNSUPPORTED", "repository": B},
+            {"code": "NETWORK_RULE_LIMIT", "scope": B},
+        ],
+        "inferred": [
+            {"from": A, "to": B, "conflict": "SECRET"},
+            {"from": A, "to": "C", "conflict": "SECRET"},
+            {"from": A, "to": "C", "conflict": "other"},
+            {"from": A, "to": "outside", "conflict": "other"},
+            {"from": A, "to": B, "conflict": "done", "conflict_resolved": True},
+        ],
+    }
+    assert selected_diagnostics(graph, {"instance-0", "group-a", "external"}) == {}
+    assert not any(r["category"] == "ai" for r in selected_diagnostics(graph, {A, B})[A])
+    assert selected_diagnostics(graph, {A, B, "C"}) == {
+        A: [
+            {"category": "ai", "severity": "info", "reason": "conflict", "count": 1},
+            {"category": "terraform", "severity": "info", "reason": "cycle", "count": 1},
+            {"category": "terraform", "severity": "info", "reason": "unresolved", "count": 1},
+        ],
+        B: [
+            {
+                "category": "reference",
+                "severity": "important",
+                "reason": "missing_input",
+                "count": 1,
+            }
+        ],
+    }
+
+
 def draft(call, view, dx=3):
     target = view["nodes"][0]["id"]
     return call(

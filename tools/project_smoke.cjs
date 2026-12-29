@@ -140,7 +140,7 @@ const root = "http://127.0.0.1:" + process.argv[2];
     const read = async () => {
       const [download] = await Promise.all([
         page.waitForEvent("download"),
-        action("診断 JSON を保存").click(),
+        action("実行ログ JSON を保存").click(),
       ]);
       assert.equal(download.suggestedFilename(), "archscope-diagnostics.json");
       const raw = require("node:fs").readFileSync(

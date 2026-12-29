@@ -68,7 +68,7 @@ roots:
 |containers / memberships|コンテナと所属関係|
 |references / evidence|参照元、解決状態、対象ID、定義元などの根拠|
 |code_operations / inferred|静的に追跡した操作とAI推定を分離。採否は推定の根拠ごとに保存|
-|diagnostics / metadata|診断コード・重大度、解析範囲、ルート、部分解析の印など。Web履歴の版は metadata.schema_version|
+|diagnostics / metadata|診断コード、重要度、対象、理由、発生回数、解析範囲、ルート、部分解析の印など。[診断画面](04-screen-design.md#diagnostic-workflow)で確認する。Web履歴の版は metadata.schema_version|
 |inventory / comparison / targets|取得情報、設計との照合結果。複数対象ではtargets内に対象別に格納|
 |ai_usage / investigation|AIの利用量、調査履歴と停止理由。実行した処理に応じて記録|
 
@@ -350,7 +350,7 @@ Setup.batで依存導入とWebビルド、Start.batでローカルサーバー�
 | 12 | [用途別の図](03-plan.md#named-diagrams)に業務上の役割や配置の意図を保存する。再解析時に対応が一意で根拠も一致する対象だけに引き継ぐ。 |
 | 13 | 照合を有効にしたプロジェクトの通常解析で AWS と照合する。実取得、内部関係と差分を検証し、取得失敗を削除と混同しない。 |
 | 14 | Excelのリソース・通信要件・差分一覧、PowerPoint、PDF、Word、A3・A4一括出力を追加し、共有HTMLは匿名化済みデータだけで詳細度を変更する。 |
-| 15 | Windowsでのオフライン導入・更新、ジョブ復元、ファイル別再解析、キャッシュ削除と秘密値を含まない診断ログを提供する。 |
+| 15 | Windowsでのオフライン導入・更新、ジョブ復元、ファイル別再解析、キャッシュ削除と秘密値を含まない実行ログを提供する。 |
 
 <a id="p1-p4"></a>
 ## 第1〜4優先の対応範囲

@@ -1506,7 +1506,9 @@ async function run(browser) {
     "Project edits: load barrier, multi-select, drag, group, hide, undo/redo, scopes and conflicting tabs passed",
   );
 }
-(async () => {
+module.exports = { button, card, errors, graph, runs, screen, view_key };
+
+async function main() {
   const browser = await chromium.launch({
     channel: process.env.UI_BROWSER || "msedge",
     headless: true,
@@ -1530,7 +1532,10 @@ async function run(browser) {
   } finally {
     await browser.close();
   }
-})().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+}
+
+if (require.main === module)
+  main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });

@@ -38,6 +38,17 @@ def observe_input_candidate(base: Path, candidate: Path) -> None:
 def fingerprint(
     base: Path, settings: dict, preview: bool, *, templates: list[str] | None = None
 ) -> bytes | None:
+    # A file can become inaccessible between walking and reading. Let the
+    # analyzer report the omission, without reading or populating the cache.
+    try:
+        return _fingerprint(base, settings, preview, templates)
+    except InterruptedError:
+        raise
+    except OSError:
+        return None
+
+
+def _fingerprint(base: Path, settings: dict, preview: bool, templates: list[str] | None):
     # The CLI accepts explicitly configured templates regardless of extension.
     # Match them during the normal walk so a missing/excluded file, symlink or
     # out-of-scope path can never supply a cache hit or be read by this shortcut.

@@ -2,9 +2,12 @@
 
 import json
 import re
+from collections import Counter, defaultdict
 from pathlib import Path
 
-from .aws import read_snapshot
+from .aws import account_mismatch, read_snapshot
+from .connections import valid_target
+from .inventory_details import failure_reason
 
 
 def resource_names(nodes: dict) -> dict[str, str]:
@@ -32,9 +35,100 @@ def read_inputs(nodes: dict, mapping: Path | None, snapshot: Path | None, bindin
     return ids, read_snapshot(snapshot) if snapshot else None
 
 
-def record_coverage(graph: dict, snapshot: dict, prefix: str = "") -> None:
-    for kind, state in snapshot["coverage"].items():
-        if state != "complete":
-            graph["diagnostics"].append(
-                {"severity": "warning", "code": "INCOMPLETE", "scope": prefix + kind}
-            )
+def failed_target(target: str, scope: str, error: Exception) -> dict:
+    return {
+        "severity": "warning",
+        "code": "AWS_TARGET_FAILED",
+        "scope": scope,
+        "target": target,
+        "reason": "account_mismatch" if account_mismatch(error) else failure_reason(error),
+    }
+
+
+def _coverage_kind(key: str) -> str:
+    # Some live coverage keys contain a stack name or a target group ARN.
+    # They must not become the scope of a diagnostic or a report.
+    if key.startswith("stack:"):
+        return "AWS::CloudFormation::Stack"
+    if key.startswith("targets:"):
+        return "AWS::ElasticLoadBalancingV2::TargetGroup"
+    kind = key.removeprefix("relations:")
+    return kind if re.fullmatch(r"AWS::[a-zA-Z0-9]+::[a-zA-Z0-9]+", kind) else "AWS"
+
+
+def _coverage_issues(snapshot: dict):
+    reasons: dict[str, set[str]] = defaultdict(set)
+    for failure in snapshot.get("failures", []):
+        if failure["reason"] in {
+            "permission_denied",
+            "throttled",
+            "api_error",
+            "api_limit",
+            "connection",
+            "invalid_response",
+        }:
+            reasons[failure["type"]].add(failure["reason"])
+    issues = [
+        (_coverage_kind(key), state)
+        for key, state in snapshot["coverage"].items()
+        if state != "complete"
+    ]
+    # Failures are deduplicated by type/API/reason, not by stack or target group.
+    # With several keys of one type we cannot assign any reason to a particular key.
+    occurrences = Counter(kind for kind, _ in issues)
+    for kind, state in issues:
+        if state in {"scope_mismatch", "conflicting_items"}:
+            yield kind, state
+        elif occurrences[kind] == 1 and len(reasons[kind]) == 1:
+            yield kind, next(iter(reasons[kind]))
+        else:
+            yield kind, "partial" if state == "partial" else "unknown"
+
+
+def _unconfirmed(nodes: dict, coverage: dict, comparison: list):
+    for row in comparison:
+        kind = nodes[row["node"]]["type"]
+        if not kind.startswith("AWS::"):
+            continue
+        # A plan group has a placeholder status of "unknown". Only its actual
+        # instances count; confirmed and not_found rows need no new diagnosis.
+        for entry in row.get("instances", [row]):
+            if entry["status"] != "unknown":
+                continue
+            if kind not in coverage and entry.get("via") == "manual":
+                yield "AWS_COVERAGE_MISSING", _coverage_kind(kind), "unknown"
+            elif entry.get("candidates"):
+                yield "AWS_MATCH_UNKNOWN", _coverage_kind(kind), "ambiguous"
+            elif entry.get("via"):
+                yield "AWS_MATCH_UNKNOWN", _coverage_kind(kind), "unverified"
+            else:
+                yield "AWS_MATCH_UNKNOWN", _coverage_kind(kind), "unmapped"
+
+
+def record_coverage(
+    graph: dict, snapshot: dict, prefix: str = "", *, comparison: list | None = None
+) -> None:
+    account, region = snapshot.get("account"), snapshot.get("region")
+    target = prefix.strip()
+    if (
+        not target
+        and isinstance(account, str)
+        and isinstance(region, str)
+        and valid_target(account, region)
+    ):
+        target = f"{account}/{region}"
+    counts = Counter(("INCOMPLETE", k, r) for k, r in _coverage_issues(snapshot))
+    if comparison:
+        counts.update(_unconfirmed(graph["nodes"], snapshot["coverage"], comparison))
+    for (code, kind, reason), count in counts.items():
+        graph["diagnostics"].append(
+            {
+                "severity": "info" if code == "AWS_MATCH_UNKNOWN" else "warning",
+                "code": code,
+                "reason": reason,
+                "kind": kind,
+                "scope": prefix + kind,
+                "count": count,
+                **({"target": target} if target else {}),
+            }
+        )

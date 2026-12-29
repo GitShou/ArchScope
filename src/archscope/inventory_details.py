@@ -28,7 +28,7 @@ WAF_ASSOCIATION = "AWS::WAFv2::WebACLAssociation"
 WAF_ACL = "AWS::WAFv2::WebACL"
 
 
-def failure(result, kind, method, error):
+def failure_reason(error: Exception) -> str:
     """Preserve the cause without retaining SDK messages or the response body."""
     reason = "invalid_response"
     if isinstance(error, ClientError):
@@ -59,8 +59,13 @@ def failure(result, kind, method, error):
             reason = "api_error"
     elif isinstance(error, TimeoutError) and error.args == ("limit",):
         reason = "api_limit"
-    elif isinstance(error, ERRORS):
+    elif isinstance(error, (*ERRORS, OSError)):
         reason = "connection"
+    return reason
+
+
+def failure(result, kind, method, error):
+    reason = failure_reason(error)
     row = {"type": kind, "api": method, "reason": reason}
     if row not in result["failures"]:
         result["failures"].append(row)

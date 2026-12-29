@@ -88,6 +88,7 @@ type Input = {
   send: typeof request;
   version: DiagramVersion;
   scope: ReturnType<typeof shareScope>;
+  includeDiagnostics?: boolean;
   before: Scene;
   preview: (ops: DiagramOp[]) => Promise<Preview>;
   update: (state?: ShareState, message?: string) => void;
@@ -100,6 +101,7 @@ export function startSharing({
   send,
   version,
   scope,
+  includeDiagnostics = false,
   before,
   preview,
   update,
@@ -275,6 +277,7 @@ export function startSharing({
         level: 2,
         aggregated: false,
         ...scope,
+        ...(includeDiagnostics === true ? { include_diagnostics: true } : {}),
       });
       if (ended) return revoke(issued);
       ticket = issued;

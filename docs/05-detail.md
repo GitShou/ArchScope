@@ -201,6 +201,14 @@ PHP の Composer・名前空間・DI、Python の継承・デコレーター、J
 5. 第12優先で名前付きの図を導入する。再解析後は識別子、種別、所属、関係の根拠が一致し一意に対応する操作だけを再適用する。部分解析では引き継ぎを保留する。対応が曖昧な操作も依存する変更と一緒に保留する。元の版と別用途の図を維持する。
 
 <a id="diagram-mcp-tools"></a>
+### 診断と履歴
+
+[探索](../src/archscope/discover.py)と [IaC 解析](../src/archscope/analysis.py)は解析ルートと除外候補の数を別々に記録する。読み取り不能の候補があれば部分解析にし、Web と CI で削除を確定しない。読み取り不能で有効な入力がなければ理由を知らせ、空の履歴を保存しない。
+
+[履歴読込](../src/archscope/history.py)は古い履歴の診断未記録と、破損行を区別する。診断コードと検証済みの対象・理由を使い、[表示辞書](../frontend/src/diagnosticCatalog.ts)と既存解析器の日本語カタログから説明を選ぶ。診断の履歴比較は[対象と理由を含むキー](../frontend/src/diagnosticHistory.ts)を使い、表示名や行番号だけの変更で解消扱いにしない。AWS の個別照合は親の仮の判定不能を除き、実際の各照合結果から集計する。
+
+[診断の任意共有](../src/archscope/diagram_diagnostics.py)は選択中のカードに対応する保存済みの診断から許可した分類だけを集計する。既存の共有権限内で `get_view` のノードに限って付与する。既定は共有しない。図の `unresolved` は従来と同じく選択範囲の未解決の線の件数である。
+
 ## D10 MCP の操作（第11優先）
 
 ArchScope を MCP サーバー、利用者が選んだエージェントをクライアント側とする。[標準入出力による接続](https://modelcontextprotocol.io/specification/latest/basic/transports/stdio)。開いている Web 画面で対象の図と許可範囲を指定し、ローカルサーバーを介して短時間だけ結び付ける。外部公開ポートを追加しない。以下は [MCP のツール](https://modelcontextprotocol.io/specification/latest/server/tools) として ArchScope 側に用意した操作。

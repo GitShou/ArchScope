@@ -31,8 +31,8 @@ function Log({ report }: { report: Report }) {
   return (
     <>
       <div className="ops-actions">
-        <h3>診断ログ</h3>
-        <button onClick={() => save(report)}>診断 JSON を保存</button>
+        <h3>実行ログ</h3>
+        <button onClick={() => save(report)}>実行ログ JSON を保存</button>
       </div>
       <p>
         直近20件までの実行記録とキャッシュ使用量を保存できます。設定値、パス、解析内容は含みません。
@@ -203,7 +203,7 @@ export function Operations({ busy, stage }: { busy: boolean; stage?: string }) {
                 </div>
               </dl>
               <p>
-                このプロジェクトで再利用する一時データです。削除しても解析履歴、設定、図の編集内容、診断ログは残ります。
+                このプロジェクトで再利用する一時データです。削除しても解析履歴、設定、図の編集内容、実行ログは残ります。
               </p>
               {cleared && <p role="status">キャッシュを削除しました。</p>}
               {confirm ? (

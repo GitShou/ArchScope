@@ -161,6 +161,7 @@ export async function stackConnections() {
 }
 
 export function Settings({
+  diagnostic,
   cfn,
   busy,
   job,
@@ -169,6 +170,7 @@ export function Settings({
   onSaved,
   close,
 }: {
+  diagnostic?: { node: string; label: string };
   cfn: import("./cloudformation").Inputs;
   busy: boolean;
   job?: import("./runNavigation").Job;
@@ -415,7 +417,8 @@ export function Settings({
       ),
     });
   }
-  const needsPreview = (live || o.ai) && !preview;
+  const focused = diagnostic ? { ...o, focus: diagnostic.node } : o;
+  const needsPreview = (!!diagnostic || live || o.ai) && !preview;
   function previewStack(id: string) {
     const source = preview?.stack_sources?.[id];
     return source ? stackCaption(id, source) : id;
@@ -425,7 +428,7 @@ export function Settings({
     [preview],
   );
   const { requests, noActions, localOnly, options } = previewExecution(
-    o,
+    focused,
     preview,
   );
   useEffect(() => {
@@ -437,6 +440,12 @@ export function Settings({
   async function inspect() {
     if (!defaults) return;
     show(undefined);
+    if (diagnostic && (!o.ai || !o.investigation)) {
+      alert(
+        "「今回の実行で AI を使う」と「自律調査（単一対象）」を選択してください。",
+      );
+      return;
+    }
     const issue = connectionError(o, defaults, "preview");
     if (issue) {
       alert(issue);
@@ -447,10 +456,24 @@ export function Settings({
     try {
       const next = await request<Preview>("preview", "POST", {
         ...o,
+        ...(diagnostic ? { focus: "" } : {}),
         cfn_inputs: cfn && Object.keys(cfn).length ? cfn : undefined,
         mode: o.mode === "verify" ? "inventory" : o.mode,
       });
       if (
+        diagnostic &&
+        (!next.investigation ||
+          !investigationTargets(next.nodes, next.investigation).has(
+            diagnostic.node,
+          ))
+      ) {
+        alert(
+          "現在の入力ではこの診断の対象を調査できません。入力と解析条件を確認してください。",
+        );
+        return;
+      }
+      if (
+        !diagnostic &&
         o.focus &&
         !investigationTargets(next.nodes, next.investigation).has(o.focus)
       ) {
@@ -487,6 +510,16 @@ export function Settings({
           接続先と通常の解析で使う設定は「設定を保存」で登録します。
           今回の取得方法・調査指示・照合用 ID は保存しません。
         </p>
+        {diagnostic && (
+          <div className="run-note">
+            <b>診断からの調査対象　{diagnostic.label}</b>
+            <p>
+              現在の入力で対象を再確認します。AI
+              の接続先を確認し、「今回の実行で AI
+              を使う」と「自律調査（単一対象）」を選んでプレビューしてください。実行するまで外部への送信はありません。
+            </p>
+          </div>
+        )}
         <h3>AWS 構成の取得</h3>
         <label>
           取得方法
@@ -1041,7 +1074,8 @@ export function Settings({
                   <label>
                     調査対象
                     <select
-                      value={o.focus}
+                      value={focused.focus}
+                      disabled={!!diagnostic}
                       onChange={(e) => set({ ...o, focus: e.target.value })}
                     >
                       <option value="">全候補</option>
@@ -1064,7 +1098,7 @@ export function Settings({
                     )}
                     <InvestigationPlan
                       data={preview.investigation}
-                      target={o.focus}
+                      target={focused.focus}
                       label={(id) => targets.get(id) || id}
                       preview
                     />
@@ -1146,39 +1180,44 @@ export function Settings({
         >
           プレビュー（通信なし）
         </button>
-        {!needsPreview && (
-          <button
-            className="primary"
-            disabled={busy || waiting || !defaults}
-            onClick={async () => {
-              alert("");
-              try {
-                await start(options);
-                if (defaults)
-                  draft = {
-                    revision: defaults.settings_revision,
-                    options: { ...o, ...switchOff },
-                    rates: rates.current,
-                  };
-                close();
-              } catch (e) {
-                alert(String(e));
-              }
-            }}
-          >
-            {busy
-              ? "解析中…"
-              : localOnly
-                ? "AIなしで解析を実行"
-                : noActions && !live
-                  ? "推論せず調査結果を保存"
-                  : live || o.ai
-                    ? live
-                      ? "AWS を利用して実行"
-                      : providers[o.provider] + " で実行"
-                    : "ローカル解析を実行"}
-          </button>
-        )}
+        {!needsPreview &&
+          (!diagnostic ||
+            (options.investigation &&
+              options.ai &&
+              options.focus === diagnostic.node &&
+              targets.has(diagnostic.node))) && (
+            <button
+              className="primary"
+              disabled={busy || waiting || !defaults}
+              onClick={async () => {
+                alert("");
+                try {
+                  await start(options);
+                  if (defaults)
+                    draft = {
+                      revision: defaults.settings_revision,
+                      options: { ...o, ...switchOff },
+                      rates: rates.current,
+                    };
+                  close();
+                } catch (e) {
+                  alert(String(e));
+                }
+              }}
+            >
+              {busy
+                ? "解析中…"
+                : localOnly
+                  ? "AIなしで解析を実行"
+                  : noActions && !live
+                    ? "推論せず調査結果を保存"
+                    : live || o.ai
+                      ? live
+                        ? "AWS を利用して実行"
+                        : providers[o.provider] + " で実行"
+                      : "ローカル解析を実行"}
+            </button>
+          )}
       </div>
     </dialog>
   );

@@ -11,6 +11,7 @@ const historyError =
 const delay = () => new Promise((resolve) => setTimeout(resolve, 350));
 
 export type Run = { id: number; stamp: string; count: number; partial: number };
+export const runStamp = (r: Run) => new Date(r.stamp).toLocaleString("ja-JP");
 type History = ActiveSettings & {
   view_key?: string;
   server_edits?: boolean;

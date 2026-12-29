@@ -7,7 +7,8 @@ import yaml
 
 from .adapters import ANALYSIS_ERRORS, parse
 from .data_paths import overlaps_package
-from .discover import discover, root_id
+from .discover import discover, file_skipped, root_id
+from .input_files import IAC_EXTENSIONS
 
 
 def analyze_project(
@@ -39,6 +40,54 @@ def analyze_single(base, settings, *, preview=False):
     )
 
 
+def _iac_coverage(repository, settings, roots, analyzed, issues):
+    # Excluded files cannot be assumed to contain roots. Count them separately
+    # from discovered root templates/directories and their parse outcomes.
+    analyzed = analyzed.intersection(key for key, _, _ in roots)
+    by_kind = {}
+    for kind in ("cfn", "terraform"):
+        ids = {key for key, source, _ in roots if source == kind}
+        by_kind[kind] = {
+            "roots": len(ids),
+            "analyzed": len(ids & analyzed),
+            "skipped": len(ids - analyzed),
+        }
+    return {
+        "repository": repository,
+        "mode": "explicit" if "roots" in settings else "auto",
+        "roots": len(roots),
+        "analyzed": len(analyzed),
+        "skipped": len(roots) - len(analyzed),
+        "excluded_files": sum(issue["code"] == "IAC_FILE_SKIPPED" for issue in issues),
+        "by_kind": by_kind,
+    }
+
+
+def _snapshot_issues(inventory, *, tf_modules: set[Path] | None = None) -> list[dict]:
+    issues = []
+    for rel, reason in inventory.omitted_files.items():
+        path = Path(rel)
+        # Follow the platform's case rules, as in tf_dependencies.var_shapes.
+        tf_vars = any(
+            path.match(pattern)
+            for pattern in (
+                "terraform.tfvars",
+                "terraform.tfvars.json",
+                "*.auto.tfvars",
+                "*.auto.tfvars.json",
+            )
+        )
+        if tf_modules is None:
+            relevant = path.suffix.lower() in IAC_EXTENSIONS or tf_vars
+        else:
+            relevant = path.parent in tf_modules and (path.suffix.lower() == ".tf" or tf_vars)
+        if relevant:
+            issues.append(file_skipped(rel, reason))
+    if inventory.omissions_incomplete:
+        issues.append({"severity": "warning", "code": "IAC_OMISSIONS_INCOMPLETE"})
+    return issues
+
+
 def _analyze_single(base, settings, *, preview=False):
     if not isinstance(settings, dict) or set(settings) - {
         "project",
@@ -66,17 +115,23 @@ def _analyze_single(base, settings, *, preview=False):
     # roots only on a cache miss; an explicit empty roots list stays explicit.
     if "roots" in settings and not isinstance(settings["roots"], list):
         raise ValueError("roots")
-    items = (
-        settings["roots"]
-        if "roots" in settings
-        else discover(base, scope=scope, cfn_inputs=settings.get("cfn_inputs"))["roots"]
-    )
+    if "roots" in settings:
+        items = settings["roots"]
+        discovery_issues = []
+    else:
+        found = discover(base, scope=scope, cfn_inputs=settings.get("cfn_inputs"))
+        items = found["roots"]
+        discovery_issues = found["diagnostics"]
     from .app_inventory import Inventory
     from .pipeline import extract
 
     inventory = Inventory(scope[1])
     ci, edges, warnings = extract(base, scope, application=True, inventory=inventory)
     unit = inventory.finish(warnings)
+    if "roots" not in settings:
+        discovery_issues.extend(_snapshot_issues(inventory))
+    for issue in discovery_issues:
+        issue["repository"] = scope[1]
     has_app = (
         any(unit["server"].get(k) for k in ("routes", "operations", "specs"))
         or any(unit["client"].get(k) for k in ("pages", "calls"))
@@ -88,7 +143,12 @@ def _analyze_single(base, settings, *, preview=False):
     if not items and not ci and not has_app:
         from .workspace import NoAnalysisTargets
 
-        raise NoAnalysisTargets("no analysis targets", unit["report"])
+        raise NoAnalysisTargets(
+            "no analysis targets",
+            unit["report"],
+            discovery_issues,
+            _iac_coverage(scope[1], settings, [], set(), discovery_issues),
+        )
     for item in items:
         if not isinstance(item, dict) or set(item) - {"region", "parameters", "stack_name"} != {
             "id",
@@ -148,7 +208,7 @@ def _analyze_single(base, settings, *, preview=False):
                 **({"candidates": []} if preview else {}),
             }
         )
-    except ANALYSIS_ERRORS:
+    except ANALYSIS_ERRORS as failure:
         # Keep cross-stack resolution intact by retrying all healthy roots together.
         valid = []
         problems = []
@@ -161,17 +221,34 @@ def _analyze_single(base, settings, *, preview=False):
                         "severity": "warning",
                         "code": "ROOT_SKIPPED",
                         "scope": root[0],
+                        "repository": scope[1],
+                        "file": root[2].relative_to(base).as_posix(),
                         "reason": type(error).__name__,
                     }
                 )
             else:
                 valid.append(root)
         if not valid or not problems:
+            # Preserve the resolver exception for single-repository callers.
+            # A larger workspace can still report this repository's omissions.
+            failure.iac_diagnostics = discovery_issues + problems
+            failure.iac_coverage = _iac_coverage(scope[1], settings, roots, set(), discovery_issues)
             raise
         result = parse(base, valid, preview=preview, cfn_inputs=inputs)
         result["diagnostics"].extend(problems)
         result["metadata"]["partial"] = True
+    if "roots" in settings and any(kind == "terraform" for _, kind, _ in roots):
+        # A selected module may import a sibling directory. The resolver's
+        # template list includes the actual directories, not just root inputs.
+        # Match Git paths as extracted: Windows folds directory case, Linux does not.
+        modules = {Path(name) for name in result["metadata"]["templates"]}
+        for issue in _snapshot_issues(inventory, tf_modules=modules):
+            discovery_issues.append({**issue, "repository": scope[1]})
+    warnings.extend(discovery_issues)
     result["_applications"] = [unit]
+    result["metadata"]["iac_coverage"] = [
+        _iac_coverage(scope[1], settings, roots, set(result["metadata"]["roots"]), discovery_issues)
+    ]
     result["nodes"].update(ci)
     result["edges"].extend(edges)
     result["diagnostics"].extend(warnings)

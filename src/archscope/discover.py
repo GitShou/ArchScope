@@ -14,7 +14,7 @@ from template_diagram_generator.models import RootInput
 from template_diagram_generator.resolver import ResolveError
 
 from .cfn import evaluate, local_template
-from .input_files import EXCLUDED_DIRS, MAX_FILE_BYTES
+from .input_files import EXCLUDED_DIRS, IAC_EXTENSIONS, MAX_FILE_BYTES
 
 
 def _module_sources(text: str) -> Iterator[str]:
@@ -131,12 +131,39 @@ def _damaged_template(text: str) -> bool:
     return False
 
 
+def file_skipped(file: str, reason: str) -> dict:
+    return {"severity": "warning", "code": "IAC_FILE_SKIPPED", "scope": file, "reason": reason}
+
+
+_HCL_WHITESPACE = re.compile(r"\s+|(?:#|//)[^\n]*|/\*.*?\*/", re.DOTALL)
+
+
+def _has_hcl_input(text: str) -> bool:
+    # Let the resolver handle unquoted block labels and malformed input. Only
+    # whitespace and complete comments can be ignored without parsing HCL.
+    offset = 0
+    while match := _HCL_WHITESPACE.match(text, offset):
+        offset = match.end()
+    return offset < len(text)
+
+
 def discover(base: Path, *, scope=("local", "main", "dev"), cfn_inputs=None) -> dict:
+    diagnostics = []
+
+    def directory_error(error: OSError):
+        if isinstance(error, InterruptedError):
+            raise error
+        folder = Path(error.filename) if error.filename else base
+        relative = folder.relative_to(base).as_posix() if folder.is_relative_to(base) else "."
+        diagnostics.append(
+            {"severity": "warning", "code": "IAC_SCAN_INCOMPLETE", "scope": relative}
+        )
+
     candidates = set()
     modules = set()
     parents = set()
     exporters = set()
-    for directory, dirs, files in base.walk():
+    for directory, dirs, files in base.walk(on_error=directory_error):
         dirs[:] = [
             d
             for d in dirs
@@ -146,25 +173,34 @@ def discover(base: Path, *, scope=("local", "main", "dev"), cfn_inputs=None) -> 
         ]
         for name in files:
             path = directory / name
-            if (
-                path.suffix.lower() not in (".tf", ".yaml", ".yml", ".json")
-                or path.is_symlink()
-                or path.stat().st_size > MAX_FILE_BYTES
-            ):
+            if path.suffix.lower() not in IAC_EXTENSIONS:
                 continue
+            relative = path.relative_to(base).as_posix()
             try:
+                if path.is_symlink():
+                    diagnostics.append(file_skipped(relative, "link"))
+                    continue
+                if not path.is_file():
+                    diagnostics.append(file_skipped(relative, "read_error"))
+                    continue
+                if path.stat().st_size > MAX_FILE_BYTES:
+                    diagnostics.append(file_skipped(relative, "size"))
+                    continue
                 text = path.read_text(encoding="utf-8-sig")
+            except InterruptedError:
+                raise
             except UnicodeError:
+                diagnostics.append(file_skipped(relative, "encoding"))
+                continue
+            except OSError:
+                diagnostics.append(file_skipped(relative, "read_error"))
                 continue
             if path.suffix.lower() == ".tf":
-                if re.search(
-                    r'(?m)^\s*(resource|module|data|variable|output|locals|provider|terraform)\s*["{]',
-                    text,
-                ):
-                    candidates.add(("terraform", directory))
+                if not _has_hcl_input(text):
+                    continue
+                candidates.add(("terraform", directory))
                 if path.name != "override.tf" and not path.name.endswith("_override.tf"):
                     for child in _module_sources(text):
-                        candidates.add(("terraform", directory))
                         target = Path(os.path.normpath(directory / child))
                         if target != directory:
                             modules.add(target)
@@ -190,4 +226,4 @@ def discover(base: Path, *, scope=("local", "main", "dev"), cfn_inputs=None) -> 
     if parents and sum(root["kind"] == "cfn" for root in roots) > 1:
         nested = _nested_templates(base, stacks, cfn_inputs or {})
         roots = [r for r in roots if r["kind"] != "cfn" or base / r["path"] not in nested]
-    return {"roots": roots}
+    return {"roots": roots, "diagnostics": diagnostics}

@@ -98,6 +98,10 @@ test("MCP panel discloses scope and exclusions before sharing without showing no
   );
   assert.match(html, /カード 1 件（固定 1 件）/);
   assert.match(html, /選択外のカード 1 件は件数のみ/);
+  assert.match(html, /今回だけ、選択したカードの診断要約も共有する/);
+  assert.match(html, /原文・ファイル名・パス/);
+  assert.match(html, /type="checkbox"/);
+  assert.doesNotMatch(html, /type="checkbox"[^>]*checked/);
   assert.match(html, /選択範囲を共有/);
   assert.match(html, /手動で図の調整を続けられます/);
   assert.match(html, /Windows ポータブル版/);

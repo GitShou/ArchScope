@@ -23,7 +23,7 @@ from .connections import (
     valid_target,
 )
 from .providers import record, select
-from .reconciliation import read_inputs, record_coverage
+from .reconciliation import failed_target, read_inputs, record_coverage
 from .report import report
 from .workspace import NoAnalysisTargets
 
@@ -141,11 +141,8 @@ def main(argv=None):
             from .assist import with_review
 
             result = with_review(result, args.repo.resolve())
-    except NoAnalysisTargets:
-        print(
-            "解析対象を検出できませんでした。リポジトリとルートを確認してください。",
-            file=sys.stderr,
-        )
+    except NoAnalysisTargets as exc:
+        print(exc.user_message(), file=sys.stderr)
         return 1
     except ANALYSIS_ERRORS as exc:
         print("解析失敗:", type(exc).__name__, file=sys.stderr)
@@ -216,7 +213,7 @@ def main(argv=None):
                 )
             result["inventory"] = snap
             result["comparison"] = compare(result["nodes"], snap, mapping, bindings, hints)
-            record_coverage(result, snap)
+            record_coverage(result, snap, comparison=result["comparison"])
         except (ValueError, TypeError, OSError, KeyError, AttributeError, *ERRORS) as exc:
             if env != "unified" or args.snapshot:
                 print("AWS照合失敗:", type(exc).__name__, file=sys.stderr)
@@ -226,11 +223,10 @@ def main(argv=None):
                 if account_mismatch(exc)
                 else type(exc).__name__
             )
-            scope = f"****{args.aws_account[-4:]}/{args.region} {reason}"
+            target = f"****{args.aws_account[-4:]}/{args.region}"
+            scope = f"{target} {reason}"
             print("AWS照合失敗", scope, file=sys.stderr)
-            result["diagnostics"].append(
-                {"severity": "warning", "code": "AWS_TARGET_FAILED", "scope": scope}
-            )
+            result["diagnostics"].append(failed_target(target, scope, exc))
             aws_failed = True
     dest = args.output / "architecture.json"
     try:

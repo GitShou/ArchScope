@@ -3,14 +3,38 @@
 from pathlib import Path
 
 from .adapters import ANALYSIS_ERRORS
+from .input_files import MAX_FILE_BYTES
 
 
 class NoAnalysisTargets(ValueError):
     """Auto-discovery found neither an IaC root nor another supported input."""
 
-    def __init__(self, message, report=None):
+    def __init__(self, message, report=None, diagnostics=None, coverage=None):
         super().__init__(message)
         self.report = report
+        self.iac_diagnostics = diagnostics or []
+        self.iac_coverage = coverage
+
+    def user_message(self) -> str:
+        """Describe unreadable candidates without echoing paths or parser text."""
+        if not self.iac_diagnostics:
+            return "解析対象がありません。リポジトリとルートを確認してください。"
+        codes = {row["code"] for row in self.iac_diagnostics}
+        reasons = {row.get("reason") for row in self.iac_diagnostics}
+        hints = ["構成ファイルの候補をすべて確認できず、解析を開始できませんでした。"]
+        if "encoding" in reasons:
+            hints.append("ファイルの文字コードが UTF-8 か確認してください。")
+        if "size" in reasons:
+            hints.append(f"1ファイルの容量は {MAX_FILE_BYTES // 1024**2} MiB 以下にしてください。")
+        if "link" in reasons:
+            hints.append("リンク先は読み込みません。対象の実ファイルを指定してください。")
+        if "read_error" in reasons or "IAC_SCAN_INCOMPLETE" in codes:
+            hints.append("ファイルとフォルダーの読み取り権限を確認してください。")
+        if "IAC_OMISSIONS_INCOMPLETE" in codes:
+            hints.append(
+                "Git の除外記録が不完全です。除外したファイル数とパス長を確認してください。"
+            )
+        return "".join(hints)
 
 
 def tag(graph, repo):
@@ -62,6 +86,7 @@ def merge(target, part):
             else:
                 network.setdefault(collection, []).extend(entries)
     meta = target["metadata"]
+    meta.setdefault("iac_coverage", []).extend(part["metadata"].get("iac_coverage", []))
     for key in ("roots", "templates"):
         meta[key].extend(part["metadata"][key])
     for key in ("input_formats", "stack_status"):
@@ -107,6 +132,8 @@ def workspace(base: Path, settings, analyze, preview, *, registered=None, source
         source_map.update({key: path for key, (path, _) in sources.items()})
     combined = None
     problems = []
+    missing_inputs = []
+    skipped_coverage = []
     skipped = []
     for name, (directory, item) in sorted(sources.items()):
         if not directory.is_dir():
@@ -126,9 +153,15 @@ def workspace(base: Path, settings, analyze, preview, *, registered=None, source
                 raise ValueError("roots") from exc
             if exc.report:
                 skipped.append({"report": exc.report})
+            missing_inputs.extend(exc.iac_diagnostics)
+            if exc.iac_coverage:
+                skipped_coverage.append(exc.iac_coverage)
             problems.append({"severity": "warning", "code": "REPOSITORY_EMPTY", "scope": name})
             continue
         except ANALYSIS_ERRORS as exc:
+            missing_inputs.extend(getattr(exc, "iac_diagnostics", []))
+            if coverage := getattr(exc, "iac_coverage", None):
+                skipped_coverage.append(coverage)
             problems.append(
                 {
                     "severity": "warning",
@@ -147,7 +180,7 @@ def workspace(base: Path, settings, analyze, preview, *, registered=None, source
             merge(combined, graph)
     if combined is None:
         if all(d["code"] == "REPOSITORY_EMPTY" for d in problems):
-            raise NoAnalysisTargets("empty project")
+            raise NoAnalysisTargets("empty project", diagnostics=missing_inputs)
         raise ValueError("no usable repository")
     combined.setdefault("_applications", []).extend(skipped)
     meta = combined["metadata"]
@@ -155,6 +188,9 @@ def workspace(base: Path, settings, analyze, preview, *, registered=None, source
     meta["repositories"] = sorted(sources)
     if problems:
         combined["diagnostics"].extend(problems)
+        combined["diagnostics"].extend(missing_inputs)
+        meta.setdefault("iac_coverage", []).extend(skipped_coverage)
+        meta["iac_coverage"].sort(key=lambda row: row["repository"])
         meta["partial"] = True
     from .endpoints import correlate
 

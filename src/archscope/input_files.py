@@ -18,6 +18,7 @@ EXCLUDED_DIRS = {
     "__pycache__",
 }
 MAX_FILE_BYTES = 4 * 1024**2
+IAC_EXTENSIONS = {".tf", ".yaml", ".yml", ".json"}
 # Git may omit a recognized file rather than materialize a link or a large blob.
 OMISSIONS = ".archscope-omitted"
 SNAPSHOT_VERSION = "v2"

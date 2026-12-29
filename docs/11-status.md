@@ -2,7 +2,9 @@
 
 ## 現在の対応状況
 
-Windows 版 0.1.13 は [配布 ZIP](../releases/windows/ArchScope-Portable-0.1.13-win-x64.zip) から展開してそのまま起動できる。利用中のデータは `data` に集約し、移動や更新時に引き継ぐ。外部リポジトリや認証情報は別途用意する。
+Windows 版 0.1.14 は [配布 ZIP](../releases/windows/ArchScope-Portable-0.1.14-win-x64.zip) から展開してそのまま起動できる。利用中のデータは `data` に集約し、移動や更新時に引き継ぐ。外部リポジトリや認証情報は別途用意する。
+
+0.1.14 で[診断画面](04-screen-design.md#diagnostic-workflow)に解析範囲、重要度、対処方法、検索、原因別の集約、診断の履歴比較を追加した。読み取れない構成ファイルを部分解析として扱い、欠落を履歴比較で削除と判定する問題を修正した。内蔵 AI の調査対象は診断から引き継げる。MCP による診断の共有は毎回の選択制とした。[検証記録](10-benchmarks.md#checks-diagnostics)を参照。
 
 0.1.13 では CloudFormation のスタックを名前とテンプレートのパスで表示する。同じファイルを使う子スタックは親と論理 ID で区別できる。構成図のスタック選択は独立したルートが複数ある場合にも使える。[検証記録](10-benchmarks.md#checks-stack-labels)を参照。
 

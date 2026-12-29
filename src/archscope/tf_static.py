@@ -21,6 +21,7 @@ from .tf_expressions import (
 
 TOTAL_LIMIT = 2048
 PAIR_LIMIT = 8192
+DIAGNOSTIC_LIMIT = 1024
 CONSTANTS = {"true": True, "false": False, "null": None}
 
 
@@ -109,13 +110,25 @@ class Analysis:
         self.partial = set()
         self.empty_modules = set()
         self.diagnostics = set()
+        self.truncated: dict | None = None
         self.relations = {}
         self.pairs = defaultdict(dict)
         self.dynamic = {}
         self.unknown_dynamic = set()
 
     def issue(self, scope, reason):
-        if (scope, reason) in self.diagnostics or len(self.diagnostics) >= 1024:
+        if (scope, reason) in self.diagnostics:
+            return
+        if len(self.diagnostics) >= DIAGNOSTIC_LIMIT:
+            # Count omitted occurrences without growing the set of IDs beyond the cap.
+            if self.truncated is None:
+                self.truncated = {
+                    "code": "TF_DIAGNOSTICS_TRUNCATED",
+                    "severity": "warning",
+                    "count": 0,
+                }
+                self.result["diagnostics"].append(self.truncated)
+            self.truncated["count"] += 1
             return
         self.diagnostics.add((scope, reason))
         self.result["diagnostics"].append(

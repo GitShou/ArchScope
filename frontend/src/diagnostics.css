@@ -1,0 +1,337 @@
+.dx {
+  --dx-base: #fff;
+  --dx-accent: #056e67;
+  --dx-soft: #edf8f6;
+  --dx-edge: #d6e0e9;
+  --dx-quiet: #506980;
+  margin: 20px auto 42px;
+  width: min(1460px, 96%);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.night .dx {
+  --dx-base: #152839;
+  --dx-accent: #71e1c7;
+  --dx-soft: #1b383d;
+  --dx-edge: #375166;
+  --dx-quiet: #b3c7d9;
+}
+.dx h3,
+.dx h4,
+.dx p {
+  margin: 0;
+}
+.dx h3 {
+  font-size: 17px;
+}
+.dx h4 {
+  margin: 16px 0 2px;
+}
+.dx b {
+  color: inherit;
+}
+.dx small,
+.dx-count,
+.dx-kicker,
+.dx dt,
+.dx-tech {
+  color: var(--dx-quiet);
+  font-size: 13px;
+}
+.dx-header,
+.dx-stats,
+.dx-kicker,
+.dx-actions,
+.dx-toolbar,
+.dx-count {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dx-header {
+  justify-content: space-between;
+}
+.dx-header p {
+  color: var(--dx-quiet);
+  font-size: 13px;
+}
+.dx-stats > div {
+  padding: 5px 12px;
+  background: var(--dx-base);
+  border: 1px solid var(--dx-edge);
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.dx-stats span {
+  color: var(--tone);
+  font-size: 13px;
+  font-weight: 650;
+}
+.dx-stats b {
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.dx [data-tier="重要"] {
+  --tone: #b22242;
+  --pale: #ffebee;
+}
+.dx [data-tier="警告"] {
+  --tone: #865400;
+  --pale: #fff2d1;
+}
+.dx [data-tier="情報"] {
+  --tone: #285887;
+  --pale: #e7f2ff;
+}
+.night .dx [data-tier="重要"] {
+  --tone: #ffaeb5;
+  --pale: #512b3f;
+}
+.night .dx [data-tier="警告"] {
+  --tone: #ffcf79;
+  --pale: #463828;
+}
+.night .dx [data-tier="情報"] {
+  --tone: #9bcfff;
+  --pale: #233f58;
+}
+.dx-badge {
+  color: var(--tone);
+  background: var(--pale);
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.dx-overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+  align-items: start;
+}
+.dx-overview details,
+.dx-body,
+.dx-toolbar {
+  background: var(--dx-base);
+  border-radius: 12px;
+  border: 1px solid var(--dx-edge);
+}
+.dx-overview details {
+  font-size: 13px;
+  padding: 12px 16px;
+}
+.dx-overview summary {
+  color: var(--dx-quiet);
+  cursor: pointer;
+}
+.dx-overview summary b {
+  display: block;
+  font-size: 14px;
+  margin-top: 3px;
+  color: var(--dx-accent);
+}
+.dx-overview details[open] > summary {
+  margin-bottom: 10px;
+}
+.dx-overview button {
+  margin-top: 8px;
+}
+.dx .dx-note {
+  border-left: 3px solid var(--dx-accent);
+  padding: 10px;
+  margin: 12px 0;
+  background: var(--dx-soft);
+}
+.dx-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 34%);
+  overflow: hidden;
+}
+.dx-body.dx-empty {
+  display: block;
+}
+.dx-results {
+  overflow: auto;
+  max-height: max(50vh, 440px);
+  overscroll-behavior: contain;
+}
+.dx-count {
+  padding: 12px 18px;
+  justify-content: space-between;
+}
+.dx-no-results {
+  padding: 24px;
+  text-align: center;
+}
+.dx button.dx-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  width: 100%;
+  border: none;
+  border-top: 1px solid var(--dx-edge);
+  border-radius: 0;
+  padding: 14px 16px;
+  gap: 12px;
+  text-align: left;
+  background: var(--dx-base);
+  color: inherit;
+  line-height: 1.55;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.dx .dx-row small {
+  display: block;
+  margin-top: 4px;
+}
+.dx .dx-row[aria-pressed="true"],
+.dx .dx-row:hover {
+  background: var(--dx-soft);
+}
+.dx .dx-row[aria-pressed="true"] {
+  box-shadow: inset 4px 0 var(--dx-accent);
+}
+.dx .dx-row:focus-visible {
+  outline: 2px solid var(--dx-accent);
+  outline-offset: -3px;
+}
+.dx aside.dx-detail {
+  min-width: 0;
+  background: var(--dx-base);
+  padding: 20px;
+  border: 0;
+  border-left: 1px solid var(--dx-edge);
+  max-height: max(50vh, 440px);
+  overflow-y: auto;
+}
+.dx-detail h3 {
+  margin-top: 10px;
+}
+.dx-reason {
+  color: var(--dx-accent);
+}
+.dx-detail dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 12px;
+  font-size: 13px;
+  padding: 12px 0;
+  border-block: 1px solid var(--dx-edge);
+}
+.dx-detail dd {
+  margin: 0;
+}
+.dx-actions {
+  margin: 16px 0;
+}
+.dx-tech {
+  border-top: 1px solid var(--dx-edge);
+  padding-top: 12px;
+}
+.dx-detail summary {
+  cursor: pointer;
+}
+@media (max-width: 1000px) {
+  .dx-overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
+  .dx-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dx .dx-results {
+    max-height: 48vh;
+  }
+  .dx aside.dx-detail {
+    border: none;
+    border-top: 1px solid var(--dx-edge);
+    max-height: none;
+  }
+  .dx-stats {
+    gap: 6px;
+  }
+  .dx-stats > div {
+    padding: 4px 8px;
+    gap: 8px;
+  }
+  .dx-overview details {
+    padding: 8px;
+  }
+  .dx-header {
+    padding-inline: 5px;
+  }
+}
+
+.dx-toolbar {
+  padding: 12px;
+  margin: 12px 0;
+  gap: 8px;
+}
+.dx-toolbar :is(select, input, button) {
+  min-width: 0;
+  max-width: min(100%, 230px);
+  padding: 8px 10px;
+  font-size: 13px;
+}
+.dx-toolbar label {
+  margin-left: auto;
+}
+.dx-toolbar input {
+  flex: 1 1 218px;
+  max-width: 100%;
+}
+.dx-toolbar input,
+.dx-toolbar select {
+  background: var(--dx-base);
+  color: inherit;
+  border: 1px solid var(--dx-edge);
+  border-radius: 7px;
+}
+.dx-comparison {
+  margin: 12px 0;
+}
+.dx-comparison button {
+  margin: 0 6px 6px 0;
+}
+.dx-comparison button[aria-pressed="true"] {
+  border-color: var(--dx-accent);
+  background: var(--dx-soft);
+  color: var(--dx-accent);
+}
+.dx-row em {
+  font-style: normal;
+  font-size: 12px;
+  padding-right: 10px;
+  color: var(--dx-accent);
+  font-weight: 600;
+}
+.dx .dx-group {
+  width: 100%;
+  border-radius: 0;
+  text-align: left;
+  background: var(--dx-soft);
+  color: var(--dx-accent);
+  border: 0;
+  border-top: 1px solid var(--dx-edge);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.dx .dx-detail:focus-visible {
+  outline: 2px solid var(--dx-accent);
+  outline-offset: -3px;
+}
+@media (max-width: 760px) {
+  .dx-toolbar label {
+    margin-left: 0;
+    max-width: 100%;
+  }
+  .dx-toolbar label select {
+    max-width: 100%;
+  }
+}

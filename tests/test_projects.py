@@ -27,6 +27,22 @@ def finish(client, key, base="/api/"):
     raise AssertionError
 
 
+def test_unreadable_inputs_explain_the_failure_without_saving_a_run(tmp_path):
+    client = ui(tmp_path)
+    empty = client.post("/api/preview", json={})
+    assert empty.status_code == 422
+    assert "リポジトリとルート" in empty.json()["detail"]
+    (tmp_path / "NEVER_RETAIN.tf").write_bytes(b"NEVER_RETAIN\xff")
+    preview = client.post("/api/preview", json={})
+    assert preview.status_code == 422
+    reason = preview.json()["detail"]
+    assert "文字コード" in reason and "UTF-8" in reason
+    assert "NEVER_RETAIN" not in reason
+    job = finish(client, client.post("/api/jobs").json()["job"])
+    assert job["status"] == "failed" and job["message"] == reason
+    assert not client.get("/api/runs").json()["runs"]
+
+
 @pytest.mark.parametrize("filename", ["app.template", "app", "app.yml"])
 def test_explicit_root_invalidation(tmp_path, filename):
     config = tmp_path / "settings.yaml"

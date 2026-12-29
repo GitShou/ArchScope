@@ -493,9 +493,7 @@ def create_app(
         try:
             data, _ = analyze_inputs(opts)
         except NoAnalysisTargets as exc:
-            raise HTTPException(
-                422, "解析対象がありません。リポジトリとルートを確認してください"
-            ) from exc
+            raise HTTPException(422, exc.user_message()) from exc
         except (ValueError, OSError, RecursionError, yaml.YAMLError, *ANALYSIS_ERRORS) as exc:
             raise HTTPException(422, "解析対象のファイルを確認してください") from exc
         return preview(data, opts, runtime, registration=registration)
@@ -571,7 +569,7 @@ def create_app(
                     execute(data, opts, runtime, source_base, progress)
                 if local_snapshot:
                     data["comparison"] = compare_inventory(data["nodes"], snap, ids)
-                    record_coverage(data, snap)
+                    record_coverage(data, snap, comparison=data["comparison"])
                 cancelled = data.get("investigation", {}).get("reason") == "cancelled"
                 if cancelled:
                     data["metadata"]["partial"] = True
@@ -580,9 +578,7 @@ def create_app(
             except InterruptedError:
                 raise
             except NoAnalysisTargets as exc:
-                raise HTTPException(
-                    422, "解析対象がありません。リポジトリとルートを確認してください"
-                ) from exc
+                raise HTTPException(422, exc.user_message()) from exc
             except (
                 TypeError,
                 ValueError,

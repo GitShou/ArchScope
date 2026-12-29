@@ -93,6 +93,8 @@ class Inventory:
         self.tech: set[str] = set()
         self.remaining = _MAX_BYTES
         self.limited = False
+        self.omitted_files: dict[str, str] = {}
+        self.omissions_incomplete = False
 
     def issue(self, file, reason):
         if len(self.issues) < 100:
@@ -105,9 +107,13 @@ class Inventory:
         ):
             return
         marker = base / OMISSIONS
-        if marker.is_symlink() or not marker.is_file():
-            return
         try:
+            if marker.is_symlink():
+                raise ValueError
+            if not marker.exists():
+                return
+            if not marker.is_file():
+                raise ValueError
             with marker.open("rb") as stream:
                 raw = stream.read(1024 * 1024 + 1)
             if len(raw) > 1024 * 1024:
@@ -128,11 +134,17 @@ class Inventory:
                     or "\\" in rel
                 ):
                     raise ValueError
+                # Terraform is not an application language. Keep validated
+                # omissions independently for the IaC discovery pass.
+                self.omitted_files[rel] = kind
                 if rel not in self.states:
                     self.include(path, rel, omitted=kind)
-            if record["truncated"]:
+            if record["truncated"] is not False:
                 raise ValueError
+        except InterruptedError:
+            raise
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            self.omissions_incomplete = True
             self.exclude(OMISSIONS, "Git の除外記録が不完全または上限超過")
 
     def include(self, path, rel, *, omitted=None):
