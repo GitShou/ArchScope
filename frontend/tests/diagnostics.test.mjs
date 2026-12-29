@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { buildSync } from "esbuild";
@@ -50,30 +50,9 @@ const diff = (now, before, earlier) =>
   compareFindings(findings(now), now, before, earlier).map((x) => x.change);
 
 test("all in-tree analysis codes have Japanese descriptions and remediation", () => {
-  const dir = new URL("../../src/archscope/", import.meta.url);
-  const codes = new Set([
-    "BEDROCK_SKIPPED",
-    "OPENAI_SKIPPED",
-    "CODEX_SKIPPED",
-    "INCOMPLETE",
-    "AWS_MATCH_UNKNOWN",
-    "AWS_COVERAGE_MISSING",
-    "CFN_DYNAMIC_AMBIGUOUS",
-    "CFN_DYNAMIC_UNRESOLVED",
-    "CFN_STARTUP_AMBIGUOUS",
-    "CFN_STARTUP_UNRESOLVED",
-  ]);
-  for (const file of readdirSync(dir)) {
-    if (
-      !file.endsWith(".py") ||
-      ["job_journal.py", "jobs.py", "ci_cloud.py"].includes(file)
-    )
-      continue;
-    for (const match of readFileSync(new URL(file, dir), "utf8").matchAll(
-      /"code":\s*"([A-Z_]+)"/g,
-    ))
-      codes.add(match[1]);
-  }
+  const { codes } = JSON.parse(
+    readFileSync(new URL("./diagnostic-contract.json", import.meta.url), "utf8"),
+  );
   for (const code of codes)
     assert.ok(Object.hasOwn(diagnosticRules, code), code);
   for (const code of Object.keys(diagnosticRules)) {
