@@ -10,6 +10,7 @@ from template_diagram_generator.resolver import ResolveError
 from template_diagram_generator.semantics import analyze
 
 from .catalog import CATALOG, TYPES
+from .lambda_bindings import environment_references
 from .python_ops import calls
 
 ANALYSIS_ERRORS = (TemplateError, ResolveError)
@@ -85,29 +86,6 @@ def parse(base, roots, *, preview=False, cfn_inputs=None):
         result["_source_bindings"] = source_bindings(graph, index)
         result["candidates"] = list(candidates(base, graph, result["code_operations"], index))
     return result
-
-
-def environment_references(graph) -> dict[str, list]:
-    """Index shared Lambda bindings, leaving confirmation and suggestions independent."""
-    index: dict[str, list] = {
-        r.id: []
-        for r in graph.resources.values()
-        if r.type == "AWS::Lambda::Function" and r.condition_state == "true"
-    }
-    if not index:
-        return index
-    for ref in graph.references.values():
-        if (
-            ref.source_entity in index
-            and ref.status == "resolved"
-            and len(ref.resolved_target_ids) == 1
-            and (
-                ref.path[-3:-1] == ("Environment", "Variables")
-                or ref.path[-4:-1] == ("environment", 0, "variables")
-            )
-        ):
-            index[ref.source_entity].append(ref)
-    return index
 
 
 def operations(base, graph, index=None):

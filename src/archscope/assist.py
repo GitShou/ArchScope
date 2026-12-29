@@ -7,6 +7,7 @@ import re
 import sqlite3
 from contextlib import closing
 
+from .lambda_bindings import environment_references
 from .python_ops import OPS
 
 PROMPT = """Review possible AWS SDK calls. Each entry is an unverified method in
@@ -52,8 +53,6 @@ def hints(base, handler):
 
 def candidates(base, graph, operations, index=None):
     if index is None:
-        from .adapters import environment_references
-
         index = environment_references(graph)
     found = {(o["from"], o["operation"], o["source"]["operation_line"]) for o in operations}
     for source_id, bindings in index.items():
@@ -64,7 +63,7 @@ def candidates(base, graph, operations, index=None):
         handler = props.property("Handler") or props.property("handler")
         if not handler:
             continue
-        refs = {}
+        refs: dict[str, list[tuple[str, str]]] = {}
         for ref in bindings:
             dest = graph.resources.get(ref.resolved_target_ids[0])
             if dest and dest.condition_state == "true":
@@ -97,7 +96,7 @@ def candidates(base, graph, operations, index=None):
 def prepare(rows):
     from .investigation_sources import APP_OPERATIONS
 
-    aliases = {}
+    aliases: dict[str, str] = {}
     requests = []
     for i, row in enumerate(rows):
         for key in ("from", "to"):

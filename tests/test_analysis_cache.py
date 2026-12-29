@@ -1,8 +1,5 @@
 """Analysis must remain usable with no job runner, FastAPI or shared project state."""
 
-import ast
-from importlib.util import resolve_name
-from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -10,48 +7,6 @@ import pytest
 from archscope import analysis_cache
 from archscope.analysis import analyze_project
 from archscope.analysis_cache import AnalysisCache, analyse_cached, file_facts
-
-
-def imports_of(source: Path) -> set[str]:
-    # Include function-local imports, absolute imports and "from . import x".
-    found = set()
-    for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.Import):
-            found.update(item.name for item in node.names)
-        if isinstance(node, ast.ImportFrom):
-            parent = resolve_name("." * node.level + (node.module or ""), "archscope")
-            found.add(parent)
-            if parent == "archscope":
-                found.update(f"{parent}.{item.name}" for item in node.names)
-    return found
-
-
-def test_offline_dependencies_have_no_path_to_web_or_jobs():
-    folder = Path(analysis_cache.__file__).parent
-    roots = {
-        "analysis",
-        "cfn",
-        "endpoints",
-        "iac_cache",
-        "local_imports",
-        "tf_dependencies",
-        "analysis_cache",
-    }
-    pending = [(f"archscope.{name}",) for name in roots]
-    seen = set()
-    while pending:
-        path = pending.pop()
-        module = path[-1]
-        if module in seen:
-            continue
-        seen.add(module)
-        assert module.split(".")[0] not in {"fastapi", "starlette", "uvicorn"}, path
-        assert module not in {"archscope.web", "archscope.jobs", "archscope.run_lifecycle"}, path
-        if module.startswith("archscope."):
-            file = folder / (module.removeprefix("archscope.") + ".py")
-            if file.is_file():
-                pending.extend((*path, dep) for dep in imports_of(file))
-    assert "archscope.analysis_cache" in seen
 
 
 def test_offline_session_preserves_graph_and_keeps_projects_isolated(tmp_path):

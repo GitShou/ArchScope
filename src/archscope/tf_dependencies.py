@@ -10,20 +10,8 @@ from lark.exceptions import LarkError
 
 from .analysis_cache import file_facts
 from .input_files import variable_inputs
-from .tf_expressions import Evaluation
+from .tf_expressions import Evaluation, label
 from .tf_static import CONSTANTS, Analysis, Module
-
-
-def label(tree):
-    if not isinstance(tree, Tree):
-        return ""
-    if tree.data == "identifier":
-        return str(tree.children[0])
-    if tree.data == "string" and len(tree.children) == 1:
-        part = tree.children[0].children[0]
-        if isinstance(part, str):
-            return str(part)
-    return ""
 
 
 def traversal(tree):

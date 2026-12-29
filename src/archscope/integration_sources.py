@@ -5,7 +5,7 @@ import hashlib
 import re
 from pathlib import PurePosixPath
 
-from .endpoints import DB, HTTP
+from .endpoint_patterns import DB, HTTP
 
 
 def token(value):

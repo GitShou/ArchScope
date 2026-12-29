@@ -3,7 +3,7 @@
 import re
 from collections import defaultdict
 
-from .server_symbols import arguments, field, property_name
+from .server_values import arguments, field, property_name
 
 
 def pg_table(sql, operation):
@@ -79,7 +79,7 @@ def cli_queries(module):
         return {}
     entry, line = entries[0]
     pending = [entry]
-    seen = set()
+    seen: set[int] = set()
     result = {}
     while pending and len(seen) < 256:
         owner = pending.pop()

@@ -8,12 +8,8 @@ from urllib.parse import urlsplit
 
 import yaml
 
-HTTP = re.compile(
-    r"(?:requests|httpx|axios)\.(?:get|post|patch|put|delete|head)|fetch|file_get_contents|curl_init|wp_remote_get|wp_remote_post|wp_remote_request|wp_safe_remote_get|wp_safe_remote_post|wp_safe_remote_request"
-)
-DB = re.compile(
-    r"(?:psycopg2?|asyncpg|mysql|pg|pymysql)\.connect|create_engine|PDO|createConnection"
-)
+from .endpoint_patterns import DB, HTTP
+
 SQL = re.compile(r"(?:\w+(?:\.|->))?(?:execute|query|executemany|prepare)")
 
 
@@ -22,25 +18,31 @@ def literals(ext, text):
         # AST columns count UTF-8 bytes. Index lines once rather than splitting the
         # whole source for every literal argument via ast.get_source_segment().
         lines = text.encode().replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n")
-        for n in ast.walk(ast.parse(text)):
+        for call in ast.walk(ast.parse(text)):
             if (
-                isinstance(n, ast.Call)
-                and n.args
-                and isinstance(n.args[0], ast.Constant)
-                and isinstance(n.args[0].value, str)
+                isinstance(call, ast.Call)
+                and call.args
+                and isinstance(call.args[0], ast.Constant)
+                and isinstance(call.args[0].value, str)
             ):
-                fn = n.func
+                fn = call.func
                 if fn.lineno == fn.end_lineno and (
                     isinstance(fn, ast.Name)
                     or (isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name))
                 ):
                     name = lines[fn.lineno - 1][fn.col_offset : fn.end_col_offset].decode()
-                    yield name, n.args[0].value, n.lineno
+                    yield name, call.args[0].value, call.lineno
         return
     import tree_sitter_javascript as js
     import tree_sitter_php as php
     import tree_sitter_typescript as ts
-    from tree_sitter import Language, Parser
+    from tree_sitter import Language, Node, Parser
+
+    def source_bytes(part: Node) -> bytes:
+        # This tree is parsed from bytes and never edited, so it retains the source.
+        value = part.text
+        assert value is not None
+        return value
 
     tree = Parser(
         Language(
@@ -49,17 +51,17 @@ def literals(ext, text):
     ).parse(text.encode())
     pending = [tree.root_node]
     while pending:
-        n = pending.pop()
-        pending.extend(reversed(n.named_children))
-        if ext == ".php" and n.type in {"assignment_expression", "function_call_expression"}:
+        node = pending.pop()
+        pending.extend(reversed(node.named_children))
+        if ext == ".php" and node.type in {"assignment_expression", "function_call_expression"}:
             # Only literal WordPress and Moodle settings; ignore dynamic expressions.
             match = re.fullmatch(
                 r"""(?:define\s*\(\s*(['"])DB_HOST\1\s*,\s*(['"])([a-zA-Z0-9.-]+)(?::\d+)?\2\s*\)|\$CFG\s*->\s*dbhost\s*=\s*(['"])([a-zA-Z0-9.-]+)\4)""",
-                n.text.decode(),
+                source_bytes(node).decode(),
             )
             if match:
-                yield "dbhost", match[3] or match[5], n.start_point.row + 1
-        if n.type not in {
+                yield "dbhost", match[3] or match[5], node.start_point.row + 1
+        if node.type not in {
             "call_expression",
             "function_call_expression",
             "member_call_expression",
@@ -68,23 +70,23 @@ def literals(ext, text):
         }:
             continue
         func = (
-            n.child_by_field_name("function")
-            or n.child_by_field_name("name")
-            or n.child_by_field_name("constructor")
+            node.child_by_field_name("function")
+            or node.child_by_field_name("name")
+            or node.child_by_field_name("constructor")
         )
-        if n.type == "object_creation_expression" and n.named_children:
-            func = n.named_children[0]
-        args = next((x for x in n.named_children if x.type == "arguments"), None)
+        if node.type == "object_creation_expression" and node.named_children:
+            func = node.named_children[0]
+        args = next((x for x in node.named_children if x.type == "arguments"), None)
         if ext == ".php" and func and args and args.named_children:
-            name = func.text.decode().lstrip("\\")
-            if n.type == "function_call_expression" and name in (
+            name = source_bytes(func).decode().lstrip("\\")
+            if node.type == "function_call_expression" and name in (
                 "mysqli_real_connect",
                 "mysqli_connect",
             ):
-                yield "php_signal", "DB", n.start_point.row + 1
-            if n.type == "member_call_expression" and name == "real_connect":
-                yield "php_signal", "DB", n.start_point.row + 1
-            if n.type == "function_call_expression" and (
+                yield "php_signal", "DB", node.start_point.row + 1
+            if node.type == "member_call_expression" and name == "real_connect":
+                yield "php_signal", "DB", node.start_point.row + 1
+            if node.type == "function_call_expression" and (
                 name == "curl_exec" or name.startswith("wp_") and HTTP.fullmatch(name)
             ):
                 first = args.named_children[0]
@@ -92,9 +94,9 @@ def literals(ext, text):
                     name == "curl_exec"
                     or not first.named_children
                     or first.named_children[0].type not in ("string", "encapsed_string")
-                    or b"$" in first.text
+                    or b"$" in source_bytes(first)
                 ):
-                    yield "php_signal", "HTTP", n.start_point.row + 1
+                    yield "php_signal", "HTTP", node.start_point.row + 1
         if not func or not args or not args.named_children:
             continue
         val = args.named_children[0]
@@ -102,13 +104,13 @@ def literals(ext, text):
             val = val.named_children[0]
         if val.type not in ("string", "encapsed_string"):
             continue
-        raw = val.text.decode()
+        raw = source_bytes(val).decode()
         if "$" not in raw and "\\" not in raw:
-            name = func.text.decode().lstrip("$")
+            name = source_bytes(func).decode().lstrip("$")
             if (
                 ext == ".php"
                 and name in ("PDO", "\\PDO")
-                and n.type == "object_creation_expression"
+                and node.type == "object_creation_expression"
             ):
                 dsn = re.fullmatch(r"(mysql|pgsql):(.+)", raw[1:-1], re.IGNORECASE)
                 if dsn:
@@ -123,10 +125,10 @@ def literals(ext, text):
                             ("mysql" if dsn[1].lower() == "mysql" else "postgres")
                             + "://"
                             + hosts[0],
-                            n.start_point.row + 1,
+                            node.start_point.row + 1,
                         )
                     continue
-            yield name, raw[1:-1], n.start_point.row + 1
+            yield name, raw[1:-1], node.start_point.row + 1
 
 
 def configuration(ext, text):
@@ -145,7 +147,7 @@ def configuration(ext, text):
         ):
             return
     pending = [data]
-    seen = set()
+    seen: set[int] = set()
     while pending and len(seen) < 1024:
         obj = pending.pop()
         if not isinstance(obj, dict) or id(obj) in seen:

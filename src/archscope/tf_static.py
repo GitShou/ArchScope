@@ -14,6 +14,7 @@ from .tf_expressions import (
     Reference,
     Unknown,
     entries,
+    label,
     leaves,
     parts,
     references,
@@ -45,8 +46,6 @@ class Module:
     invalid_variables: bool = False
 
     def add(self, root, rel):
-        from .tf_dependencies import label
-
         for block in parts(root.children[0]):
             if block.data != "block":
                 continue
@@ -372,8 +371,6 @@ class Frame:
         return list(grouped.values()) if "count" in attrs else grouped
 
     def body(self, body, source, names, rel, depth=0, path=()):
-        from .tf_dependencies import label
-
         state = self.analysis
         if depth > 16:
             state.issue(source.block, "evaluation_limit")

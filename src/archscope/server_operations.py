@@ -2,7 +2,7 @@
 
 import re
 
-from .server_symbols import UNKNOWN, Value, arguments, field, object_property, property_name, text
+from .server_values import UNKNOWN, Value, arguments, field, object_property, property_name, text
 from .table_access import cli_queries, pg_table
 
 # package name -> service, resource argument, v2/v3 operation names

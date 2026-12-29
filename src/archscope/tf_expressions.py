@@ -26,6 +26,18 @@ class Unknown:
     refs: frozenset[Reference] = frozenset()
 
 
+def label(tree):
+    if not isinstance(tree, Tree):
+        return ""
+    if tree.data == "identifier":
+        return str(tree.children[0])
+    if tree.data == "string" and len(tree.children) == 1:
+        part = tree.children[0].children[0]
+        if isinstance(part, str):
+            return str(part)
+    return ""
+
+
 def parts(tree):
     return [t for t in tree.children if isinstance(t, Tree) and t.data != "new_line_or_comment"]
 
