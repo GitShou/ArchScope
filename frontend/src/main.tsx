@@ -7,7 +7,7 @@ import { RunDiff } from "./RunDiff";
 import { drawing, listLinks } from "./documentData";
 import { displayPositions } from "./export";
 import { AwsResource, AwsDifference } from "./AwsDifference";
-import { ConnectionExplorer } from "./ConnectionExplorer";
+import { ConnectionExplorer, type ConnectionView } from "./ConnectionExplorer";
 import { DiagramWorkspace } from "./DiagramWorkspace";
 import {
   layoutSignature,
@@ -172,7 +172,7 @@ function DependencyBadge({
 }
 
 function Diagram({
-  connection = false,
+  connection,
   mode,
   beforeHide,
   placement,
@@ -187,7 +187,7 @@ function Diagram({
   lines,
 }: {
   graph: Graph;
-  connection?: boolean;
+  connection?: ConnectionView;
   beforeHide?: BeforeHide;
   mode: number;
   placement?: Graph;
@@ -298,7 +298,7 @@ function Diagram({
           : "配置を計算中…"}
       </p>
     );
-  const largeConnection = connection && !!rendered;
+  const largeConnection = !!connection && !!rendered;
   const { branches, sources, targets, outlines } = bundleRoutes(
     layout,
     lines,
@@ -319,6 +319,7 @@ function Diagram({
       }
       layout={layout}
       selected={selected}
+      connection={connection}
       camera={connection ? undefined : initial?.camera}
       allHidden={!!beforeHide && !Object.keys(graph.nodes).length}
       onBackgroundClick={clearSelection}
@@ -2248,9 +2249,10 @@ function App() {
                               layout,
                               ids,
                               select,
+                              connection,
                             ) => (
                               <Diagram
-                                connection
+                                connection={connection}
                                 graph={subset}
                                 beforeHide={beforeHide}
                                 lines={lines}

@@ -294,6 +294,18 @@ dialog.diagram-workspace {
   }
 }
 
+@container (max-width: 410px) {
+  .connection-explorer .zoom {
+    gap: 3px;
+    bottom: 6px;
+    padding-inline: 6px;
+  }
+  .connection-explorer .zoom button {
+    font-size: 12px;
+    padding: 6px 4px;
+  }
+}
+
 .connection-range {
   display: flex;
   align-items: center;

@@ -8,7 +8,14 @@ import {
   type PointerEvent,
 } from "react";
 import type { Layout } from "./layout";
-import { panAxis, positionAxis, wheelFactor, zoomAxis } from "./zoom";
+import type { ConnectionView } from "./ConnectionExplorer";
+import {
+  connectionZoom,
+  panAxis,
+  positionAxis,
+  wheelFactor,
+  zoomAxis,
+} from "./zoom";
 
 type Camera = {
   zoom: number;
@@ -81,6 +88,7 @@ export function ZoomCanvas({
   layout,
   selected,
   camera,
+  connection,
   allHidden,
   onBackgroundClick,
 }: {
@@ -88,12 +96,14 @@ export function ZoomCanvas({
   layout: Layout;
   selected: string;
   camera?: Camera;
+  connection?: ConnectionView;
   allHidden?: boolean;
   onBackgroundClick?: () => void;
 }) {
   const diagram = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
   const zoom = useRef(1);
+  const maxZoom = useRef(16);
   // User zoom is independent of the fit correction for the details column.
   const fit = useRef(1);
   const scale = () => zoom.current * fit.current;
@@ -270,7 +280,10 @@ export function ZoomCanvas({
     const el = canvas.current;
     const svg = el?.querySelector("svg");
     if (!el || !svg) return;
-    const next = Math.min(16, Math.max(0.5, zoom.current * factor));
+    const next = Math.min(
+      maxZoom.current,
+      Math.max(0.5, zoom.current * factor),
+    );
     if (next === zoom.current) return;
     const frame = el.getBoundingClientRect();
     const image = svg.getBoundingClientRect();
@@ -323,6 +336,61 @@ export function ZoomCanvas({
     el.scrollTo(0, 0);
     track();
   }
+
+  const origin = connection?.focusRoot ? connection.root : undefined;
+  const limit = connection?.limit;
+  useLayoutEffect(() => {
+    if (origin === undefined) return;
+    const area = canvas.current!;
+    const target = Object.hasOwn(layout.pos, origin)
+      ? layout.pos[origin]
+      : null;
+    const focus = () => {
+      const frame = area.getBoundingClientRect();
+      if (!frame.width || !frame.height) return false;
+      reset();
+      maxZoom.current = 16;
+      if (target) {
+        const bar = diagram
+          .current!.querySelector(".zoom")!
+          .getBoundingClientRect();
+        const next = connectionZoom(
+          frame.width,
+          frame.height,
+          frame.bottom - bar.top,
+          layout,
+        );
+        // A long chain can need more than the usual 16x to be legible.
+        maxZoom.current = Math.max(16, next);
+        zoom.current = next;
+        area.style.setProperty("--zoom", String(next));
+        center(target.x + 100, target.y + 43);
+        // In a short, stacked dialog the list controls can scroll the whole
+        // diagram off screen. Reveal it without moving the page behind it.
+        const dialog = area.closest("dialog");
+        if (dialog && dialog.scrollHeight > dialog.clientHeight) {
+          const top = dialog.getBoundingClientRect().top + dialog.clientTop;
+          const bottom = top + dialog.clientHeight;
+          if (frame.height > dialog.clientHeight)
+            dialog.scrollTop +=
+              frame.top + frame.height / 2 - (top + bottom) / 2;
+          else if (frame.top < top) dialog.scrollTop += frame.top - top;
+          else if (frame.bottom > bottom)
+            dialog.scrollTop += frame.bottom - bottom;
+        }
+      }
+      return true;
+    };
+    // Synchronous grid layouts mount before showModal gives the dialog a size.
+    // Observe only until the first measurement, never on ordinary pan or zoom.
+    if (focus()) return;
+    const observer = new ResizeObserver(() => {
+      if (focus()) observer.disconnect();
+    });
+    observer.observe(area);
+    return () => observer.disconnect();
+    // Selection, search and unrelated renders must leave the camera alone.
+  }, [origin, limit]);
 
   useLayoutEffect(() => {
     const el = diagram.current!;

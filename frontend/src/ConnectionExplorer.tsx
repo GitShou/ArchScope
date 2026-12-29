@@ -11,6 +11,12 @@ import { filterCount, noFilter } from "./resourceFilter";
 import { DiagramVisibility } from "./ResourceList";
 import { HiddenCards } from "./HiddenCards";
 
+export type ConnectionView = {
+  root: string;
+  limit: number | "all";
+  focusRoot: boolean;
+};
+
 type Props = {
   graph: Graph;
   root: string;
@@ -22,6 +28,7 @@ type Props = {
     layout: Layout | undefined,
     selected: string[],
     select: (id: string, extend: boolean) => void,
+    connection: ConnectionView,
   ) => ReactNode;
 };
 
@@ -62,6 +69,12 @@ function Explorer({
       ? origin
       : initialRoot;
   const [hide, setHide] = useState(noFilter);
+  const [focusRoot, setFocusRoot] = useState(true);
+  function changeVisibility(next: typeof noFilter) {
+    // Reflow after visibility changes still starts at full extent.
+    setFocusRoot(false);
+    setHide(next);
+  }
   const [search, find] = useState("");
   const component = useMemo(
     () => connectedView(graph, root, edit, sharedLinks),
@@ -115,16 +128,21 @@ function Explorer({
   }, [view, choices, root, shown]);
   const diagram = useMemo(
     () =>
-      render(shown, layout, selected, (id, extend) =>
-        select(selectCards(selected, id, extend)),
+      render(
+        shown,
+        layout,
+        selected,
+        (id, extend) => select(selectCards(selected, id, extend)),
+        { root, limit, focusRoot },
       ),
-    [shown, layout, selected, render],
+    [shown, layout, selected, render, root, limit, focusRoot],
   );
   const nextRoot =
     selected.length === 1 && selected[0] !== root ? selected[0] : undefined;
   function changeRoot() {
     if (!nextRoot) return;
     setOrigin(nextRoot);
+    setFocusRoot(true);
     select([nextRoot]);
     find("");
   }
@@ -161,7 +179,7 @@ function Explorer({
           <HiddenCards
             nodes={Object.values(component.nodes)}
             filter={hide}
-            change={setHide}
+            change={changeVisibility}
             count={shown.all.length - shown.nodes.length}
           />
         ) : (
@@ -170,7 +188,7 @@ function Explorer({
         <DiagramVisibility
           nodes={shown.all}
           filter={hide}
-          change={setHide}
+          change={changeVisibility}
           sort={sort}
         />
       </div>
@@ -188,11 +206,12 @@ function Explorer({
             <select
               aria-label="接続の表示範囲"
               value={limit}
-              onChange={(e) =>
+              onChange={(e) => {
                 setLimit(
                   e.target.value === "all" ? "all" : Number(e.target.value),
-                )
-              }
+                );
+                setFocusRoot(true);
+              }}
             >
               {ranges.map((hops) => (
                 <option key={hops} value={hops}>

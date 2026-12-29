@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { panAxis, wheelFactor, zoomAxis } from "../src/zoom.ts";
+import { connectionZoom, panAxis, wheelFactor, zoomAxis } from "../src/zoom.ts";
 
 test("wheel direction, line and page units and small deltas", () => {
   assert.equal(wheelFactor(-100, 0, 600), 1.3);
@@ -71,4 +71,26 @@ test("panning follows the mouse at every scale and keeps the diagram reachable",
     assert.equal(panAxis(size, origin, 1e6, zoom).before, size - 48);
     assert.equal(panAxis(size, origin, -1e6, zoom).scroll, size * zoom - 48);
   }
+});
+
+test("the connection root stays readable on wide, tall and very long diagrams", () => {
+  for (const layout of [
+    { w: 5240, h: 3188 },
+    { w: 2600, h: 12500 },
+    { w: 81000, h: 480 },
+  ]) {
+    const fit = Math.min(1020 / layout.w, 749 / layout.h);
+    const zoom = connectionZoom(1020, 749, 50, layout);
+    assert.ok(zoom > 1);
+    assert.ok(Math.abs(200 * zoom * fit - 240) < 0.01);
+  }
+});
+
+test("small diagrams take a zoom step with room for controls on narrow screens", () => {
+  assert.equal(connectionZoom(960, 700, 50, { w: 700, h: 436 }), 1.3);
+  const fit = Math.min(290 / 5240, 190 / 3188);
+  const zoom = connectionZoom(290, 190, 36, { w: 5240, h: 3188 });
+  assert.ok(200 * fit * zoom >= 180 && 200 * fit * zoom < 290);
+  assert.ok(86 * fit * zoom <= 190 - 2 * 36 - 20);
+  assert.equal(connectionZoom(0, 0, 0, { w: 700, h: 436 }), 1);
 });

@@ -488,6 +488,48 @@ function diagramArea(scope) {
     .evaluate(({ viewBox }) => viewBox.baseVal.width * viewBox.baseVal.height);
 }
 
+// Measure the rendered card, not its diagram-space transform. A locator
+// click on the card itself can scroll it into view and mask a camera bug.
+function connectionCamera(dialog, id) {
+  return card(dialog, id).evaluate(async (node) => {
+    await new Promise((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve)),
+    );
+    const area = node.closest(".canvas");
+    const frame = area.getBoundingClientRect();
+    const rect = node.querySelector("rect").getBoundingClientRect();
+    const modal = node.closest("dialog");
+    const top = modal.getBoundingClientRect().top + modal.clientTop;
+    const cx = frame.left + area.clientLeft + area.clientWidth / 2;
+    const cy = frame.top + area.clientTop + area.clientHeight / 2;
+    return {
+      inView: rect.top >= top && rect.bottom <= top + modal.clientHeight,
+      dx: rect.left + rect.width / 2 - cx,
+      dy: rect.top + rect.height / 2 - cy,
+      width: rect.width,
+      height: rect.height,
+      viewportWidth: area.clientWidth,
+      viewportHeight: area.clientHeight,
+      zoom: node.ownerSVGElement.getBoundingClientRect().width / frame.width,
+    };
+  });
+}
+
+async function checkFocus(dialog, id) {
+  const view = await connectionCamera(dialog, id);
+  const details = id + " " + JSON.stringify(view);
+  assert.ok(Math.abs(view.dx) <= 1 && Math.abs(view.dy) <= 1, details);
+  assert.ok(
+    view.width <= view.viewportWidth && view.height <= view.viewportHeight,
+    details,
+  );
+  assert.ok(view.inView, details);
+  // A short landscape canvas also needs space for the zoom controls.
+  const readable = view.viewportHeight < 200 ? 120 : 200;
+  assert.ok(view.zoom > 1 && view.width >= readable, details);
+  return view;
+}
+
 async function incomingArrows(browser, size) {
   const writers = Array.from({ length: size }, (_, i) => ({
     ...nodes.two,
@@ -514,6 +556,7 @@ async function incomingArrows(browser, size) {
   await button(page, "このリソースと接続先に絞る").click();
   const dialog = page.locator('dialog[aria-label="接続リソース"]');
   await card(dialog, "writer-0").waitFor();
+  if (size === 250) await checkFocus(dialog, "one");
   const count = await arrows(dialog);
   assert.equal(await dialog.locator(".canvas g[data-edge]").count(), size);
   const labels = await dialog
@@ -587,6 +630,7 @@ async function changeConnectionRoot(browser) {
   const select = (i) => card(dialog, "card-" + i);
   async function checkRoot(root, limit, visible) {
     await waitForCards(dialog, visible.length);
+    await checkFocus(dialog, "card-" + root);
     assert.equal(await range.inputValue(), String(limit));
     assert.equal(await search.inputValue(), "");
     assert.equal(await change.isDisabled(), true);
@@ -645,6 +689,22 @@ async function changeConnectionRoot(browser) {
   await change.click();
   await checkRoot(2, 3, [0, 2, 3, 4, 5]);
 
+  // The list controls can scroll the entire diagram above a short dialog.
+  // Both actions should bring the origin back without scrolling the page.
+  await page.setViewportSize({ width: 560, height: 370 });
+  const bottom = () => dialog.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  await row(4).click();
+  await bottom();
+  assert.equal((await connectionCamera(dialog, "card-2")).inView, false);
+  const backgroundY = await page.evaluate(() => window.scrollY);
+  await change.click();
+  await checkRoot(4, 3, [2, 3, 4, 5, 6]);
+  await bottom();
+  assert.equal((await connectionCamera(dialog, "card-4")).inView, false);
+  await range.selectOption("1");
+  await checkRoot(4, 1, [3, 4, 5]);
+  assert.equal(await page.evaluate(() => window.scrollY), backgroundY);
+
   await button(dialog, "元の図に戻る").click();
   await dialog.waitFor({ state: "detached" });
   assert.equal(await original.getAttribute("aria-pressed"), "true");
@@ -672,6 +732,7 @@ async function largeComponent(browser) {
     assert.equal(await range.inputValue(), String(hops));
     await card(dialog, "card-" + (hops + 1)).waitFor({ state: "detached" });
     await card(dialog, "card-" + hops).waitFor();
+    await checkFocus(dialog, "card-0");
     assert.deepEqual(
       Object.keys(await cardPositions(dialog)).sort(),
       Object.keys(fixture.nodes).slice(0, hops + 1),
@@ -692,12 +753,44 @@ async function largeComponent(browser) {
   assert.equal(await dialog.locator(".canvas g[data-index]").count(), 251);
   assert.equal(await dialog.locator(".canvas g[data-edge]").count(), 250);
   assert.equal(await rows.count(), 251);
+  await checkFocus(dialog, "card-0");
+
+  // Selecting a different row and filtering the list preserve the user's
+  // manual view. Changing from "all" to the maximum distance has identical
+  // nodes and edges, but must refocus the origin rather than the selection.
+  await button(dialog, "全体表示").click();
+  const fit = await connectionCamera(dialog, "card-0");
+  assert.ok(Math.abs(fit.zoom - 1) < 0.001);
+  await button(dialog, "拡大").click();
+  const manual = await connectionCamera(dialog, "card-0");
+  assert.ok(manual.zoom > fit.zoom);
+  const search = dialog.getByLabel("接続リソース一覧を検索");
+  await search.fill("card-250");
+  assert.equal(await rows.count(), 1);
   const last = dialog.getByRole("button", { name: /間接・250段先.*card-250/ });
   await last.click();
   assert.equal(
     await card(dialog, "card-250").getAttribute("aria-pressed"),
     "true",
   );
+  assert.deepEqual(await connectionCamera(dialog, "card-0"), manual);
+  await search.fill("");
+  await range.selectOption("250");
+  await checkFocus(dialog, "card-0");
+  assert.equal(
+    await card(dialog, "card-250").getAttribute("aria-pressed"),
+    "true",
+  );
+  await range.selectOption("all");
+
+  // Rerooting the same large component also keeps its card count unchanged.
+  const change = button(dialog, "このリソースを起点にする");
+  await change.click();
+  await checkFocus(dialog, "card-250");
+  await rows.filter({ hasText: "card-0" }).click();
+  await change.click();
+  await checkFocus(dialog, "card-0");
+
   // Fill the hole left by the hidden middle card, keeping the entire tail.
   const positions = await cardPositions(dialog);
   await dialog.getByRole("button", { name: /間接・125段先.*card-125/ }).click();
@@ -719,6 +812,14 @@ async function largeComponent(browser) {
   await checkRange(3);
   await range.selectOption("all");
   await card(dialog, "card-250").waitFor();
+  // Below the grid threshold the long chain needs more than the usual
+  // 16x ceiling. One zoom-out step must not snap it back to that ceiling.
+  const focused = await checkFocus(dialog, "card-0");
+  await button(dialog, "縮小").click();
+  const smaller = await connectionCamera(dialog, "card-0");
+  assert.ok(Math.abs(smaller.width * 1.3 - focused.width) < 1);
+  await button(dialog, "拡大").click();
+  await checkFocus(dialog, "card-0");
   assert.deepEqual(await cardPositions(dialog), remaining);
   assert.equal(await rows.count(), 250);
   assert.equal(await dialog.locator(".canvas g[data-edge]").count(), 248);
@@ -950,6 +1051,17 @@ async function connectedResources(browser) {
   await card(dialog, "one").click();
   await hideConnectionCards(dialog, "one");
   await card(dialog, "one").waitFor({ state: "detached" });
+  await waitForCards(dialog, 2);
+  // A hidden origin has no target to centre. Fall back to fit even if
+  // switching ranges leaves the same two visible cards in the diagram.
+  const range = dialog.getByLabel("接続の表示範囲");
+  await button(dialog, "拡大").click();
+  await range.selectOption("all");
+  assert.ok(Math.abs((await connectionCamera(dialog, "two")).zoom - 1) < 0.001);
+  await button(dialog, "すべて再表示").click();
+  await waitForCards(dialog, 3);
+  assert.ok(Math.abs((await connectionCamera(dialog, "one")).zoom - 1) < 0.001);
+  await hideConnectionCards(dialog, "one");
   await waitForCards(dialog, 2);
   for (const [width, height] of [
     [320, 640],

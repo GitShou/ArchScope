@@ -1,3 +1,21 @@
+// At fit, a large connected component can shrink a 200 × 86 card to a few
+// pixels. Aim for 240 CSS pixels, keeping the card clear of the zoom bar.
+export function connectionZoom(
+  width: number,
+  height: number,
+  controls: number,
+  layout: { w: number; h: number },
+) {
+  const fit = Math.min(width / layout.w, height / layout.h);
+  if (!(fit > 0)) return 1;
+  const available = Math.min(
+    (width - 40) / 200,
+    (height - 2 * controls - 28) / 86,
+  );
+  const desired = Math.max(1.3 * fit, 240 / 200);
+  return Math.max(1, Math.min(desired, available) / fit);
+}
+
 export function wheelFactor(delta: number, mode: number, page: number) {
   const pixels = delta * (mode === 1 ? 16 : mode === 2 ? page : 1);
   return 1.3 ** Math.max(-1, Math.min(1, -pixels / 100));
