@@ -84,6 +84,8 @@ class Drawing(Record):
 _policy = json.loads(Path(__file__).with_name("share_policy.json").read_text("utf-8"))
 CATEGORIES = frozenset(_policy["categories"])
 RELATIONS = frozenset(_policy["relations"])
+_ACCOUNT_DIGITS = _policy["accountMask"]["minimumDigits"]
+_UNMASKED_ACCOUNT = re.compile(rf"[0-9]{{{_ACCOUNT_DIGITS}}}")
 
 
 def check_share(d: Drawing, level: str):
@@ -93,7 +95,7 @@ def check_share(d: Drawing, level: str):
         if node.id != f"n{i}" or node.changes or node.status:
             raise ValueError("shared metadata")
         if level == "team":
-            if re.search(r"[0-9]{12}", node.name) or re.search(r"[0-9]{12}", node.type):
+            if _UNMASKED_ACCOUNT.search(node.name) or _UNMASKED_ACCOUNT.search(node.type):
                 raise ValueError("unmasked account")
         elif node.type not in CATEGORIES or node.name != (
             f"{node.type}-{i}" if level == "external" else node.type

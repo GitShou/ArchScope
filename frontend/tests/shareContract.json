@@ -1,0 +1,200 @@
+{
+  "input": {
+    "title": "私用タイトル",
+    "nodes": [
+      {
+        "id": "RAW_ID/bucket",
+        "logical_id": "Files-12345678901-111122223333-4444555566667",
+        "type": "AWS::S3::Bucket012345678901",
+        "annotation": { "label": "私用注釈<&\"", "note": "NEVER_NOTE" },
+        "source": { "template": "NEVER_PATH" }
+      },
+      {
+        "id": "RAW_ID/manual",
+        "logical_id": "私用手動名",
+        "type": "AWS::Lambda::Function",
+        "manualOrigin": "External"
+      },
+      {
+        "id": "RAW_ID/queue",
+        "logical_id": "Jobs-123456789012345678901234",
+        "type": "AWS::SQS::Queue"
+      }
+    ],
+    "links": [
+      {
+        "a": "RAW_ID/queue",
+        "b": "RAW_ID/bucket",
+        "label": "GetObject ?",
+        "conditional": true,
+        "src": "NEVER_PATH"
+      },
+      {
+        "a": "RAW_ID/bucket",
+        "b": "RAW_ID/manual",
+        "label": "私用関係",
+        "inferred": true,
+        "evidence": "NEVER_EVIDENCE"
+      }
+    ],
+    "comparison": [
+      {
+        "node": "RAW_ID/bucket",
+        "status": "changed",
+        "changes": {
+          "私用項目": { "design": "私用設計", "actual": "私用実値" }
+        }
+      }
+    ]
+  },
+  "levels": {
+    "local": {
+      "title": "私用タイトル",
+      "nodes": [
+        {
+          "id": "n1",
+          "name": "私用注釈<&\"",
+          "type": "AWS::S3::Bucket012345678901",
+          "status": "設定変更",
+          "changes": [
+            {
+              "instance": "1",
+              "key": "私用項目",
+              "design": "私用設計",
+              "actual": "私用実値"
+            }
+          ]
+        },
+        { "id": "n2", "name": "私用手動名", "type": "AWS::Lambda::Function" },
+        {
+          "id": "n3",
+          "name": "Jobs-123456789012345678901234",
+          "type": "AWS::SQS::Queue"
+        }
+      ],
+      "edges": [
+        {
+          "from": "n3",
+          "to": "n1",
+          "label": "GetObject ?",
+          "conditional": true,
+          "inferred": false
+        },
+        {
+          "from": "n1",
+          "to": "n2",
+          "label": "私用関係",
+          "conditional": false,
+          "inferred": true
+        }
+      ]
+    },
+    "team": {
+      "title": "構成図",
+      "nodes": [
+        {
+          "id": "n1",
+          "name": "Files-12345678901-********3333-********6667",
+          "type": "AWS::S3::Bucket********8901"
+        },
+        { "id": "n2", "name": "External-2", "type": "AWS::Lambda::Function" },
+        { "id": "n3", "name": "Jobs-********1234", "type": "AWS::SQS::Queue" }
+      ],
+      "edges": [
+        {
+          "from": "n3",
+          "to": "n1",
+          "label": "GetObject ?",
+          "conditional": true,
+          "inferred": false
+        },
+        {
+          "from": "n1",
+          "to": "n2",
+          "label": "関連",
+          "conditional": false,
+          "inferred": true
+        }
+      ]
+    },
+    "external": {
+      "title": "構成図",
+      "nodes": [
+        { "id": "n1", "name": "S3-1", "type": "S3" },
+        { "id": "n2", "name": "External-2", "type": "External" },
+        { "id": "n3", "name": "SQS-3", "type": "SQS" }
+      ],
+      "edges": [
+        {
+          "from": "n3",
+          "to": "n1",
+          "label": "GetObject ?",
+          "conditional": true,
+          "inferred": false
+        },
+        {
+          "from": "n1",
+          "to": "n2",
+          "label": "関連",
+          "conditional": false,
+          "inferred": true
+        }
+      ]
+    },
+    "public": {
+      "title": "構成図",
+      "nodes": [
+        { "id": "n1", "name": "S3", "type": "S3" },
+        { "id": "n2", "name": "External", "type": "External" },
+        { "id": "n3", "name": "SQS", "type": "SQS" }
+      ],
+      "edges": [
+        {
+          "from": "n3",
+          "to": "n1",
+          "label": "接続",
+          "conditional": true,
+          "inferred": false
+        },
+        {
+          "from": "n1",
+          "to": "n2",
+          "label": "接続",
+          "conditional": false,
+          "inferred": true
+        }
+      ]
+    }
+  },
+  "forbidden": [
+    {
+      "levels": ["local", "team", "external", "public"],
+      "tokens": ["RAW_ID", "NEVER_"]
+    },
+    {
+      "levels": ["team", "external", "public"],
+      "tokens": [
+        "私用",
+        "111122223333",
+        "4444555566667",
+        "012345678901",
+        "123456789012345678901234"
+      ]
+    },
+    {
+      "levels": ["external", "public"],
+      "tokens": ["AWS::", "Files-", "Jobs-", "********", "12345678901"]
+    },
+    {
+      "levels": ["public"],
+      "tokens": ["GetObject", "関連", "S3-1", "External-2", "SQS-3"]
+    }
+  ],
+  "boundaries": [
+    ["A00123456789B", "A00123456789B"],
+    ["A001234567890B", "A********7890B"],
+    ["A0012345678901B", "A********8901B"],
+    ["********001234567890", "****************7890"],
+    ["111122223333X999988887777", "********3333X********7777"]
+  ]
+}

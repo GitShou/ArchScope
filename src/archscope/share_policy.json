@@ -1,4 +1,5 @@
 {
+  "accountMask": { "minimumDigits": 12, "visibleSuffix": 4 },
   "categories": [
     "AWS",
     "ApiGateway",

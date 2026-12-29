@@ -21,8 +21,11 @@ const services = new Set(
   ),
 );
 const relations = new Set(policy.relations);
+const { minimumDigits, visibleSuffix } = policy.accountMask;
+const accountDigits = new RegExp(`[0-9]{${minimumDigits},}`, "g");
+const hiddenDigits = "*".repeat(minimumDigits - visibleSuffix);
 const mask = (s: string) =>
-  s.replace(/\d{12,}/g, (x) => "********" + x.slice(-4));
+  s.replace(accountDigits, (x) => hiddenDigits + x.slice(-visibleSuffix));
 export function project(nodes: Node[], links: Link[], level: Level) {
   const ids = new Map(nodes.map((n, i) => [n.id, "n" + (i + 1)]));
   const vertices = nodes.map((n, i) => {
