@@ -106,6 +106,7 @@ def assemble(folder, release, version):
         "services.yaml",
         "benchmarks.json",
         "share_policy.json",
+        "physical_relays.json",
     ):
         source = assets / file
         if not source.is_file() or source.stat().st_size == 0:

@@ -1,0 +1,9 @@
+{
+  "listener": "AWS::ElasticLoadBalancingV2::Listener",
+  "listenerRule": "AWS::ElasticLoadBalancingV2::ListenerRule",
+  "targetGroup": "AWS::ElasticLoadBalancingV2::TargetGroup",
+  "method": "AWS::ApiGateway::Method",
+  "resource": "AWS::ApiGateway::Resource",
+  "route": "AWS::ApiGatewayV2::Route",
+  "integration": "AWS::ApiGatewayV2::Integration"
+}

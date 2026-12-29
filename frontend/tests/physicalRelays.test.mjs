@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { physicalView } from "../src/physical.ts";
+import relayTypes from "../../src/archscope/physical_relays.json" with { type: "json" };
 import relays from "./physicalRelays.json" with { type: "json" };
+
+test("the forwarding types match the independent path examples exactly", () => {
+  assert.deepEqual(Object.values(relayTypes).sort(), [...relays.types].sort());
+});
 
 for (const type of relays.types) {
   test("physical forwarding matches saved diagram evidence for " + type, () => {

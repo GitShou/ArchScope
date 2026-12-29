@@ -60,14 +60,17 @@ def test_refresh_checkout_only(tmp_path, monkeypatch):
     ensure_ui(dist)
     assert len(calls) == 7 and cli.read_text() == "second"
 
-    policy = dist.parent / "share_policy.json"
-    policy.write_text("{}")
-    ensure_ui(dist)
-    policy.write_text('{"categories":[]}')
-    ensure_ui(dist)
-    ensure_ui(dist)
-    assert len(calls) == 9
+    for name in ("share_policy.json", "physical_relays.json"):
+        shared = dist.parent / name
+        before = len(calls)
+        shared.write_text("{}")
+        ensure_ui(dist)
+        shared.write_text('{"updated":true}')
+        ensure_ui(dist)
+        ensure_ui(dist)
+        assert len(calls) == before + 2
 
+    before = len(calls)
     guide.write_text("updated guide")
     ensure_ui(dist)
     bundled = dist / guide.name
@@ -78,7 +81,7 @@ def test_refresh_checkout_only(tmp_path, monkeypatch):
     bundled.unlink()
     ensure_ui(dist)
     ensure_ui(dist)
-    assert len(calls) == 12 and bundled.read_bytes() == guide.read_bytes()
+    assert len(calls) == before + 3 and bundled.read_bytes() == guide.read_bytes()
 
     def fail(*args, **kwargs):
         raise subprocess.CalledProcessError(1, "npm")

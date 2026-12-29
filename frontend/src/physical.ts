@@ -1,3 +1,4 @@
+import relayTypes from "../../src/archscope/physical_relays.json" with { type: "json" };
 import type { Graph } from "./model";
 
 type Edge = Graph["edges"][number];
@@ -49,8 +50,7 @@ const components: Record<string, RegExp> = {
   MemoryDB: /^Cluster$/,
   Neptune: /^(DBCluster|DBInstance)$/,
 };
-const relay =
-  /^AWS::(ElasticLoadBalancingV2::(Listener|ListenerRule|TargetGroup)|ApiGateway::(Method|Resource)|ApiGatewayV2::(Route|Integration))$/;
+const relays = new Set(Object.values(relayTypes));
 const flow = new Set([
   "TRAFFIC",
   "DNS",
@@ -63,7 +63,7 @@ const flow = new Set([
   "PROTECTS",
   "DEAD_LETTER",
 ]);
-const group = "AWS::ElasticLoadBalancingV2::TargetGroup";
+const group = relayTypes.targetGroup;
 
 const systemComponent =
   /^(External::|OnPrem::|Manual::Group::|CI::Endpoint::(HTTP|DB)$|CI::Kubernetes::(Deployment|Service|DaemonSet|StatefulSet|Pod|Job|Ingress|CronJob)$)/;
@@ -170,7 +170,7 @@ export function physicalView(g: Graph, scope: "system" | "aws"): Graph {
         continue;
       }
       const hop = g.nodes[dest];
-      if (!hop || !relay.test(hop.type) || e.kind !== "TRAFFIC") continue;
+      if (!hop || !relays.has(hop.type) || e.kind !== "TRAFFIC") continue;
       for (const next of bySource.get(dest) || []) {
         if (next.kind !== "TRAFFIC") continue;
         pending.push({

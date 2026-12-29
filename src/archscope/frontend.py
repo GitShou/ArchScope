@@ -29,9 +29,10 @@ def ensure_ui(dist: Path, *, force=False) -> None:
     if entry.is_file():
         files.append(entry)
         assets.append(dist / "cliSnapshot.js")
-    policy = dist.parent / "share_policy.json"
-    if policy.is_file():
-        files.append(policy)
+    for name in ("share_policy.json", "physical_relays.json"):
+        shared = dist.parent / name
+        if shared.is_file():
+            files.append(shared)
     guide = frontend.parent / "docs" / "ArchScope-Guide.html"
     files.append(guide)
     assets.append(dist / guide.name)

@@ -5,18 +5,15 @@ import json
 import re
 from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
 
-# These are precisely the TRAFFIC hops collapsed by physicalView().
-_TARGET_GROUP = "AWS::ElasticLoadBalancingV2::TargetGroup"
-_RELAYS = {
-    _TARGET_GROUP,
-    "AWS::ElasticLoadBalancingV2::Listener",
-    "AWS::ElasticLoadBalancingV2::ListenerRule",
-    "AWS::ApiGateway::Method",
-    "AWS::ApiGateway::Resource",
-    "AWS::ApiGatewayV2::Route",
-    "AWS::ApiGatewayV2::Integration",
-}
+# Every value is a TRAFFIC hop collapsed by physicalView(). Only target groups
+# also supply forwarding evidence through target registration references.
+_RELAY_TYPES: dict[str, str] = json.loads(
+    Path(__file__).with_name("physical_relays.json").read_text(encoding="utf-8")
+)
+_TARGET_GROUP = _RELAY_TYPES["targetGroup"]
+_RELAYS = frozenset(_RELAY_TYPES.values())
 
 
 def _digest(value):
