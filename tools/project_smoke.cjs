@@ -74,7 +74,7 @@ const root = "http://127.0.0.1:" + process.argv[2];
         r.ok(),
     );
   const first = () => button(/最初の解析/);
-  const filter = () => button(/^絞り込み/).first();
+  const filter = () => page.locator(".resource-picker > button");
   async function checkGuide(scope = page) {
     const link = scope.getByRole("link", { name: "操作ガイド", exact: true });
     assert.equal(await link.getAttribute("href"), "/guide.html");
@@ -124,6 +124,8 @@ const root = "http://127.0.0.1:" + process.argv[2];
     );
     await button("運用").click();
     await waitCount(records, 2);
+    assert.equal(await records.filter({ hasText: "#1" }).count(), 1);
+    assert.equal(await records.filter({ hasText: "#2" }).count(), 1);
     assert(!(await dialog.innerText()).includes(forbidden[0]));
     const read = async () => {
       const [download] = await Promise.all([
@@ -368,7 +370,78 @@ const root = "http://127.0.0.1:" + process.argv[2];
     await waitCount(cards(), 4);
     await checkGuide();
     await waitCount(cards(), 4);
-    await checkVerification();
+    {
+      const outputMenu = page.locator(".download");
+      const scope = label("出力範囲");
+      const downloaded = [];
+      const observe = (file) => downloaded.push(file.suggestedFilename());
+      page.on("download", observe);
+      await outputMenu.locator(":scope > summary").click();
+      for (const [type, url] of [
+        ["Excel", "**/api/runs/*/documents"],
+        ["HTML", "**/app.js"],
+      ]) {
+        const wait = Promise.withResolvers();
+        const entered = Promise.withResolvers();
+        await page.route(
+          url,
+          async (route) => {
+            entered.resolve();
+            await wait.promise;
+            await route.fulfill({ body: "stale" }).catch(() => {});
+          },
+          { times: 1 },
+        );
+        const pending = page.waitForEvent("requestfailed", (r) =>
+          r.url().endsWith(type === "Excel" ? "/documents" : "/app.js"),
+        );
+        await scope.selectOption("local");
+        await button(type, outputMenu).click();
+        await entered.promise;
+        await outputMenu.getByText(/を作成中です/).waitFor();
+        await scope.selectOption("public");
+        wait.resolve();
+        await pending;
+        await outputMenu
+          .getByText(/を作成中です/)
+          .waitFor({ state: "detached" });
+        assert.ok(await button("HTML", outputMenu).isEnabled());
+      }
+      await scope.selectOption("local");
+      await outputMenu.locator(":scope > summary").click();
+      await cards().first().click();
+      const editor = page.locator("details.editor");
+      await editor.locator("summary").click();
+      const annotationGate = Promise.withResolvers();
+      await page.route(
+        "**/api/runs/*/annotation",
+        async (r) => {
+          const response = await r.fetch();
+          await annotationGate.promise;
+          await r.fulfill({ response });
+        },
+        { times: 1 },
+      );
+      await label("表示名").fill("  TestName  ");
+      await button("保存", editor).click();
+      await editor.locator("input:disabled").waitFor();
+      assert.ok(await label("コメント").isDisabled());
+      annotationGate.resolve();
+      await editor
+        .locator("input[value=TestName]")
+        .waitFor({ state: "attached" });
+      if (!(await label("表示名").isVisible()))
+        await editor.locator("summary").click();
+      await label("表示名").fill("");
+      await button("保存", editor).click();
+      await editor.locator('input[value=""]').waitFor({ state: "attached" });
+      await checkVerification();
+      page.off("download", observe);
+      assert.deepEqual(downloaded, []);
+    }
+    console.log(
+      "obsolete downloads canceled, annotation response synchronized",
+    );
     console.log(
       "settings saved during initial history read, first analysis, 4 cards ok",
     );
@@ -383,12 +456,19 @@ const root = "http://127.0.0.1:" + process.argv[2];
     };
     let interrupted = false;
     let jobState = running;
-    await page.route("**/api/jobs", (r) => r.fulfill({ json: running }), {
-      times: 1,
-    });
-    await page.route("**/api/jobs/synthetic", (r) =>
-      r.fulfill({ json: jobState }),
+    let polls = 0;
+    await page.route(
+      "**/api/jobs",
+      (r) => {
+        assert.equal(r.request().method(), "GET");
+        return r.fulfill({ json: running });
+      },
+      { times: 2 },
     );
+    await page.route("**/api/jobs/synthetic", (r) => {
+      if (++polls <= 3) return r.abort();
+      return r.fulfill({ json: jobState });
+    });
     await page.route(
       "**/api/jobs/synthetic/cancel",
       (r) => {
@@ -407,19 +487,63 @@ const root = "http://127.0.0.1:" + process.argv[2];
           json.runs.unshift({ ...json.runs[0], id: 2, partial: 1 });
         await r.fulfill({ response, json });
       },
-      { times: 2 },
+      { times: 3 },
     );
     await page.reload();
+    await button("状態を再取得").waitFor();
+    assert.equal(polls, 2);
+    assert.equal(await button("中断").count(), 0);
+    assert(await button(/解析を実行/).isDisabled());
+    await Promise.all([
+      page.waitForResponse("**/api/jobs/synthetic"),
+      button("状態を再取得").click(),
+    ]);
     await button("中断").click();
     const history = label("解析履歴");
     await history.locator("option").nth(1).waitFor({ state: "attached" });
     assert.equal(await history.inputValue(), "1");
+    await button("結果を表示").waitFor();
+    // A completed job can outlive a failed history read. Retrying the read
+    // must select its result once, without submitting another analysis.
+    jobState = { ...running, status: "completed", run: 3 };
+    const methods = [];
+    await page.route(
+      "**/api/jobs",
+      (r) => {
+        methods.push(r.request().method());
+        return r.fulfill({ json: jobState });
+      },
+      { times: 2 },
+    );
+    await page.route(
+      "**/api/runs",
+      async (r) => {
+        const response = await r.fetch();
+        const json = await response.json();
+        json.runs.unshift({ ...json.runs[0], id: 3 });
+        await r.fulfill({ response, json });
+      },
+      { times: 1 },
+    );
+    await page.route("**/api/runs", (r) => r.abort(), { times: 1 });
+    await page.route("**/api/runs/3", (r) => r.abort(), { times: 1 });
+    await button("今回だけローカル解析").click();
+    await button("状態を再取得").click();
+    await button("履歴を再取得").waitFor();
+    assert.equal(await history.inputValue(), "3");
+    assert.deepEqual(methods, ["POST", "GET"]);
+    assert.equal(await cards().count(), 0);
     await page.route("**/api/jobs", (r) => r.abort(), { times: 1 });
+    await page.route("**/api/runs/1", (r) => r.abort(), { times: 1 });
     await page.reload();
+    await button("履歴を再取得").click();
     await label("構成図の詳細度").selectOption("4");
     await waitCount(cards(), 4);
     await page.getByText(/解析ジョブの状態を取得できません/).waitFor();
-    await page.reload();
+    await button("状態を再取得").click();
+    await page
+      .getByText(/解析ジョブの状態を取得できません/)
+      .waitFor({ state: "hidden" });
     await label("構成図の詳細度").selectOption("4");
     await waitCount(cards(), 4);
     console.log(
@@ -768,6 +892,9 @@ const root = "http://127.0.0.1:" + process.argv[2];
       );
       await tool("submit_proposal", proposal);
       await work.getByText(/提案を受信しました/).waitFor();
+      await close();
+      await work.getByText(/エージェントは切断済み/).waitFor();
+      assert.equal(await label("MCP 一時キー").count(), 0);
       await work
         .getByRole("group", { name: "採用する操作" })
         .getByRole("checkbox")
@@ -839,6 +966,35 @@ const root = "http://127.0.0.1:" + process.argv[2];
         .locator("input");
       await s3.uncheck();
       await waitCount(results, 2);
+      if (tab === "構成図") {
+        await page.keyboard.press("Escape");
+        const mode = label("構成図の種類");
+        const depth = label("構成図の詳細度");
+        const query = label("図を絞り込み");
+        await mode.selectOption("1");
+        await depth.selectOption("3");
+        await waitCount(cards(), 2);
+        await query.fill("Lambda");
+        await waitCount(cards(), 1);
+        assert.equal(await depth.inputValue(), "3");
+        assert.equal(await mode.inputValue(), "1");
+        assert.equal(await label("作成依存を表示").count(), 0);
+        await depth.selectOption("1");
+        await waitCount(cards(), 1);
+        await cards().filter({ hasText: "× 1" }).waitFor();
+        await mode.selectOption("2");
+        await waitCount(cards(), 0);
+        assert.equal(await query.inputValue(), "Lambda");
+        await mode.selectOption("0");
+        assert.equal(await depth.inputValue(), "1");
+        await depth.selectOption("4");
+        await waitCount(cards(), 1);
+        await query.fill("");
+        await waitCount(cards(), 2);
+        await filter().click();
+        await button("サービス (除外 1)").click();
+        assert.equal(await s3.isChecked(), false);
+      }
       await label("候補を検索").fill("S3");
       await button("全選択").click();
       await waitCount(results, 4);
@@ -956,6 +1112,47 @@ const root = "http://127.0.0.1:" + process.argv[2];
     console.log(
       "mocked AWS default, explicit local run, repeat verification and link isolation ok",
     );
+    // A previous run or a delayed comparison is not a successful empty diff.
+    const hold = Promise.withResolvers();
+    await page.route(
+      "**/api/diff/*/*",
+      async (r) => {
+        await hold.promise;
+        await r.abort();
+      },
+      { times: 1 },
+    );
+    await button("履歴比較").click();
+    const compared = page.getByLabel("比較元", { exact: false });
+    const betaHistory = label("解析履歴");
+    const firstBeta = await betaHistory
+      .locator("option")
+      .last()
+      .getAttribute("value");
+    assert.notEqual(firstBeta, "1");
+    assert.deepEqual(
+      (await betaHistory.locator("option").allTextContents()).map(
+        (t) => t.trim().split(/\s/)[0],
+      ),
+      ["#2", "#1"],
+    );
+    await compared.selectOption(firstBeta);
+    assert.match(
+      await compared.locator("option:checked").textContent(),
+      /^#1\s/,
+    );
+    await page.getByText("履歴を比較中…").waitFor();
+    assert.equal(
+      await page.getByText(/比較対象の構成に変更はありません/).count(),
+      0,
+    );
+    hold.resolve();
+    await button("比較を再試行").click();
+    await page.getByText("履歴を比較中…").waitFor({ state: "detached" });
+    assert.equal(await button("比較を再試行").count(), 0);
+    await compared.selectOption(await label("解析履歴").inputValue());
+    await page.getByText(/別の解析履歴を選択/).waitFor();
+    await button("構成図").click();
     await checkOperations();
     await button("プロジェクト").click();
     await row("beta").waitFor();
@@ -969,7 +1166,11 @@ const root = "http://127.0.0.1:" + process.argv[2];
     await first().waitFor();
     await button("プロジェクト").click();
     await button("削除", row("beta")).click();
+    await page.route("**/api/projects", (r) => r.abort(), { times: 1 });
     await button("プロジェクトを削除").click();
+    await page.getByText(/一覧の再取得に失敗しました/).waitFor();
+    await row("beta").waitFor({ state: "detached" });
+    await button("一覧を再読み込み").click();
     await row("beta").waitFor({ state: "detached" });
     await row("alpha").waitFor();
     await button("編集・更新", row("gamma")).click();

@@ -1,3 +1,4 @@
+import type { useDownload } from "./useDownload";
 import { useState } from "react";
 import { response } from "./settings";
 import { downloadBlob } from "./export";
@@ -30,18 +31,19 @@ export function DesignExport({
   run,
   level,
   documents,
+  downloads,
   current,
   list,
 }: {
   run: number;
   level: Level;
   documents: Documents;
+  downloads: ReturnType<typeof useDownload>;
   current: () => Drawing;
   list: boolean;
 }) {
   const [paper, size] = useState("A4");
-  const [saving, set] = useState(false);
-  const [error, report] = useState("");
+  const { report } = downloads;
   const { items, add, remove, clear } = documents;
   const extensions = {
     xlsx: "Excel",
@@ -51,10 +53,7 @@ export function DesignExport({
     zip: "4形式 ZIP",
   };
   async function save(format: keyof typeof extensions) {
-    if (saving) return;
-    set(true);
-    report("");
-    try {
+    return downloads.start(extensions[format], async (signal) => {
       const diagrams = items.length ? items : [current()];
       const count = diagrams.reduce(
         (n, d) =>
@@ -74,24 +73,24 @@ export function DesignExport({
         );
       if (count > 75000)
         throw Error("合計75,000行までです。出力範囲を分けてください。");
-      const res = await response("runs/" + run + "/documents", "POST", {
-        format,
-        level,
-        paper,
-        diagrams,
-      });
-      downloadBlob(
-        await res.blob(),
-        "archscope-" + run + "-" + level + "." + format,
+      const res = await response(
+        "runs/" + run + "/documents",
+        "POST",
+        {
+          format,
+          level,
+          paper,
+          diagrams,
+        },
+        signal,
       );
-    } catch (e) {
-      report(String(e));
-    } finally {
-      set(false);
-    }
+      const blob = await res.blob();
+      if (signal.aborted) return;
+      downloadBlob(blob, "archscope-" + run + "-" + level + "." + format);
+    });
   }
   return (
-    <fieldset className="design-docs" disabled={saving}>
+    <fieldset className="design-docs" disabled={!!downloads.pending}>
       <legend>設計資料</legend>
       <p>
         {items.length
@@ -155,8 +154,6 @@ export function DesignExport({
             {extensions[f]}
           </button>
         ))}
-      {saving && <p>資料を作成中…</p>}
-      {error && <p role="alert">{error}</p>}
     </fieldset>
   );
 }

@@ -1,6 +1,8 @@
 import { AnalysisGuide } from "./AnalysisGuide";
 import { Operations } from "./Operations";
+import { useDownload } from "./useDownload";
 import { DesignExport, useDocuments } from "./DesignExport";
+import { RunDiff } from "./RunDiff";
 import { drawing, listLinks } from "./documentData";
 import { displayPositions } from "./export";
 import { AwsResource, AwsDifference } from "./AwsDifference";
@@ -65,15 +67,11 @@ import { useAnalysis, type Run } from "./useAnalysis";
 import {
   useDiagramChoice,
   useSourceCursor,
+  RunLabels,
+  projectRunLabels,
   emptySource,
 } from "./runNavigation";
 
-type Change = {
-  key: string[];
-  status: string;
-  before: string | null;
-  after: string | null;
-};
 const roleNames: Record<string, string> = {
   application: "アプリ",
   infrastructure: "インフラ",
@@ -189,7 +187,14 @@ function Diagram({
   editor: ReturnType<typeof useEdits>;
   lines: Link[];
 }) {
-  const [base, set] = useState<Layout>();
+  const signature = useMemo(
+    () =>
+      rendered ? "" : layoutSignature(graph, lines, mode, depth, placement),
+    [graph, lines, depth, placement, mode, rendered],
+  );
+  const [loaded, set] = useState<{ signature: string; layout?: Layout }>();
+  const current = loaded?.signature === signature ? loaded : undefined;
+  const base = current?.layout;
   const dragged = useRef(false);
   const [drag, dragging] = useState<{
     id: string;
@@ -222,7 +227,6 @@ function Diagram({
     });
   }
 
-  const [failed, fail] = useState(false);
   const indices = useMemo(
     () => new Map(Object.keys(graph.nodes).map((id, i) => [id, i])),
     [graph.nodes],
@@ -240,22 +244,16 @@ function Diagram({
       ),
     [graph.comparison],
   );
-  const signature = useMemo(
-    () =>
-      rendered ? "" : layoutSignature(graph, lines, mode, depth, placement),
-    [graph, lines, depth, placement, mode, rendered],
-  );
   useEffect(() => {
     if (!signature) return;
     let alive = true;
-    set(undefined);
-    fail(false);
+    dragging(undefined);
     calculateLayout(signature)
       .then((g) => {
-        if (alive) set(g);
+        if (alive) set({ signature, layout: g });
       })
       .catch(() => {
-        if (alive) fail(true);
+        if (alive) set({ signature });
       });
     return () => {
       alive = false;
@@ -264,7 +262,7 @@ function Diagram({
   if (!layout)
     return (
       <p>
-        {failed
+        {current
           ? "配置できません。リソース一覧を確認してください。"
           : "配置を計算中…"}
       </p>
@@ -588,13 +586,23 @@ const snapshot: Snapshot | undefined = embedded
 const initial = snapshot?.view;
 const shared = !!snapshot?.sharedLinks;
 function App() {
-  const [dark, toggle] = useState(
-    () => snapshot?.dark ?? localStorage.getItem("archscope-theme") === "dark",
-  );
+  const [dark, toggle] = useState(() => {
+    try {
+      return (
+        snapshot?.dark ?? localStorage.getItem("archscope-theme") === "dark"
+      );
+    } catch {
+      return false;
+    }
+  });
   useEffect(() => {
     document.body.classList.toggle("night", dark);
-    if (!snapshot)
+    if (snapshot) return;
+    try {
       localStorage.setItem("archscope-theme", dark ? "dark" : "light");
+    } catch {
+      // The current theme still works when browser storage is unavailable.
+    }
   }, [dark]);
   const [error, alert] = useState("");
   const [tab, view] = useState(0);
@@ -611,14 +619,24 @@ function App() {
     runLocal,
     onSaved,
     monitorError,
+    checking,
+    reconnect,
     cancel,
   } = useAnalysis(!!snapshot, cfn, alert, view);
+  const analysisBlocked = busy || checking || !!monitorError;
   const source = useSourceCursor(h.view_key, id);
-  const [raw, setG] = useState<Graph | undefined>(snapshot?.graph),
+  const [loadedGraph, setG] = useState<Graph | undefined>(snapshot?.graph),
+    [loadedId, setLoadedId] = useState(id),
     [selection, selectDiagram] = useState(initial?.sel ?? ""),
     [rowSelection, selectRow] = useState(initial?.sel ?? ""),
     [listFilter, setListFilter] = useState(noFilter),
     [listSort, setListSort] = useState(defaultResourceSort);
+  const raw = loadedId === id ? loadedGraph : undefined;
+  const [loadFailure, setLoadFailure] = useState<{
+    id: number;
+    message: string;
+  }>();
+  const [retryLoad, reloadGraph] = useState(0);
   const [extraCards, setExtraCards] = useState<string[]>([]);
   const [sourceSite, setSourceSite] = useState<SourceStep>();
   const pick = useCallback((id: string) => {
@@ -626,16 +644,17 @@ function App() {
     selectDiagram(id);
     selectRow(id);
   }, []);
-  const [diff, changes] = useState<Change[]>([]);
   const [dep, show] = useState(initial?.dep ?? false);
   useEffect(() => {
     if (!id || snapshot) return;
     let alive = true;
     setG(undefined);
+    setLoadFailure(undefined);
     alert("");
     api<Graph>("runs/" + id)
       .then((data) => {
         if (alive) {
+          setLoadedId(id);
           setG(data);
           setSourceSite(undefined);
           setListFilter(noFilter);
@@ -652,28 +671,12 @@ function App() {
         }
       })
       .catch((e) => {
-        if (alive) alert(e.message);
+        if (alive) setLoadFailure({ id, message: e.message });
       });
     return () => {
       alive = false;
     };
-  }, [id]);
-  useEffect(() => {
-    changes([]);
-    if (tab !== 2 || !base || !id) return;
-    let alive = true;
-    alert("");
-    api<Change[]>("diff/" + base + "/" + id)
-      .then((v) => {
-        if (alive) changes(v);
-      })
-      .catch((e) => {
-        if (alive) alert(e.message);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [tab, base, id]);
+  }, [id, retryLoad]);
   const [projects, manage] = useState(false);
   const [dialog, setDialog] = useState(false);
   const [inactive, showInactive] = useState(initial?.inactive ?? false);
@@ -932,6 +935,7 @@ function App() {
   const collapsibleDetails = tab === 0 && mode !== 10;
   const relatedSettings = n && placement ? settingsFor(placement, n.id) : [];
   const hasBoundaries =
+    !filtering &&
     placement &&
     Object.values(placement.nodes).some(
       (x) => x.state === "true" && /^AWS::EC2::(VPC|Subnet)$/.test(x.type),
@@ -968,8 +972,11 @@ function App() {
     if (saving || busy) return;
     setSaving(true);
     try {
-      await api("runs/" + id + "/review/" + index, "PUT", { decision });
-      const next = await api<Graph>("runs/" + id);
+      const next = await api<Graph>(
+        "runs/" + id + "/review/" + index + "?include_graph=true",
+        "PUT",
+        { decision },
+      );
       setG((prev) => (prev === raw ? next : prev));
     } catch (e) {
       alert(String(e));
@@ -1005,7 +1012,6 @@ function App() {
   );
   function switchDiagram(kind: number) {
     changeMode(kind);
-    setDiagramFilter(noFilter);
     show(
       [6, 7, 8, 9, 10].includes(kind) ||
         ([0, 1, 2].includes(kind) &&
@@ -1016,13 +1022,15 @@ function App() {
     if (!allowGraphExport) throw Error("構成図で共有範囲を確認してください");
     return preview ?? project(nodes, lines, level);
   }
-  const [exporting, exportBusy] = useState(false);
-  async function saveHtml() {
-    if (!raw || exporting) return;
-    exportBusy(true);
-    alert("");
-    try {
-      await downloadHtml(
+  const downloads = useDownload(
+    JSON.stringify([h.view_key, id, targetIndex, level, tab]),
+    rows,
+    documents.items,
+  );
+  function saveHtml() {
+    if (!raw) return;
+    return downloads.start("HTML", (signal) =>
+      downloadHtml(
         level === "local"
           ? {
               dark,
@@ -1049,20 +1057,18 @@ function App() {
               },
             }
           : sharedSnapshot(projection(), dark, !!g?.metadata?.partial),
-      );
-    } catch (e) {
-      alert(String(e));
-    } finally {
-      exportBusy(false);
-    }
+        signal,
+      ),
+    );
   }
+  const runLabel = useMemo(() => projectRunLabels(h.runs), [h.runs]);
   const historyOptions = h.runs.map((r) => (
-    <option key={r.id} value={r.id}>
-      #{r.id}　{stamp(r)} {r.partial ? "・部分" : ""}
+    <option key={r.id} value={r.id} title={"内部 ID " + r.id}>
+      {runLabel(r.id)}　{stamp(r)} {r.partial ? "・部分" : ""}
     </option>
   ));
   return (
-    <>
+    <RunLabels.Provider value={runLabel}>
       {projects && <Projects close={() => manage(false)} />}
       {dialog && g?.cfn && (
         <Parameters
@@ -1112,15 +1118,24 @@ function App() {
             プロジェクト
           </button>
           {g?.cfn && (
-            <button disabled={busy || saving} onClick={() => setDialog(true)}>
+            <button
+              disabled={analysisBlocked || saving}
+              onClick={() => setDialog(true)}
+            >
               CFn 解析条件
             </button>
           )}
-          <Operations busy={busy || saving} />
-          <button disabled={busy || saving} onClick={() => configure(true)}>
+          <Operations busy={analysisBlocked || saving} stage={job?.stage} />
+          <button
+            disabled={analysisBlocked || saving}
+            onClick={() => configure(true)}
+          >
             AWS・AI 設定
           </button>
-          <button disabled={busy || saving || !h.repo} onClick={() => run()}>
+          <button
+            disabled={analysisBlocked || saving || !h.repo}
+            onClick={() => run()}
+          >
             {busy ? "解析中…" : "▷　解析を実行"}
           </button>
         </header>
@@ -1142,7 +1157,7 @@ function App() {
               : ""}
           </small>
           <button
-            disabled={busy || saving || !h.repo}
+            disabled={analysisBlocked || saving || !h.repo}
             title="AWS 取得と AI 解析を今回だけ省略します"
             onClick={() => runLocal()}
           >
@@ -1159,6 +1174,16 @@ function App() {
               : job.status === "cancelled"
                 ? "中断済み"
                 : "解析失敗"}
+          {job.run &&
+            h.runs.some((r) => r.id === job.run) &&
+            " " + runLabel(job.run)}
+          {job.run &&
+            job.run !== id &&
+            h.runs.some((r) => r.id === job.run) && (
+              <button disabled={saving} onClick={() => setId(job.run!)}>
+                結果を表示
+              </button>
+            )}
           　解析 {job.analysed} 件 ・ 再利用 {job.reused} 件{" "}
           {!!job.file_hits &&
             "・式または接続情報を再利用 " + job.file_hits + " ファイル"}
@@ -1173,7 +1198,7 @@ function App() {
           {job.status === "cancelled" &&
             (job.resumable ? (
               <button
-                disabled={busy || saving}
+                disabled={analysisBlocked || saving}
                 onClick={() => run(undefined, job.job)}
               >
                 再開
@@ -1220,11 +1245,12 @@ function App() {
             aws={hasAWS}
             registered={!!h.server_edits}
             mcp={!!h.mcp_enabled}
-            busy={busy || saving}
+            busy={analysisBlocked || saving}
             settings={() => configure(true)}
             adjust={() => {
               view(0);
               switchDiagram(0);
+              setDiagramFilter(noFilter);
               setDepth(2);
               filterRepo("");
               pickStack("");
@@ -1272,6 +1298,13 @@ function App() {
                   <option value="public">公開用</option>
                 </select>
               </label>
+              {downloads.pending && (
+                <p role="status">
+                  {downloads.pending}{" "}
+                  を作成中です。出力範囲を変更するとダウンロードを中止します。
+                </p>
+              )}
+              {downloads.error && <p role="alert">{downloads.error}</p>}
               <p>
                 {level === "local"
                   ? snapshot
@@ -1294,23 +1327,30 @@ function App() {
                 (["svg", "png", "drawio"] as const).map((format) => (
                   <button
                     key={format}
+                    disabled={!!downloads.pending}
                     onClick={() =>
-                      downloadFigure(
-                        format,
-                        id,
-                        projection(),
-                        level === "local",
-                      ).catch((e) => alert(String(e)))
+                      downloads.start(format.toUpperCase(), (signal) =>
+                        downloadFigure(
+                          format,
+                          id,
+                          projection(),
+                          level === "local",
+                          signal,
+                        ),
+                      )
                     }
                   >
                     {format.toUpperCase()}
                   </button>
                 ))}
               {!snapshot && allowGraphExport && (
-                <button onClick={download}>JSON</button>
+                <button disabled={!!downloads.pending} onClick={download}>
+                  JSON
+                </button>
               )}
               {!snapshot && (tab === 0 || tab === 1) && (
                 <DesignExport
+                  downloads={downloads}
                   run={id}
                   documents={documents}
                   level={level}
@@ -1331,7 +1371,7 @@ function App() {
                           lines,
                           level,
                           names[mode],
-                          filtering ? 4 : depth,
+                          depth,
                           displayPositions(),
                         )
                   }
@@ -1341,10 +1381,10 @@ function App() {
                 <>
                   <button
                     className="primary"
-                    disabled={exporting}
+                    disabled={!!downloads.pending}
                     onClick={saveHtml}
                   >
-                    {exporting ? "作成中…" : "HTML"}
+                    HTML
                   </button>
                   <p>
                     {level === "local"
@@ -1364,7 +1404,27 @@ function App() {
           </details>
         )}
       </nav>
-      {monitorError && <p role="alert">{monitorError}</p>}
+      {checking && <p role="status">解析状況を確認中…</p>}
+      {monitorError && (
+        <p role="alert">
+          {monitorError}
+          <button disabled={busy || checking || saving} onClick={reconnect}>
+            状態を再取得
+          </button>
+        </p>
+      )}
+      {!!id &&
+        !raw &&
+        (loadFailure?.id === id ? (
+          <p role="alert">
+            解析履歴 {runLabel(id)} を読み込めません。{loadFailure.message}
+            <button onClick={() => reloadGraph((n) => n + 1)}>
+              履歴を再取得
+            </button>
+          </p>
+        ) : (
+          <p role="status">解析履歴 {runLabel(id)} を読み込み中…</p>
+        ))}
       {error && <p role="alert">{error}</p>}
       {g?.metadata?.partial && (
         <div className="usage" role="status">
@@ -1388,7 +1448,7 @@ function App() {
           <button
             className="primary"
             onClick={() => run()}
-            disabled={busy || !h.repo}
+            disabled={analysisBlocked || !h.repo}
           >
             {busy ? "解析中…" : "最初の解析を開始 →"}
           </button>
@@ -1592,7 +1652,6 @@ function App() {
                     value={depth}
                     onChange={(e) => {
                       setDepth(+e.target.value);
-                      setDiagramFilter(noFilter);
                       pick("");
                     }}
                   >
@@ -1614,7 +1673,7 @@ function App() {
                       : Object.keys(edited?.nodes || {}).length}{" "}
                     件
                     {filtering
-                      ? " ・ 全階層を検索中"
+                      ? " ・ 絞り込み中"
                       : placement
                         ? " ・ 配置と主要経路"
                         : depth === 1
@@ -1668,7 +1727,7 @@ function App() {
                       <label>
                         <input
                           type="checkbox"
-                          disabled={depth <= 2 && !filtering}
+                          disabled={depth <= 2}
                           checked={stacks}
                           onChange={(e) => groupStacks(e.target.checked)}
                         />
@@ -1679,7 +1738,6 @@ function App() {
                         value={stack}
                         onChange={(e) => {
                           pickStack(e.target.value);
-                          setDiagramFilter(noFilter);
                           pick("");
                         }}
                       >
@@ -1848,7 +1906,7 @@ function App() {
                       mode={mode}
                       key={editScope + depth}
                       placement={filtered?.summary ? undefined : placement}
-                      depth={filtering ? 4 : depth}
+                      depth={depth}
                       graph={subset || g}
                       editor={editor}
                       selected={n?.id ?? ""}
@@ -1913,8 +1971,10 @@ function App() {
                           onClick={() => {
                             setDepth(4);
                             pick(key);
-                            if (Object.keys(edited?.nodes || {}).length > 250)
+                            if (Object.keys(edited?.nodes || {}).length > 250) {
+                              includeNearby(false);
                               setDiagramFilter({ ...noFilter, ids: [key] });
+                            }
                           }}
                         >
                           {edited?.nodes[key].logical_id} ・{" "}
@@ -1941,7 +2001,10 @@ function App() {
                         !n.tf_block &&
                         g.nodes[sel] &&
                         n.id === sel && (
-                          <details key={sel + id} className="editor">
+                          <details
+                            key={JSON.stringify([id, sel, n.annotation])}
+                            className="editor"
+                          >
                             <summary>表示名・コメントを編集</summary>
                             <form
                               onSubmit={async (e) => {
@@ -1974,6 +2037,15 @@ function App() {
                                         }
                                       : prev,
                                   );
+                                  // The server trims both fields. An unchanged response
+                                  // does not remount the uncontrolled form.
+                                  const label =
+                                    form.elements.namedItem("label");
+                                  const note = form.elements.namedItem("note");
+                                  if (label instanceof HTMLInputElement)
+                                    label.value = annotation.label;
+                                  if (note instanceof HTMLTextAreaElement)
+                                    note.value = annotation.note;
                                   form
                                     .closest("details")
                                     ?.removeAttribute("open");
@@ -1988,6 +2060,7 @@ function App() {
                                 表示名
                                 <input
                                   name="label"
+                                  disabled={saving || busy}
                                   maxLength={80}
                                   defaultValue={n.annotation?.label}
                                 />
@@ -1996,6 +2069,7 @@ function App() {
                                 コメント
                                 <textarea
                                   name="note"
+                                  disabled={saving || busy}
                                   rows={3}
                                   maxLength={1000}
                                   defaultValue={n.annotation?.note}
@@ -2138,15 +2212,7 @@ function App() {
                             <button
                               className="rel"
                               key={item.id}
-                              onClick={() => {
-                                setDepth(4);
-                                pick(item.id);
-                                if (Object.keys(placement!.nodes).length > 250)
-                                  setDiagramFilter({
-                                    ...noFilter,
-                                    ids: [item.id],
-                                  });
-                              }}
+                              onClick={() => openResource(item.id)}
                             >
                               {item.annotation?.label || item.logical_id} ・{" "}
                               {item.type.split("::").pop()}
@@ -2356,30 +2422,7 @@ function App() {
                     "この解析結果に AWS の取得・照合結果はありません。"
                   )
                 ) : tab === 2 ? (
-                  !base ? (
-                    "比較元となる別の解析履歴を選択してください。"
-                  ) : error ? null : diff.length ? (
-                    diff.map((d, i) => (
-                      <p key={i}>
-                        <b>
-                          {
-                            (
-                              {
-                                added: "追加",
-                                removed: "削除",
-                                changed: "変更",
-                              } as Record<string, string>
-                            )[d.status]
-                          }
-                        </b>
-                        　{d.key.map(short).join(" / ")}
-                        <br />
-                        {d.before} → {d.after}
-                      </p>
-                    ))
-                  ) : (
-                    "比較対象の構成に変更はありません。"
-                  )
+                  <RunDiff key={id + "/" + base} base={base} run={id} />
                 ) : g.diagnostics.length ? (
                   g.diagnostics.map((d, i) => (
                     <p key={i}>
@@ -2436,7 +2479,7 @@ function App() {
           </>
         )
       )}
-    </>
+    </RunLabels.Provider>
   );
 }
 const root = document.getElementById("root")!;

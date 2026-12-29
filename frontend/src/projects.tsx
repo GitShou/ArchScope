@@ -214,7 +214,15 @@ export function Projects({ close }: { close?: () => void }) {
         location.assign("/");
         return;
       }
-      await refresh();
+      const remaining =
+        catalog?.projects.filter((p) => p.id !== current.id) ?? [];
+      if (catalog) setCatalog({ ...catalog, projects: remaining });
+      show(remaining.length ? "dashboard" : "new");
+      try {
+        await refresh();
+      } catch (e) {
+        warn("一覧の再取得に失敗しました。" + message(e));
+      }
       setNotice(current.id + " を削除しました。");
     });
   }

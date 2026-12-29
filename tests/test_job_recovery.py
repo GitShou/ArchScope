@@ -123,6 +123,27 @@ def test_active_worker_cannot_be_reclaimed_or_cleared(ui, tmp_path, monkeypatch)
     assert ui.delete("/api/cache").raise_for_status().json()["files"] == 0
 
 
+def test_active_log_tracks_the_current_phase_without_action_details(ui, monkeypatch):
+    entered, release = Event(), Event()
+
+    def pause(data, opts, runtime, sources, progress, **kwargs):
+        progress.stage = "AWS PRIVATE_TEST_MARKER"
+        entered.set()
+        assert release.wait(8)
+
+    monkeypatch.setattr(web, "execute", pause)
+    key = ui.post("/api/jobs").raise_for_status().json()["job"]
+    try:
+        assert entered.wait(5)
+        event = ui.get("/api/jobs/log").raise_for_status().json()["events"][0]
+        assert event["job"] == key and event["status"] == "running"
+        assert event["stage"] == "AWS 構成取得"
+        assert "PRIVATE_TEST_MARKER" not in str(event)
+    finally:
+        release.set()
+        finish(ui, key)
+
+
 @pytest.mark.parametrize(
     "options",
     [
@@ -172,13 +193,20 @@ def test_restart_requires_same_registration_and_keeps_verification_off(ui, tmp_p
 
     register("site")
     api = "/p/demo/api/"
+    cfn = {"cfn_inputs": {"x": {"parameters": {"Private": "PRIVATE_TEST_MARKER"}}}}
+    private_key = cancel(ui, monkeypatch, cfn, api)
+    assert ui.get(api + "jobs/" + private_key).json()["resumable"]
     key = cancel(ui, monkeypatch, api=api)
     again = open_ui(tmp_path)
+    assert not again.get(api + "jobs/" + private_key).json()["resumable"]
     new = again.post(api + "jobs/" + key + "/resume").raise_for_status().json()["job"]
     assert finish(again, new, api)["status"] == "completed"
     register("other")
-    assert again.post(api + "jobs/" + key + "/resume").status_code == 409
-    assert not open_ui(tmp_path).get(api + "jobs/" + key).json()["resumable"]
+    assert not ui.get(api + "jobs/" + private_key).json()["resumable"]
+    assert ui.post(api + "jobs/" + private_key + "/resume").status_code == 409
+    for client in (ui, again, open_ui(tmp_path)):
+        assert not client.get(api + "jobs/" + key).json()["resumable"]
+        assert client.post(api + "jobs/" + key + "/resume").status_code == 409
 
 
 def test_job_log_is_bounded_versioned_and_sanitized(ui, tmp_path, monkeypatch):

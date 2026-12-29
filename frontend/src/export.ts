@@ -46,6 +46,7 @@ export async function downloadFigure(
   run: number,
   data: Projection,
   local = false,
+  signal?: AbortSignal,
 ) {
   const source = document.querySelector<SVGSVGElement>(".canvas svg");
   if (!source) throw Error("図の配置完了後に再実行してください");
@@ -151,5 +152,6 @@ export async function downloadFigure(
       URL.revokeObjectURL(url);
     }
   }
+  if (signal?.aborted) return;
   downloadBlob(blob, "archscope-" + run + "." + format);
 }

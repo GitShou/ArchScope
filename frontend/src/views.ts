@@ -97,7 +97,7 @@ export function visible(
   return { nodes, lines: lines.filter((x) => nodes[x.a] && nodes[x.b]) };
 }
 
-export function overview(
+export function matching(
   input: { nodes: Graph["nodes"]; lines: Link[] },
   query: string,
   nearby = false,
@@ -107,6 +107,7 @@ export function overview(
 ) {
   const q = query.trim().toLowerCase();
   const active = !!q || !!matchesSelection;
+  if (!active) return input;
   const entries = Object.values(input.nodes).filter(
     (n) =>
       (!matchesSelection || matchesSelection(n)) &&
@@ -119,7 +120,7 @@ export function overview(
           n.source?.template,
         ].some((v) => v?.toLowerCase().includes(q))),
   );
-  if (nearby && active) {
+  if (nearby) {
     const matches = new Set(entries.map((n) => n.id));
     const neighbors = new Set<string>();
     for (const { a, b } of input.lines) {
@@ -133,26 +134,34 @@ export function overview(
       )
         entries.push(input.nodes[id]);
   }
-  const total = entries.length;
-  if (total <= 250) {
-    if (!active) return { ...input, total, summary: false };
-    const nodes = Object.fromEntries(entries.map((n) => [n.id, n]));
-    return {
-      nodes,
-      lines: input.lines.filter((x) => nodes[x.a] && nodes[x.b]),
-      total,
-      summary: false,
-    };
-  }
+  const nodes = Object.fromEntries(entries.map((n) => [n.id, n]));
+  return {
+    nodes,
+    lines: input.lines.filter((x) => nodes[x.a] && nodes[x.b]),
+  };
+}
+
+export function overview(...args: Parameters<typeof matching>) {
+  return aggregateOverview(matching(...args));
+}
+
+export function aggregateOverview(input: {
+  nodes: Graph["nodes"];
+  lines: Link[];
+  members?: Record<string, string[]>;
+}) {
+  const entries = Object.values(input.nodes);
+  if (entries.length <= 250)
+    return { ...input, total: entries.length, summary: false };
+  let total = 0;
   const nodes: Graph["nodes"] = {};
   const ids = new Map<string, string>();
-  const counts = new Map<string, number>();
   const keys = new Set<string>();
   const members: Record<string, string[]> = {};
   for (const n of entries) {
     const split = n.type.split("::");
     const key =
-      split[0] === "AWS"
+      split[0] === "AWS" || split[0] === "Summary"
         ? split[1] || "AWS"
         : split[0] === "CI"
           ? split[1]
@@ -161,8 +170,11 @@ export function overview(
     const id = "aggregate:" + category;
     keys.add(category);
     ids.set(n.id, id);
-    (members[id] ??= []).push(n.id);
-    counts.set(id, (counts.get(id) || 0) + 1);
+    // An oversized Lv.1 view is already grouped. Count original resources.
+    const children = input.members?.[n.id] ?? [n.id];
+    total += children.length;
+    const bucket = (members[id] ??= []);
+    for (const child of children) bucket.push(child);
     if (!nodes[id])
       nodes[id] = {
         id,
@@ -172,7 +184,7 @@ export function overview(
       };
   }
   for (const n of Object.values(nodes))
-    n.logical_id += " ・ " + counts.get(n.id) + " 件";
+    n.logical_id += " ・ " + members[n.id].length + " 件";
   const edges = new Map<string, Link>();
   const totals = new Map<string, number>();
   for (const x of input.lines) {

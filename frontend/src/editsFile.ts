@@ -49,12 +49,18 @@ export function openEditStore(
   scope: string,
   storage: Pick<Storage, "getItem" | "setItem"> = localStorage,
 ) {
-  const raw = storage.getItem(scope);
+  let raw = storage.getItem(scope);
   return {
     scope,
     data: raw === null ? undefined : restoreStored(raw),
-    save: (value: Edit) =>
-      storage.setItem(scope, JSON.stringify(parseEdit(value))),
+    save(value: Edit) {
+      const next = JSON.stringify(parseEdit(value));
+      // Do not replace another tab's edits (or a deletion) with our stale view.
+      if (storage.getItem(scope) !== raw)
+        throw Error("保存済みの編集が変更されました");
+      storage.setItem(scope, next);
+      raw = next;
+    },
   };
 }
 

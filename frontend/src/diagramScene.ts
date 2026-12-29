@@ -53,7 +53,7 @@ export async function sceneFor(
     throw Error("集約されるため、表示範囲を絞り込んでください。");
   const graph = view.subset ?? full;
   const { placement, lines } = view;
-  const depth = view.filtering ? 4 : options.depth;
+  const depth = options.depth;
   const signature = layoutSignature(
     graph,
     lines,

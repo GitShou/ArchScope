@@ -95,12 +95,12 @@ function service(n: Item) {
   if (s === "EC2" && k === "LaunchTemplate") return "AutoScaling";
   return prefix === "External" ? "外部" : s || prefix;
 }
-export function detail(input: Data, level: number) {
+export function detail(input: Data, level: number, directSearch = false) {
   const members: Record<string, string[]> = {};
   if (level === 4) return { ...input, members };
   const all = Object.values(input.nodes);
   let items = all;
-  if (level < 4) {
+  if (level < 4 && !directSearch) {
     const infra = all.filter(physical);
     const core = all.filter(logical);
     items = level < 3 && core.length ? core : infra.length ? infra : all;

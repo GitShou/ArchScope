@@ -68,6 +68,8 @@ uv run --frozen python tools/project_smoke.py
 uv run --frozen python tools/project_smoke.py --workflow
 ```
 
+状態を持つ画面を変更したときは、応答を待たずに表示対象を切り替える場合も試す。旧応答の破棄、処理中の二重実行防止、失敗時の再取得と確定済みの結果を[同期の検証記録](10-benchmarks.md#checks-state)に沿って確認する。
+
 1つ目のプロジェクト試験では設定・解析・図の保存に加え、標準入出力で MCP に接続し、計測中に切断してから手動編集と再接続を検証する。2つ目は合成の旧受注台帳で一覧・ソース・図・履歴を往復する。`--workflow --sources <固定抜粋の親ディレクトリ>` で[検証入力](10-benchmarks.md#complex-baseline)のハッシュを照合し、Formbricks と EC-CUBE を追加できる。比較元のビルドを測る場合だけ `--baseline` を加える。[比較方法と結果](10-benchmarks.md#checks-system)を参照。
 
 編集とソース解析の単体操作はメモリー上の画面と模擬 API で確認する。ソース解析ではシーケンス図、候補の表示、定義元への移動、旧履歴の表示を確認する。プロジェクトの通し試験は一時フォルダーに合成入力と履歴 DB を作り、ループバック上でビルド済みの画面を操作する。通常の登録内容や認証情報は使わない。

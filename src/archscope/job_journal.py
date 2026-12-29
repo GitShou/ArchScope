@@ -118,9 +118,19 @@ class Journal:
                 if exc.status_code != 409:
                     raise
 
-    def start(self, key: str, mode: Literal["local", "offline"] | None) -> Event:
+    def start(
+        self,
+        key: str,
+        mode: Literal["local", "offline"] | None,
+        *,
+        resumable: bool,
+        expected_registration: str | None,
+    ) -> Event:
         with closing(sqlite3.connect(self.db)) as c, c:
             self.begin_write(c)
+            registration = self.registration(c) if resumable else None
+            if expected_registration is not None and expected_registration != registration:
+                raise HTTPException(409, "プロジェクトの変更後は再解析してください")
             event = Event(
                 version=1,
                 job=key,
@@ -128,7 +138,7 @@ class Journal:
                 status="running",
                 stage="静的解析",
                 mode=mode,
-                registration=self.registration(c) if mode else None,
+                registration=registration,
             )
             c.execute(
                 "INSERT INTO analysis_jobs VALUES(?,?,?)",
@@ -155,8 +165,6 @@ class Journal:
         with closing(sqlite3.connect(self.db)) as c:
             return self._events(c)
 
-    def resumable(self, event: Event) -> bool:
-        if not event.mode or event.run or event.status != "cancelled":
-            return False
+    def matches_registration(self, registration: str) -> bool:
         with closing(sqlite3.connect(self.db)) as c:
-            return event.registration == self.registration(c)
+            return registration == self.registration(c)

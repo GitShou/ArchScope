@@ -1,3 +1,4 @@
+import { useRunLabel } from "./runNavigation";
 import { useRef } from "react";
 import { createPortal } from "react-dom";
 import type { Graph } from "./model";
@@ -29,6 +30,7 @@ export function AnalysisGuide({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const s = analysisSummary(graph);
+  const runLabel = useRunLabel();
   function action(fn: () => void) {
     dialog.current?.close();
     fn();
@@ -39,7 +41,7 @@ export function AnalysisGuide({
       {createPortal(
         <dialog ref={dialog} className="analysis-guide" aria-label="解析の内訳">
           <div>
-            <h2>解析 #{id} の内訳</h2>
+            <h2>解析 {runLabel(id)} の内訳</h2>
             <button onClick={() => dialog.current?.close()}>閉じる</button>
           </div>
           <p>

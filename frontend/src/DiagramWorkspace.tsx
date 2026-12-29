@@ -1,3 +1,4 @@
+import { useRunLabel } from "./runNavigation";
 import type { Documents } from "./DesignExport";
 import { drawing } from "./documentData";
 import { downloadDrawio } from "./export";
@@ -105,6 +106,7 @@ function Workspace({
   close,
 }: Props & { close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const runLabel = useRunLabel();
   const [saved, load] = useState<DiagramVersion>();
   const [baseline, setBaseline] = useState<Scene>();
   const [selection, select] = useState(initial);
@@ -328,7 +330,7 @@ function Workspace({
     saved?.name || (diagram === "work" ? "作業用コピー" : "名前付きの図");
   const scope = [
     project,
-    "解析 #" + run,
+    "解析 " + runLabel(run),
     names[mode],
     repository || "全リポジトリ",
     instances ? "Terraform 個別展開" : "",
@@ -363,8 +365,13 @@ function Workspace({
           )}
           {sharing && (
             <b className="workspace-sharing-label">
-              MCP {phase === "opening" ? "共有準備中" : "共有中"} ・ 選択{" "}
-              {selection.length} 件
+              MCP{" "}
+              {phase === "opening"
+                ? "共有準備中"
+                : phase === "review"
+                  ? "切断済み・提案の確認中"
+                  : "共有中"}{" "}
+              ・ 選択 {selection.length} 件
             </b>
           )}
         </span>

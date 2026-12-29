@@ -64,6 +64,14 @@ async function check(browser) {
   await label("構成図の種類").selectOption("3");
   await button("呼び出し経路を確認（4 件）").click();
   await text("80%").waitFor();
+  await page
+    .getByText("前回（#1）からの接続の変化")
+    .waitFor({ state: "attached" });
+  assert.match(
+    await label("解析履歴").locator("option:checked").textContent(),
+    /^#2\s/,
+  );
+  assert.equal(await label("解析履歴").inputValue(), "8");
   await text("リポジトリ・言語別の内訳と理由").click();
   await text("構文エラー").click();
   await text("bad.ts").waitFor();

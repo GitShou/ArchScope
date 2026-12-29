@@ -12,6 +12,7 @@ type Ticket = {
 type Reply = {
   status: "shared" | "ready" | "pending" | "submitted";
   expires_in: number;
+  agent_disconnected?: boolean;
   proposal_id?: string;
   ops?: DiagramOp[];
 };
@@ -136,10 +137,18 @@ export function startSharing({
     if (ticket) revoke(ticket);
   }
 
-  // A delayed browser response cannot extend the bridge's heartbeat.
-  function heartbeat() {
+  // The bridge timestamps a poll before the response reaches the browser.
+  // A delayed response must not buy another ten seconds or outlive the grant.
+  function heartbeat(started: number, expiresIn = 10) {
     clearTimeout(timeout);
-    timeout = setTimeout(() => stop(disconnected), 10000);
+    const left =
+      Math.min(10, expiresIn) * 1000 - Math.max(0, Date.now() - started);
+    if (left <= 0) {
+      stop(disconnected);
+      return false;
+    }
+    timeout = setTimeout(() => stop(disconnected), left);
+    return true;
   }
 
   async function poll(active: Ticket) {
@@ -147,9 +156,10 @@ export function startSharing({
     const round = cycle;
     const { share_id } = active;
     try {
+      let started = Date.now();
       let reply = await send<Reply>("mcp/poll", "POST", { share_id, stamp });
-      if (ended || round !== cycle) return;
-      heartbeat();
+      if (ended || round !== cycle || !heartbeat(started, reply.expires_in))
+        return;
       if (reply.status === "pending" && reply.ops) {
         let reason: string | undefined;
         let scene = before;
@@ -164,6 +174,7 @@ export function startSharing({
             : "conflict";
         }
         if (ended || round !== cycle) return;
+        started = Date.now();
         reply = await send<Reply>("mcp/render", "POST", {
           share_id,
           stamp,
@@ -175,8 +186,14 @@ export function startSharing({
           reason,
           omitted: scope.omitted,
         });
-        if (ended || round !== cycle) return;
-        heartbeat();
+        if (ended || round !== cycle || !heartbeat(started, reply.expires_in))
+          return;
+      }
+      // The bridge keeps a submitted proposal available for approval after
+      // disconnect, but revokes its bearer token and will not accept new drafts.
+      if (reply.agent_disconnected) {
+        active = { ...active, token: "" };
+        ticket = active;
       }
       update({ ticket: active, reply });
       if (
@@ -205,21 +222,23 @@ export function startSharing({
 
   async function discard() {
     if (ended || discarding || !ticket || !submitted) return;
+    if (!ticket.token)
+      return stop("提案を破棄しました。再調整にはもう一度共有してください。");
     discarding = true;
     cycle++;
     clearTimeout(next);
     update({ ticket, discarding: true });
     try {
-      await send("mcp/discard", "POST", {
+      const started = Date.now();
+      const reply = await send<Reply>("mcp/discard", "POST", {
         share_id: ticket.share_id,
         stamp,
         proposal_id: submitted,
       });
-      if (ended) return;
+      if (ended || !heartbeat(started, reply.expires_in)) return;
       clearProposal();
       discarding = false;
-      update({ ticket });
-      heartbeat();
+      update({ ticket, reply });
       void poll(ticket);
     } catch {
       stop(disconnected);
@@ -238,7 +257,8 @@ export function startSharing({
       context,
     } = version;
     update({});
-    heartbeat();
+    const started = Date.now();
+    heartbeat(started);
     try {
       const issued = await send<Ticket>("mcp/share", "POST", {
         context: {
@@ -258,8 +278,8 @@ export function startSharing({
       });
       if (ended) return revoke(issued);
       ticket = issued;
+      if (!heartbeat(started, ticket.expires_in)) return;
       update({ ticket });
-      heartbeat();
       void poll(ticket);
     } catch {
       stop("共有できません。設定と図の版を確認してください。");

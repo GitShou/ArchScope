@@ -124,6 +124,24 @@ test("a cancelled preview cannot report a late layout into manual editing", asyn
   assert.deepEqual(s.drafts, []);
 });
 
+test("disconnect preserves a submission for approval but retires the key and ends the share on discard", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const replies = [submitted, { ...submitted, agent_disconnected: true }];
+  const s = session(t, { "mcp/poll": () => replies.shift() });
+  await flush();
+  assert.equal(s.states.at(-1).ticket.token, ticket.token);
+  t.mock.timers.tick(1200);
+  await flush();
+  assert.equal(s.states.at(-1).ticket.token, "");
+  assert.ok(s.states.at(-1).reply.agent_disconnected);
+  assert.equal(s.drafts.length, 1);
+  assert.equal(s.drafts[0][1].proposal_id, "p");
+  await s.discard();
+  assert.equal(s.states.at(-1), undefined);
+  assert.deepEqual(s.drafts.at(-1), [[]]);
+  assert.deepEqual(s.calls.slice(3), [["mcp/revoke", { share_id: "current" }]]);
+});
+
 test("a hung discard releases the lock on cancel and clears the submitted draft exactly once", async (t) => {
   const late = Promise.withResolvers();
   const s = session(t, {
@@ -175,6 +193,23 @@ test("a lost heartbeat ends sharing without trusting a late poll", async (t) => 
   late.resolve(submitted);
   await flush();
   assert.deepEqual(s.drafts, []);
+});
+
+test("a slow poll never extends the heartbeat or the server's remaining lifetime", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  for (const expires_in of [600, 3]) {
+    const late = Promise.withResolvers();
+    const s = session(t, { "mcp/poll": () => late.promise });
+    await flush();
+    t.mock.timers.tick(Math.min(10, expires_in) * 1000 - 500);
+    late.resolve({ ...submitted, expires_in });
+    await flush();
+    assert.equal(s.drafts.length, 1);
+    t.mock.timers.tick(500);
+    assert.equal(s.states.at(-1), undefined);
+    assert.deepEqual(s.drafts.at(-1), [[]]);
+    assert.deepEqual(s.calls.at(-1), ["mcp/revoke", { share_id: "current" }]);
+  }
 });
 
 test("only the same proposal and operations may reuse a measured layout", async (t) => {

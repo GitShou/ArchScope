@@ -3,7 +3,7 @@ import { applyEdits, isMuted, type Edit } from "./editModel";
 import { combine, links } from "./relations";
 import { detail, sharedDetail } from "./levels";
 import { physicalView } from "./physical";
-import { visible, overview } from "./views";
+import { visible, matching, aggregateOverview } from "./views";
 import {
   selectionMatcher,
   noFilter,
@@ -78,9 +78,10 @@ export function prepareView(g: Graph | undefined, options: ViewOptions) {
   const hidden = new Set(edit.hidden);
   const physical = diagram && !sharedLinks && depth === 3 && mode <= 1;
   const placement =
-    physical && !filtering && source
+    physical && source
       ? {
           ...source,
+          omitEmptyNetworks: filtering,
           nodes: Object.fromEntries(
             Object.entries(source.nodes).filter(([id]) => !hidden.has(id)),
           ),
@@ -98,6 +99,15 @@ export function prepareView(g: Graph | undefined, options: ViewOptions) {
       diagram ? mode : 0,
       selection,
     );
+  const directSearch = !!(
+    filter.ids.length ||
+    filter.types.length ||
+    filter.query.trim()
+  );
+  // Match after folding manual groups, including explicitly searched settings,
+  // but keep physical routes separate from configuration references.
+  if (placement && initialView && directSearch)
+    initialView.nodes = visible(placement, [], mode, selection).nodes;
   const filterFolded =
     filter.excludedServices?.length &&
     edit.groups?.some((group) => group.closed)
@@ -133,17 +143,21 @@ export function prepareView(g: Graph | undefined, options: ViewOptions) {
             : edited.nodes,
         )
       : [];
-  // The physical projection already chose its components before applying manual edits.
-  const reduced =
+  // Match original IDs and names before aggregating, then render at the
+  // selected detail level. The same projection feeds the canvas and exports.
+  const matched =
     edited && diagram
-      ? placement || filtering
-        ? { ...edited, members: {} as Record<string, string[]> }
-        : sharedLinks
-          ? sharedDetail(edited, depth)
-          : detail(edited, depth)
+      ? matching(edited, filter.query, nearby, matchesSelection)
       : undefined;
+  const reduced =
+    matched &&
+    (placement
+      ? { ...matched, members: {} as Record<string, string[]> }
+      : sharedLinks
+        ? sharedDetail(matched, depth)
+        : detail(matched, depth, directSearch));
   const filtered = reduced
-    ? overview(reduced, filter.query, nearby, matchesSelection)
+    ? aggregateOverview(reduced)
     : edited && {
         ...edited,
         summary: false,
@@ -154,20 +168,8 @@ export function prepareView(g: Graph | undefined, options: ViewOptions) {
   const nodes = Object.values(subset?.nodes || {});
   const lines = filtered?.lines || [];
 
-  let members = reduced?.members;
-  if (filtered?.summary && "members" in filtered && filtered.members) {
-    // A large overview may itself have aggregated level-one cards.
-    const inner = reduced?.members;
-    members =
-      inner && Object.keys(inner).length
-        ? Object.fromEntries(
-            Object.entries(filtered.members).map(([key, ids]) => [
-              key,
-              ids.flatMap((id) => inner[id] ?? [id]),
-            ]),
-          )
-        : filtered.members;
-  }
+  const members =
+    filtered && "members" in filtered ? filtered.members : undefined;
   return {
     repoNodes,
     filtering,

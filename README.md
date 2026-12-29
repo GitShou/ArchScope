@@ -8,7 +8,7 @@ ArchScope は CloudFormation、Terraform、アプリケーションのコード�
 
 ## Windows ですぐに使う
 
-[ポータブル版 0.1.3 をダウンロード](releases/windows/ArchScope-Portable-0.1.3-win-x64.zip) · [SHA-256](releases/windows/SHA256SUMS.txt) · [起動・更新手順](docs/13-distribution.md)
+[ポータブル版 0.1.4 をダウンロード](releases/windows/ArchScope-Portable-0.1.4-win-x64.zip) · [SHA-256](releases/windows/SHA256SUMS.txt) · [起動・更新手順](docs/13-distribution.md)
 
 Windows x64 では ZIP を右クリックして **「すべて展開」** を選び、展開先の `ArchScope` フォルダーで **`ArchScope.exe`** をダブルクリックします。ブラウザーが開きます。インストールや管理者権限は不要です。
 
@@ -253,13 +253,19 @@ roots:
 
 Lv.3 は両方の図で AWS 部分の表示粒度が共通です。例えば ALB から EC2 への転送先を特定できた場合は、リスナーとターゲットグループを経由する経路を一本の矢印で示します。矢印は解析で把握した関係を示し、実際の通信や到達性は保証しません。
 
-EC2 などを選ぶと、関連付けを特定できた SG などを「配置・関連設定」から Lv.4 で開けます。検索中や絞り込み中は全階層が対象です。条件をすべて解除すると元の詳細度に戻ります。[画面設計](docs/04-screen-design.md)・[検証記録](docs/10-benchmarks.md#physical-cfn-checks)も参照してください。
+EC2 などを選ぶと、関連付けを特定できた SG などを「配置・関連設定」から Lv.4 で開けます。絞り込んでも詳細度は変わりません。Lv.3 では配置と主要経路を保ち、VPC やサブネットも名前で指定できます。[画面設計](docs/04-screen-design.md)・[検証記録](docs/10-benchmarks.md#physical-cfn-checks)も参照してください。
+
+### 解析履歴の番号
+
+「解析履歴」の番号は、既存分も含めてプロジェクトごとに #1 から始まります。別のプロジェクトを解析しても番号は飛びません。部分結果も1回と数えます。CLI や API で使う[内部 ID](docs/15-ci.md)は変わりません。
 
 ### 構成図とリソース一覧の絞り込み
 
 構成図とリソース一覧では、それぞれの「絞り込み」で条件を選べます。「リソース種別」と「リソース名」は選んだ候補を表示し、未選択ならその欄で絞りません。「サービス」は初期状態ですべて表示し、例えば `S3` のチェックを外すと S3 の各種リソースをまとめて除外します。
 
 「候補を検索」で絞った後の「全選択」「全解除」は、「さらに表示」の先も含む一致全件に適用します。検索に一致しない候補のチェックは変わりません。サービスをすべて外すと表示は0件になります。「すべて解除」で、開いているタブの選択・除外・検索語をリセットできます。リポジトリとスタックは維持します。
+
+図の種類・詳細度・スタックを変えても、検索語、リソース種別、名前、サービスの除外は残ります。切り替え先で0件になる場合は、元の図に戻すか条件を解除してください。表示対象が250件を超えると集約されます。
 
 構成図で「直接の接続先も表示」をオンにすると、直接つながる依存元・依存先も表示します。除外したサービスは表示しません。
 
@@ -317,7 +323,7 @@ uv run --frozen archscope-web --repo "$env:TEMP\archscope-md-demo" --port 8774
 uv build --wheel --out-dir diagram-output/wheel
 uv export --frozen --no-dev --no-emit-project --output-file diagram-output/wheel/deps.txt
 uv venv --python 3.12 .venv-check
-uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.3-py3-none-any.whl
+uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.4-py3-none-any.whl
 uv pip check --python .venv-check/Scripts/python.exe
 ```
 

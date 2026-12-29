@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { createContext, useContext, useCallback, useState } from "react";
 
 // Only small, session-local display values belong here. Never cache a graph,
 // a draft, a share ticket or authorization when leaving the workspace.
@@ -53,6 +53,19 @@ export function useSourceCursor(view: string | undefined, run: number) {
     [key],
   );
   return { cursor: entries.get(key) ?? emptySource, change };
+}
+
+// /runs returns the entire current project, newest first. DB IDs stay in
+// selectors and requests. Never show a cross-project ID as a history number.
+export function projectRunLabels(runs: readonly { id: number }[]) {
+  const labels = new Map(
+    runs.map(({ id }, i) => [id, "#" + (runs.length - i)]),
+  );
+  return (id: number) => labels.get(id) ?? "番号未取得";
+}
+export const RunLabels = createContext(projectRunLabels([]));
+export function useRunLabel() {
+  return useContext(RunLabels);
 }
 
 export function selectRun(runs: { id: number }[], preferred?: number) {

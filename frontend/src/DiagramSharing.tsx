@@ -12,7 +12,7 @@ import {
   type Receive,
 } from "./diagramSession";
 
-export type SharePhase = "opening" | "active" | "discarding";
+export type SharePhase = "opening" | "active" | "discarding" | "review";
 type Props = {
   before: Scene;
   version: DiagramVersion;
@@ -101,6 +101,7 @@ export function DiagramSharing({
   const tooMany = nodes.length > 200 || edges.length > 1000;
   const ticket = sharing?.ticket;
   const connection = sharing?.reply;
+  const reviewOnly = connection?.agent_disconnected;
 
   useEffect(() => {
     function stop() {
@@ -133,7 +134,9 @@ export function DiagramSharing({
               ? "opening"
               : state.discarding
                 ? "discarding"
-                : "active",
+                : state.reply?.agent_disconnected
+                  ? "review"
+                  : "active",
         );
       },
     });
@@ -175,17 +178,20 @@ export function DiagramSharing({
               ? "共有を準備しています"
               : sharing.discarding
                 ? "提案を破棄しています"
-                : submitted
-                  ? "提案を受信しました"
-                  : connection?.status === "ready"
-                    ? "配置の計測を返しました"
-                    : "共有中"}
+                : reviewOnly
+                  ? "エージェントは切断済みです。受信した提案を保存するか、破棄して再度共有してください。"
+                  : submitted
+                    ? "提案を受信しました"
+                    : connection?.status === "ready"
+                      ? "配置の計測を返しました"
+                      : "共有中"}
             {ticket &&
+              !sharing.discarding &&
               " ・ 残り " +
                 (connection?.expires_in ?? ticket.expires_in) +
                 " 秒"}
           </p>
-          {ticket && (
+          {ticket?.token && (
             <details>
               <summary>接続情報</summary>
               <p>
@@ -229,14 +235,16 @@ export function DiagramSharing({
                 disabled={sharing.discarding}
                 onClick={() => active.current?.discard()}
               >
-                破棄して再調整
+                {reviewOnly ? "提案を破棄して終了" : "破棄して再調整"}
               </button>
             )}
-            <button onClick={() => active.current?.stop()}>共有を解除</button>
+            {!reviewOnly && (
+              <button onClick={() => active.current?.stop()}>共有を解除</button>
+            )}
           </div>
         </>
       )}
-      {message && <p role="status">{message}</p>}
+      {message && !reviewOnly && <p role="status">{message}</p>}
     </fieldset>
   );
 }

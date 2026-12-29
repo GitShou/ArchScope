@@ -160,11 +160,13 @@ def test_propose_adjust_submit_apply_and_restore(project):
     rendered = call("get_preview", final)
     assert rendered["nodes"][0]["x"] == 28 and rendered["crossings"] == 1
     assert call("submit_proposal", final)["status"] == "submitted"
+    assert not ui.post(MCP + "poll", json=poll).json().get("agent_disconnected")
     call("disconnect")
     call("get_view", status=403)
     call("get_view", credentials={**headers, "X-Archscope-Client": "Y" * 43}, status=403)
     proposal = ui.post(MCP + "poll", json=poll).raise_for_status().json()
     assert proposal["status"] == "submitted"
+    assert proposal["agent_disconnected"] is True
     assert proposal["ops"] == [{"kind": "move", "ids": [A], "dx": 8, "dy": 0}]
     with closing(sqlite3.connect(db)) as c:
         assert not c.execute("SELECT * FROM diagrams").fetchall()

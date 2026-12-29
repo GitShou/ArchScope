@@ -176,9 +176,12 @@ def register(app, start, *, journal: Journal, analysis_lock, inventory) -> None:
             # Owned by a worker in another process.
             continue
         state = {**prior.public(), "restored": True}
+        retry = None
         if prior.status == "cancelled":
-            state["resumable"] = journal.resumable(prior)
-        entries[prior.job] = (state, prior, None)
+            if prior.mode and prior.registration and not prior.run:
+                retry = Options(mode=prior.mode)
+            state["resumable"] = retry is not None
+        entries[prior.job] = (state, retry, None, prior.registration)
 
     def sizes():
         return {
@@ -210,11 +213,22 @@ def register(app, start, *, journal: Journal, analysis_lock, inventory) -> None:
 
     @app.get("/api/jobs/log")
     def log():
-        return {"events": [event.public() for event in journal.history()]}
+        events = []
+        for event in journal.history():
+            item = event.public()
+            entry = entries.get(event.job)
+            if event.status == "running" and entry and entry[2]:
+                # The journal is written only on start and finish. Never expose
+                # the live action name in a downloadable diagnostics report.
+                item["stage"] = stage_name(entry[2].stage)
+            events.append(item)
+        return {"events": events}
 
     @app.post("/api/jobs", status_code=202)
     def submit(options: Options | None = None):
-        opts = options or Options()
+        return enqueue(options or Options())
+
+    def enqueue(opts, expected_registration=None):
         work, progress, release = start(opts)
         progress.facts = facts
         progress.syntax = syntax
@@ -235,6 +249,8 @@ def register(app, start, *, journal: Journal, analysis_lock, inventory) -> None:
                 retry.mode
                 if retry and not retry.cfn_inputs and retry.mode in ("local", "offline")
                 else None,
+                resumable=retry is not None,
+                expected_registration=expected_registration,
             )
         except BaseException as exc:
             held.close()
@@ -242,7 +258,7 @@ def register(app, start, *, journal: Journal, analysis_lock, inventory) -> None:
             if isinstance(exc, (OSError, sqlite3.Error)):
                 raise HTTPException(503, "ジョブ記録を保存できませんでした") from exc
             raise
-        entries[key] = (state, retry, progress)
+        entries[key] = (state, retry, progress, first.registration)
         if len(entries) > MAX_EVENTS:
             entries.pop(next(iter(entries)))
 
@@ -343,10 +359,12 @@ def register(app, start, *, journal: Journal, analysis_lock, inventory) -> None:
         entry = entries.get(key)
         if entry is None:
             raise HTTPException(404)
-        state, _, progress = entry
+        state, _, progress, registration = entry
         result = state.copy()
         if result["status"] == "running":
             result.update(progress.snapshot(True))
+        elif result.get("resumable"):
+            result["resumable"] = journal.matches_registration(registration)
         return result
 
     @app.post("/api/jobs/{key}/cancel")
@@ -355,7 +373,7 @@ def register(app, start, *, journal: Journal, analysis_lock, inventory) -> None:
         entry = entries.get(key)
         if entry is None:
             raise HTTPException(404)
-        state, _, progress = entry
+        state, _, progress, _ = entry
         if state["status"] == "running":
             progress.cancel.set()
         return inspect(key)
@@ -365,11 +383,8 @@ def register(app, start, *, journal: Journal, analysis_lock, inventory) -> None:
         entry = entries.get(key)
         if entry is None or entry[0]["status"] != "cancelled":
             raise HTTPException(409, "中断済みのジョブを選択してください")
-        state, opts, _ = entry
-        if not state.get("resumable"):
+        state, opts, _, registration = entry
+        if not state.get("resumable") or not opts or not registration:
             raise HTTPException(409, "実行条件を確認して再実行してください")
-        if state.get("restored"):
-            if not journal.resumable(opts):
-                raise HTTPException(409, "プロジェクトの変更後は再解析してください")
-            opts = Options(mode=opts.mode)
-        return submit(opts)
+        # Recheck inside the journal transaction, even if the UI saw a match.
+        return enqueue(opts, expected_registration=registration)

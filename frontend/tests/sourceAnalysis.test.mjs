@@ -98,7 +98,7 @@ test("file support includes parser failures but excludes exclusions and reports 
     "うち接続検出なし 3 件",
     "構文エラー",
     "bad.ts",
-    "前回（#7）",
+    "前回（番号未取得）",
     "今回未検出",
     "削除されたとは限りません",
     "Orders → PostgreSQL",

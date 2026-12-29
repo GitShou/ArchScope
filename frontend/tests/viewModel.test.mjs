@@ -212,6 +212,62 @@ test("physical projection, filters, user edits, and list keep their scopes", () 
   assert.equal(list.lines[0].kind, "TRAFFIC");
 });
 
+test("filters retain the selected projection and never expand a logical view into a large overview", () => {
+  const nodes = Object.fromEntries(
+    Array.from({ length: 251 }, (_, i) => [
+      "policy" + i,
+      item("policy" + i, "AWS::S3::BucketPolicy"),
+    ]),
+  );
+  const full = { ...graph, nodes: { ...graph.nodes, ...nodes } };
+  const render = (depth, filter, mode = 1) =>
+    prepareView(full, {
+      ...options,
+      depth,
+      mode,
+      filter: { ...empty, ...filter },
+    });
+  const withoutIam = { excludedServices: ["IAM"] };
+  const grouped = prepareView(full, {
+    ...options,
+    depth: 3,
+    filter: { ...empty, ids: ["manual"] },
+    edit: {
+      ...edit,
+      groups: [
+        {
+          id: "manual",
+          name: "settings",
+          closed: true,
+          members: ["c", "policy1"],
+        },
+      ],
+    },
+  });
+  assert.equal(grouped.nodes[0].logical_id, "settings (2)");
+  assert.deepEqual(
+    render(2, { ids: ["a", "c"] }).nodes.map((n) => n.id),
+    ["a", "c"],
+  );
+  const physical = render(3, withoutIam);
+  assert.ok(physical.placement);
+  assert.equal(physical.filtered.summary, false);
+  assert.deepEqual(
+    physical.nodes.map((n) => n.id),
+    ["a", "b"],
+  );
+  assert.equal(render(2, withoutIam).filtered.summary, false);
+  assert.equal(render(4, withoutIam).filtered.summary, true);
+  const filtered = render(1, { query: "function" });
+  assert.deepEqual(Object.values(filtered.members), [["a"]]);
+  assert.equal(filtered.nodes[0].type, "Summary::Lambda::処理");
+  assert.equal(render(3, { ids: ["a"] }, 2).nodes.length, 0);
+  assert.deepEqual(
+    render(3, { ids: ["a"] }).nodes.map((n) => n.id),
+    ["a"],
+  );
+});
+
 test("navigation keeps a compatible view or chooses one that displays the resource", () => {
   const network = { ...options, mode: 2 };
   assert.equal(destination(graph, "a", network, read).mode, 0);

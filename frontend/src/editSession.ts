@@ -23,9 +23,9 @@ export function useEditSession(
 ) {
   const memory = useRef(new Map<string, Edit>());
   const projects = useRef(new Map<string, ProjectStore>());
+  const unsaved = useRef(new Map<string, Edit>());
   const [view, setView] = useState<View>();
   const active = useRef<View | undefined>(undefined);
-  const [error, warn] = useState("");
   const [, changed] = useReducer((n: number) => n + 1, 0);
   const [revision, reload] = useReducer((n: number) => n + 1, 0);
   const online = server && embedded === undefined;
@@ -51,7 +51,6 @@ export function useEditSession(
   useEffect(() => {
     let alive = true;
     active.current = undefined;
-    warn("");
     const project = online ? acquire(scope) : undefined;
     async function load() {
       let browser: View["browser"];
@@ -62,14 +61,14 @@ export function useEditSession(
         edit = project.edit;
       } else if (embedded !== undefined) {
         edit = memory.current.get(scope) ?? embedded ?? clear;
+      } else if (unsaved.current.has(scope)) {
+        edit = unsaved.current.get(scope);
       } else {
         try {
           browser = openEditStore(scope);
           edit = browser.data;
         } catch {
-          warn(
-            "保存済みの編集を読み込めません。元のデータを保護するため、変更は保存されません。",
-          );
+          // Keep the unedited diagram visible, without a writer.
         }
       }
       const current = {
@@ -100,16 +99,22 @@ export function useEditSession(
   const current =
     view?.scope === scope && !!view.project === online ? view : undefined;
   const project = current?.project;
-  const state = project?.state;
+  const browserOnly = current && !project && embedded === undefined;
+  const state =
+    browserOnly && !current.browser
+      ? unsaved.current.has(scope)
+        ? "write_failed"
+        : "read_only"
+      : project?.state;
   const loading = !current;
   const available =
     !!current && state !== "load_failed" && state !== "legacy_failed";
-  const ready = available && state !== "write_failed";
+  const ready = available && state !== "write_failed" && state !== "read_only";
   const data = current?.steps[current.index] ?? clear;
   const pending = [...projects.current.values()].filter(
     (p) => p.state === "write_failed" || p.state === "saving",
   );
-  const dirty = pending.length > 0;
+  const dirty = pending.length > 0 || unsaved.current.size > 0;
   useEffect(() => {
     if (!dirty) return;
     function preventLoss(e: BeforeUnloadEvent) {
@@ -131,33 +136,34 @@ export function useEditSession(
       return;
     const next = { ...current, ...history };
     const edit = next.steps[next.index];
-    active.current = next;
-    setView(next);
     if (project) void project.save(edit);
     else if (embedded !== undefined) memory.current.set(scope, edit);
     else if (current.browser) {
       try {
         current.browser.save(edit);
-        warn("");
       } catch {
-        warn("ブラウザーに保存できません。");
+        unsaved.current.set(scope, edit);
+        next.browser = undefined;
       }
     }
+    active.current = next;
+    setView(next);
   }
   function retry() {
     if (
-      !project ||
-      (state !== "load_failed" &&
-        state !== "legacy_failed" &&
-        state !== "write_failed")
+      state !== "load_failed" &&
+      state !== "legacy_failed" &&
+      state !== "read_only" &&
+      state !== "write_failed"
     )
       return;
     if (
       state === "write_failed" &&
-      !window.confirm("未保存の変更を破棄してサーバーから読み直しますか？")
+      !window.confirm("未保存の変更を破棄して保存済みの編集を読み直しますか？")
     )
       return;
-    projects.current.delete(scope);
+    if (project) projects.current.delete(scope);
+    else unsaved.current.delete(scope);
     active.current = undefined;
     setView(undefined);
     reload();
@@ -178,6 +184,7 @@ export function useEditSession(
     if (key === scope) return available ? data : undefined;
     if (initial !== undefined)
       return memory.current.get(key) ?? initial ?? clear;
+    if (unsaved.current.has(key)) return unsaved.current.get(key);
     try {
       return openEditStore(key).data ?? clear;
     } catch {
@@ -189,15 +196,14 @@ export function useEditSession(
     ready,
     loading,
     available,
-    error,
     state,
     read,
     retry,
     skipLegacy: project?.skipLegacy,
     legacy: project?.legacy,
-    failedElsewhere: pending.some(
-      (p) => p !== project && p.state === "write_failed",
-    ),
+    failedElsewhere:
+      [...unsaved.current.keys()].some((key) => key !== scope) ||
+      pending.some((p) => p !== project && p.state === "write_failed"),
     prepare: (key: string) => (online ? acquire(key).loaded : undefined),
     canUndo: ready && !!current?.index,
     canRedo: ready && !!current && current.index + 1 < current.steps.length,

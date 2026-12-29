@@ -117,8 +117,9 @@ def test_review_conflict_is_atomic_repeatable_and_local(client, monkeypatch):
     assert result["investigation"]["conflicts"] == 1
     path = "/api/runs/1/review/"
     for i in range(2):
-        assert client.put(path + str(i), json={"decision": "approved"}).is_success
+        response = client.put(path + str(i) + "?include_graph=true", json={"decision": "approved"})
         after = read()
+        assert response.json() == after
         assert after["inferred"][i]["decision"] == "approved"
         assert after["inferred"][1 - i]["decision"] == "rejected"
         assert after["investigation"]["conflicts"] == 0
@@ -126,7 +127,8 @@ def test_review_conflict_is_atomic_repeatable_and_local(client, monkeypatch):
         assert after["edges"] == result["edges"]
     assert client.post("/api/runs", json=run).is_success
     assert read(2)["inferred"][1]["decision"] == "approved"
-    assert client.put(path + "1", json={"decision": "pending"}).is_success
+    pending = {"decision": "pending"}
+    assert client.put(path + "1", json=pending).json() == pending
     assert read()["investigation"]["conflicts"] == 1
 
 

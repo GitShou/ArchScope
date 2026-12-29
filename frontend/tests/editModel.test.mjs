@@ -96,6 +96,41 @@ test("invalid or unreadable browser data cannot be overwritten", () => {
   );
 });
 
+test("browser edits reject a stale save after another tab writes or deletes the diagram", () => {
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, data) => values.set(key, data),
+  };
+  const tab = openEditStore("scope", storage);
+  const stale = openEditStore("scope", storage);
+  tab.save(initial);
+  const edited = { ...initial, hidden: ["b"] };
+  tab.save(edited);
+  assert.throws(() => stale.save(initial));
+  assert.deepEqual(openEditStore("scope", storage).data.hidden, ["b"]);
+  values.delete("scope");
+  assert.throws(() => tab.save(initial));
+  assert.equal(values.size, 0);
+});
+
+test("a failed browser write does not advance the stored version", () => {
+  let current = null;
+  let blocked = true;
+  const tab = openEditStore("scope", {
+    getItem: () => current,
+    setItem: (_, data) => {
+      if (blocked) throw Error("quota");
+      current = data;
+    },
+  });
+  assert.throws(() => tab.save(initial), /quota/);
+  assert.equal(current, null);
+  blocked = false;
+  tab.save(initial);
+  assert.deepEqual(restoreStored(current), restore(serialize(initial)));
+});
+
 test("free-form names round-trip without allowing reserved object keys", () => {
   const values = new Map();
   const storage = {

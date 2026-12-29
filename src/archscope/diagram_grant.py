@@ -213,6 +213,7 @@ class Grant:
         return {
             "status": self.status,
             "expires_in": int(self.deadline - self.last_poll),
+            **({"agent_disconnected": True} if not self.token else {}),
             **({"proposal_id": self.proposal, "ops": self.ops} if self.proposal else {}),
         }
 

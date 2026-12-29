@@ -1,3 +1,4 @@
+import { useRunLabel } from "./runNavigation";
 import { useEffect, useMemo, useState } from "react";
 import type { DiagramVersion } from "./DiagramWorkspace";
 import { commitDiagram } from "./diagramCommit";
@@ -198,6 +199,7 @@ export function NamedDiagrams({
   const [ack, confirm] = useState(false);
   const { run_id, diagram, mode, repository, instances, view_key, roles } =
     version;
+  const runLabel = useRunLabel();
   const base = "diagrams/" + run_id;
   const query = new URLSearchParams({
     mode: String(mode),
@@ -396,7 +398,7 @@ export function NamedDiagrams({
                     key={d.run_id + "/" + d.diagram}
                     value={d.run_id + "/" + d.diagram}
                   >
-                    解析 #{d.run_id} ・ {d.name}
+                    解析 {runLabel(d.run_id)} ・ {d.name}
                   </option>
                 ))}
               </select>
@@ -456,11 +458,11 @@ export function NamedDiagrams({
       {draft && (
         <>
           <p>
-            複製元　解析 #{draft.copy.source.run_id} ・ {draft.from} v
+            複製元　解析 {runLabel(draft.copy.source.run_id)} ・ {draft.from} v
             {draft.copy.source.revision}
           </p>
           <strong>
-            作成先　解析 #{run_id} ・ {draft.data.name}
+            作成先　解析 {runLabel(run_id)} ・ {draft.data.name}
           </strong>
           <p>確認中の図は未保存です。複製元は変わりません。</p>
           <DiagramReview changes={draft.data.changes} label={label} />

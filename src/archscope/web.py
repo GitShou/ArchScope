@@ -702,7 +702,7 @@ def create_app(
         return stack_inputs(target, root["fields"], stack_limit(target))
 
     @app.put("/api/runs/{run_id}/review/{index}")
-    def review(run_id: int, index: int, body: Review):
+    def review(run_id: int, index: int, body: Review, include_graph: bool = False):
         items = read_graph(run_id).get("inferred", [])
         if not 0 <= index < len(items):
             raise HTTPException(404, "推定結果が見つかりません")
@@ -727,7 +727,8 @@ def create_app(
                 conn.execute(
                     "INSERT OR REPLACE INTO reviews VALUES (?,?,?)", (scope, digest, body.decision)
                 )
-        return body
+        # Send the committed decisions, including all conflict peers, in one response.
+        return read(run_id) if include_graph else body
 
     @app.put("/api/runs/{run_id}/annotation")
     def annotate(run_id: int, edit: Annotation):

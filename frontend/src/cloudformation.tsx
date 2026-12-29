@@ -36,7 +36,7 @@ export function Parameters({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [list, set] = useState<Inputs>(initial);
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState("");
   const [reset, resetForm] = useState(0);
   const [additional, add] = useState<Schema>({});
   const templates = {
@@ -69,7 +69,7 @@ export function Parameters({
           機密情報は入力しないでください。指定はページ内で保持し、解決されたリソース名や設定は履歴に残ります。
         </p>
         <StackImport
-          key={reset}
+          key={runId + "-" + reset}
           pending={setPending}
           schema={templates}
           runId={runId}
@@ -225,15 +225,14 @@ export function Parameters({
           onClick={() => {
             set({});
             add({});
-            setPending(false);
+            setPending("");
+            filter("");
             resetForm(reset + 1);
           }}
         >
           指定をリセット
         </button>
-        {pending && (
-          <small role="status">取得内容を反映するか取り消してください。</small>
-        )}
+        {pending && <small role="status">{pending}</small>}
         {invalid && (
           <small role="alert">
             アカウントは12桁、スタック名は英字始まりの英数字とハイフン、パラメータは200件以内です。
@@ -241,7 +240,7 @@ export function Parameters({
         )}
         <button
           className="primary"
-          disabled={invalid || pending}
+          disabled={invalid || !!pending}
           onClick={() => apply(list)}
         >
           ローカル再解析

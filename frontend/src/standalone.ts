@@ -275,7 +275,7 @@ export function renderHtml(snapshot: Snapshot, script: string, css: string) {
 <script id="archscope-viewer">${script}</script></body></html>`;
 }
 
-export async function downloadHtml(snapshot: Snapshot) {
+export async function downloadHtml(snapshot: Snapshot, signal?: AbortSignal) {
   const viewer = document.getElementById("archscope-viewer");
   const [script, css] = viewer
     ? [
@@ -285,6 +285,7 @@ export async function downloadHtml(snapshot: Snapshot) {
     : await Promise.all(
         ["/app.js", "/app.css"].map(async (path) => {
           const r = await fetch(path, {
+            signal,
             mode: "same-origin",
             redirect: "error",
           });
@@ -292,6 +293,7 @@ export async function downloadHtml(snapshot: Snapshot) {
           return r.text();
         }),
       );
+  if (signal?.aborted) return;
   const url = URL.createObjectURL(
     new Blob([renderHtml(snapshot, script, css)], {
       type: "text/html;charset=utf-8",

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Graph, Link } from "./model";
 import { restore, serialize } from "./editsFile";
 import { useEditSession } from "./editSession";
@@ -32,6 +32,13 @@ export function useEdits(
   const session = useEditSession(scope, embedded, server);
   const { data, update, move, ready, state } = session;
   const [fileError, report] = useState(false);
+  const fileRequest = useRef(0);
+  useEffect(() => {
+    report(false);
+    return () => {
+      fileRequest.current++;
+    };
+  }, [scope, data, ready]);
   const activePins =
     depth === "4" ? data.pins : data.levels?.[depth] || clear.pins;
   function savePins(pins: Record<string, Pos>) {
@@ -41,6 +48,7 @@ export function useEdits(
   }
   const groups = data.groups || [];
   const failed =
+    state === "read_only" ||
     state === "write_failed" ||
     state === "load_failed" ||
     state === "legacy_failed";
@@ -53,6 +61,8 @@ export function useEdits(
       )}
       {state === "load_failed" &&
         "編集を読み込めません。保存済みの内容を保護するため編集を停止しました。"}
+      {state === "read_only" &&
+        "このブラウザーの編集を読み込めません。元のデータを保護するため、編集前の図を読み取り専用で表示しています。"}
       {state === "legacy_failed" && (
         <>
           このブラウザーの編集を読み込めません。元のデータはそのまま残り、次の変更からサーバーに保存されます。
@@ -135,7 +145,6 @@ export function useEdits(
             </p>
           )}
           {state === "saving" && <p role="status">編集を保存中…</p>}
-          {session.error && <p role="alert">{session.error}</p>}
           <button disabled={!session.canUndo} onClick={() => move(-1)}>
             元に戻す
           </button>
@@ -194,12 +203,14 @@ export function useEdits(
                   const file = e.target.files?.[0];
                   e.target.value = "";
                   if (!file) return;
+                  const request = ++fileRequest.current;
+                  report(false);
                   try {
                     if (file.size > 2000000) throw Error();
-                    update(restore(await file.text()));
-                    report(false);
+                    const raw = await file.text();
+                    if (request === fileRequest.current) update(restore(raw));
                   } catch {
-                    report(true);
+                    if (request === fileRequest.current) report(true);
                   }
                 }}
               />

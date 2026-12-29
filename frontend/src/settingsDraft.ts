@@ -39,7 +39,63 @@ export function ordinaryRun({
   };
 }
 
-export type SettingsDraft = { revision: string; options: Options };
+type Rates = Pick<Options, "input_rate" | "output_rate">;
+export type ModelRates = Map<string, Rates>;
+export type SettingsDraft = {
+  revision: string;
+  options: Options;
+  rates: ModelRates;
+};
+
+// Keep the role in sync with Options.check and investigate.intent. Ordinary
+// runs never include the one-off investigation or instruction.
+export function autoModel(o: Options) {
+  if (o.ai && o.investigation) return "opus";
+  if (o.ai && /要約|分類|概要|summary/i.test(o.instruction)) return "haiku";
+  return "sonnet";
+}
+
+function priceKey(o: Options) {
+  if (o.provider === "openai")
+    return JSON.stringify([o.provider, o.openai_model]);
+  if (o.provider !== "bedrock") return "";
+  const model = o.auto_model ? o[autoModel(o)] : o.bedrock_model;
+  return JSON.stringify([o.provider, o.bedrock_region, model]);
+}
+
+const noRates = { input_rate: "", output_rate: "" };
+
+export function changeRates(
+  current: Options,
+  next: Options,
+  rates: ModelRates,
+) {
+  if (current.provider !== next.provider) {
+    rates.clear();
+    return { ...next, ...noRates };
+  }
+  const from = priceKey(current);
+  const to = priceKey(next);
+  if (from === to) return next;
+  const { input_rate, output_rate } = current;
+  if (input_rate || output_rate) rates.set(from, { input_rate, output_rate });
+  else rates.delete(from);
+  return {
+    ...next,
+    ...(rates.get(to) ?? noRates),
+    ...(current.bedrock_region !== next.bedrock_region
+      ? { switch_input_rate: "", switch_output_rate: "" }
+      : {}),
+  };
+}
+
+export function settingsForSave(o: Options, rates: ModelRates) {
+  if (o.provider !== "bedrock" || !o.auto_model || autoModel(o) === "sonnet")
+    return o;
+  const normal = priceKey({ ...o, ai: false });
+  if (normal === priceKey(o)) return o;
+  return { ...o, ...(rates.get(normal) ?? noRates) };
+}
 
 export function currentDraft(defaults: Defaults, draft?: SettingsDraft) {
   return defaults.settings_revision &&

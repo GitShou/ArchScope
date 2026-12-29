@@ -46,7 +46,7 @@ const stored = new Map(),
 const waiting = Promise.withResolvers(),
   allow = Promise.withResolvers();
 let held;
-async function intercept(route) {
+async function intercept(route, server_edits) {
   const request = route.request();
   const { origin: host, pathname, searchParams } = new URL(request.url());
   if (host !== origin) {
@@ -68,7 +68,7 @@ async function intercept(route) {
   const url = pathname.slice(home.length);
   if (url === "api/runs")
     return route.fulfill({
-      json: { view_key, repo: "demo", server_edits: true, runs },
+      json: { view_key, repo: "demo", server_edits, runs },
     });
   if (url === "api/jobs") return route.fulfill({ json: {} });
   if (/^api\/runs\/[12]$/.test(url)) return route.fulfill({ json: graph });
@@ -104,13 +104,13 @@ async function intercept(route) {
 const card = (page, id) => page.locator('.canvas g[aria-label="' + id + '"]');
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const tools = (page) => page.locator("details.edits > summary");
-async function screen(browser) {
+async function screen(browser, serverEdits = true) {
   const page = await browser.newPage({
     viewport: { width: 1440, height: 950 },
     serviceWorkers: "block",
   });
   page.setDefaultTimeout(6000);
-  await page.route("**/*", intercept);
+  await page.route("**/*", (route) => intercept(route, serverEdits));
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(origin + home);
   return page;
@@ -119,6 +119,70 @@ async function committed(page) {
   await page
     .getByText("編集を保存中…", { exact: true })
     .waitFor({ state: "detached" });
+}
+async function browserEdits(browser) {
+  const page = await screen(browser, false);
+  const kind = page.getByLabel("構成図の種類");
+  const one = card(page, "one");
+  const two = card(page, "two");
+  const key = (mode) =>
+    JSON.stringify(["archscope-layout-v1", view_key, mode, ""]);
+  const saved = JSON.stringify({
+    hidden: ["two"],
+    pins: {},
+    muted: [],
+    added: [],
+  });
+  await one.click();
+  await tools(page).click();
+  // Simulate another window saving a different edit after we opened our copy.
+  await page.evaluate(
+    ([key, value]) => localStorage.setItem(key, value),
+    [key(0), saved],
+  );
+  await button(page, "選択を非表示").click();
+  await button(page, "未保存の編集を保存").waitFor();
+  await one.waitFor({ state: "detached" });
+  assert.equal(
+    await page.evaluate((key) => localStorage.getItem(key), key(0)),
+    saved,
+  );
+  await kind.selectOption("1");
+  await page.getByText(/別の図に未保存の変更があります/).waitFor();
+  await one.waitFor();
+  await kind.selectOption("0");
+  await button(page, "未保存の編集を保存").waitFor();
+  await two.waitFor();
+  await one.waitFor({ state: "detached" });
+  page.once("dialog", (dialog) => dialog.accept());
+  await button(page, "編集を再読み込み").click();
+  await one.waitFor();
+  await two.waitFor({ state: "detached" });
+  await page.evaluate((key) => localStorage.setItem(key, "{"), key(1));
+  await kind.selectOption("1");
+  await page.getByText(/編集前の図を読み取り専用で表示しています/).waitFor();
+  await two.waitFor();
+  assert.equal(await tools(page).count(), 0);
+  await page.evaluate((key) => localStorage.removeItem(key), key(1));
+  await button(page, "編集を再読み込み").click();
+  await tools(page).click();
+  await page.getByText("編集内容の移行", { exact: true }).click();
+  await page.getByLabel("編集を読み込む").setInputFiles({
+    name: "broken.json",
+    mimeType: "application/json",
+    buffer: Buffer.from("{"),
+  });
+  const fileError = page.getByText(/編集ファイルの形式またはサイズ/);
+  await fileError.waitFor();
+  await kind.selectOption("0");
+  await two.waitFor({ state: "detached" });
+  await tools(page).click();
+  await page.getByText("編集内容の移行", { exact: true }).click();
+  assert.equal(await fileError.count(), 0);
+  assert.deepEqual(errors, []);
+  console.log(
+    "Browser edits: conflicts, draft recovery and read-only fallback passed",
+  );
 }
 async function run(browser) {
   const page = await screen(browser);
@@ -237,6 +301,7 @@ async function run(browser) {
   });
   try {
     await run(browser);
+    await browserEdits(browser);
   } finally {
     await browser.close();
   }

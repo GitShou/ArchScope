@@ -1,3 +1,4 @@
+import { useRunLabel } from "./runNavigation";
 import { useState } from "react";
 import {
   coverage,
@@ -73,12 +74,13 @@ function Issues({ repo }: { repo: SourceRepo }) {
 }
 
 function Changes({ changes }: Pick<Application, "changes">) {
+  const runLabel = useRunLabel();
   if (!changes) return <p>比較できる前回のソース解析はありません。</p>;
   const { previous, added, removed, unchanged, partial } = changes;
   return (
     <div className="source-changes">
       <div className="source-toolbar">
-        <h3>前回（#{previous}）からの接続の変化</h3>
+        <h3>前回（{runLabel(previous)}）からの接続の変化</h3>
         <span>
           追加 {added.length}　{partial ? "今回未検出" : "削除"}{" "}
           {removed.length}　継続 {unchanged}

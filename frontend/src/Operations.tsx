@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useRunLabel } from "./runNavigation";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { downloadBlob } from "./export";
 import { request } from "./settings";
@@ -26,6 +27,7 @@ function save(report: Report) {
 }
 
 function Log({ report }: { report: Report }) {
+  const runLabel = useRunLabel();
   return (
     <>
       <div className="ops-actions">
@@ -78,7 +80,7 @@ function Log({ report }: { report: Report }) {
                     <td>
                       {finished ? event.analysed + " / " + event.reused : "—"}
                     </td>
-                    <td>{event.run ? "#" + event.run : "—"}</td>
+                    <td>{event.run ? runLabel(event.run) : "—"}</td>
                   </tr>
                 );
               })}
@@ -94,7 +96,7 @@ function Log({ report }: { report: Report }) {
   );
 }
 
-export function Operations({ busy }: { busy: boolean }) {
+export function Operations({ busy, stage }: { busy: boolean; stage?: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [report, set] = useState<Report>();
   const [pending, wait] = useState(false);
@@ -102,8 +104,11 @@ export function Operations({ busy }: { busy: boolean }) {
   const [error, fail] = useState("");
   const [cleared, done] = useState(false);
   const version = useRef(0);
+  const deleting = useRef(false);
 
   async function refresh() {
+    // Reopening during DELETE must not replace its result with an older GET.
+    if (deleting.current) return;
     const current = ++version.current;
     wait(true);
     ask(false);
@@ -122,8 +127,12 @@ export function Operations({ busy }: { busy: boolean }) {
       if (current === version.current) wait(false);
     }
   }
+  useEffect(() => {
+    if (dialog.current?.open) void refresh();
+  }, [busy, stage]);
   async function clear() {
     if (!report || busy || pending || !confirm) return;
+    deleting.current = true;
     const current = ++version.current;
     wait(true);
     ask(false);
@@ -142,6 +151,7 @@ export function Operations({ busy }: { busy: boolean }) {
         );
       }
     } finally {
+      deleting.current = false;
       if (current === version.current) wait(false);
     }
   }

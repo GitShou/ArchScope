@@ -1,6 +1,7 @@
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useLayoutEffect } from "react";
 import type { Inputs, Schema } from "./cloudformation";
 import { request, stackConnections } from "./settings";
+import { stackPage, stackPreviewSession } from "./stackImportState";
 
 type Item = {
   stack_name: string;
@@ -30,7 +31,7 @@ export function StackImport({
 }: {
   schema: Schema;
   runId: number;
-  pending: (value: boolean) => void;
+  pending: (message: string) => void;
   current: Inputs;
   apply: (next: Inputs, children: Schema) => void;
 }) {
@@ -50,21 +51,32 @@ export function StackImport({
   const [page, setPage] = useState<Page>();
   const [preview, show] = useState<Preview>();
   const result = useRef<HTMLDivElement>(null);
+  const session = useRef<ReturnType<typeof stackPreviewSession> | null>(null);
+  useLayoutEffect(() => {
+    const owner = stackPreviewSession((id) => {
+      void request("runs/" + runId + "/cfn/discard", "POST", {
+        preview_id: id,
+      }).catch(() => {});
+    });
+    session.current = owner;
+    return () => owner.close();
+  }, [runId]);
   const previewId = preview?.preview_id;
   useEffect(() => {
     if (!previewId) return;
     result.current?.scrollIntoView({ block: "center" });
-    return () => {
-      void request("runs/" + runId + "/cfn/discard", "POST", {
-        preview_id: previewId,
-      }).catch(() => {});
-    };
-  }, [runId, previewId]);
+  }, [previewId]);
   const [busy, wait] = useState<
     "init" | "list" | "more" | "inputs" | "match" | false
   >("init");
-  useEffect(() => {
-    pending(!!preview || busy === "inputs");
+  useLayoutEffect(() => {
+    pending(
+      busy && busy !== "init"
+        ? "実スタックの取得・照合中です。"
+        : preview
+          ? "取得内容を反映するか取り消してください。"
+          : "",
+    );
   }, [preview, busy, pending]);
   const [matchRow, setMatchRow] = useState("");
   const [error, warn] = useState("");
@@ -121,6 +133,7 @@ export function StackImport({
     return templates[id].file + " （" + id + "）";
   }
   function clear() {
+    session.current?.clear();
     setMatchRow("");
     warn("");
     show(undefined);
@@ -179,6 +192,8 @@ export function StackImport({
     setStack("");
   }
   async function fetchStack(action: "list" | "more" | "inputs") {
+    const owner = session.current;
+    if (!owner) return;
     clear();
     wait(action);
     try {
@@ -193,6 +208,7 @@ export function StackImport({
             bindings: bindingsFor(names, bindings),
           },
         );
+        if (!owner.accept(data.preview_id)) return;
         // Only explicitly requested stacks had bindings in this fresh batch.
         const updated = { ...bindings };
         for (const item of data.items) {
@@ -206,11 +222,18 @@ export function StackImport({
           ...target,
           token: action === "more" ? page?.token : undefined,
         });
-        const names =
-          action === "more"
-            ? [...(page?.stacks || []), ...next.stacks]
-            : next.stacks;
-        setPage({ ...next, stacks: [...new Set(names)].sort() });
+        const merged = stackPage(
+          action === "more" ? (page?.stacks ?? []) : [],
+          next.stacks,
+          selected,
+        );
+        setPage({ ...next, stacks: merged.stacks });
+        pick(merged.selected);
+        const removed = selected.length - merged.selected.length;
+        if (removed)
+          notify(
+            "再取得した一覧にない " + removed + " 件の選択を解除しました。",
+          );
       }
     } catch (e) {
       warn(e instanceof Error ? e.message : String(e));
@@ -440,7 +463,9 @@ export function StackImport({
           <button disabled={!ready} onClick={() => fetchStack("inputs")}>
             設定を取得
           </button>
-          {!valid ? (
+          {requireProfile && !target.profile.trim() ? (
+            <small>AWS プロファイル名を指定してください。</small>
+          ) : !valid ? (
             <small>12桁のアカウントIDとリージョンを指定してください。</small>
           ) : names.length > 200 ? (
             <small role="alert">200スタック以内で選択してください。</small>

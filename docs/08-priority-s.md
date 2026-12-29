@@ -141,6 +141,8 @@ tree-sitter-php 0.25.2（MIT）でソースを実行せず解析する。既存�
 
 ## 配布後の追加対応
 
+0.1.4 で[画面と処理状態の照合](10-benchmarks.md#checks-state)を追加した。[中断した解析の再開](../tests/test_job_recovery.py)では、同じプロジェクト ID でも登録内容を変更した場合に旧入力で再開できないことを確認する。[ブラウザー試験](../tools/project_smoke.cjs)では共有範囲を変更した後に旧範囲の出力を保存しないことも検査する。
+
 0.1.3 で [Windows のフォルダー選択](../src/archscope/windows_picker.py)の表示と切断時の終了を修正した。[選択と保存の試験](../tests/test_launcher.py)と[ブラウザー試験](../tools/project_smoke.cjs)では、再読み込みと再選択、Git 管理外の保存を検査する。
 
 0.1.2 で [Windows ポータブル版](13-distribution.md)に切り替えた。展開した本体の[整合性](../tests/test_portable.py)、[保存先の分離と移動](../tests/test_portable_data.py)、[配布 ZIP での起動](../tools/verify_windows.py)を検査する。

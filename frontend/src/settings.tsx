@@ -4,11 +4,15 @@ import { scopeError } from "./projectForm";
 import {
   providers,
   changeProvider,
+  autoModel,
+  changeRates,
+  settingsForSave,
   connectionError,
   currentDraft,
   settingsOptions,
   preferencesPath,
   type ActiveSettings,
+  type ModelRates,
   type Provider,
   type SettingsDraft,
 } from "./settingsDraft";
@@ -209,6 +213,7 @@ export function Settings({
     budget_usd: "1",
   });
   const [saved, savedMessage] = useState("");
+  const rates = useRef<ModelRates>(new Map());
   const primary = {
     enabled: !!o.verify_on_run,
     account: o.account,
@@ -217,20 +222,36 @@ export function Settings({
   };
   async function saveSettings() {
     if (!defaults) return;
+    savedMessage("");
+    const normal = settingsForSave(o, rates.current);
     const issue = scopeError(primary) || connectionError(o, defaults, "save");
     if (issue) {
       alert(issue);
       return;
     }
-    wait(true);
+    if (
+      normal !== o &&
+      o.ai_enabled &&
+      (!normal.input_rate || !normal.output_rate)
+    ) {
+      alert(
+        "通常解析用の Sonnet の単価がありません。自律調査と要約・分類の追加指示を外して単価を指定してください。",
+      );
+      return;
+    }
+    wait("設定を保存中…");
     alert("");
     try {
       const result = await request<{
         saved: true;
         settings_revision: string;
         active_aws: ActiveSettings["active_aws"];
-      }>(preferencesPath(defaults.settings_revision), "PUT", o);
-      setDefaults({ ...defaults, settings_revision: result.settings_revision });
+      }>(preferencesPath(defaults.settings_revision), "PUT", normal);
+      setDefaults({
+        ...defaults,
+        saved: { ...defaults.saved, provider: o.provider },
+        settings_revision: result.settings_revision,
+      });
       onSaved({
         active_aws: result.active_aws ?? null,
         mcp_enabled: o.mcp_enabled,
@@ -247,23 +268,37 @@ export function Settings({
     } catch (e) {
       alert(String(e));
     } finally {
-      wait(false);
+      wait("");
     }
   }
   const [preview, show] = useState<Preview>();
   const [error, alert] = useState("");
-  const [waiting, wait] = useState(false);
+  const [operation, wait] = useState("");
+  const waiting = !!operation;
   useEffect(() => {
     ref.current?.showModal();
+    let live = true;
     request<Defaults>("defaults")
       .then((d) => {
+        if (!live) return;
+        if (draft && currentDraft(d, draft)) rates.current = draft.rates;
         setDefaults(d);
         set((x) => settingsOptions(d, x, draft));
       })
-      .catch((e) => alert(e.message));
+      .catch((e) => {
+        if (live) alert(e.message);
+      });
+    return () => {
+      live = false;
+    };
   }, []);
   useEffect(() => {
-    if (defaults) draft = { revision: defaults.settings_revision, options: o };
+    if (defaults)
+      draft = {
+        revision: defaults.settings_revision,
+        options: o,
+        rates: rates.current,
+      };
   }, [o, defaults]);
   const running = busy && job?.status === "running";
   const stage = !running
@@ -289,15 +324,15 @@ export function Settings({
   const [checkError, setCheckError] = useState("");
   async function probe(httpsOnly = false) {
     if (!defaults) return;
+    checked("");
+    setCheckError("");
     const issue = connectionError(o, defaults, "probe");
     if (issue) {
       setCheckError(issue);
       return;
     }
-    wait(true);
+    wait(httpsOnly ? "HTTPS 疎通を確認中…" : "接続を確認中…");
     alert("");
-    checked("");
-    setCheckError("");
     try {
       const result = await request<{ message: string }>(
         httpsOnly ? "bedrock-https" : "provider-check",
@@ -310,20 +345,26 @@ export function Settings({
               bedrock_endpoint: o.bedrock_endpoint,
               bedrock_region: o.bedrock_region,
             }
-          : { ...o, ai: true, mode: "offline", additional: [] },
+          : {
+              ...o,
+              ai: true,
+              instruction: o.ai ? o.instruction : "",
+              mode: "offline",
+              additional: [],
+            },
       );
       checked(result.message);
     } catch (e) {
       setCheckError(e instanceof Error ? e.message : String(e));
     } finally {
-      wait(false);
+      wait("");
     }
   }
   function patch(p: Partial<Options>) {
     checked("");
     setCheckError("");
     savedMessage("");
-    set({ ...o, ...p, ...switchOptions(o, p) });
+    set(changeRates(o, { ...o, ...p, ...switchOptions(o, p) }, rates.current));
     show(undefined);
     alert("");
   }
@@ -395,7 +436,7 @@ export function Settings({
       alert(issue);
       return;
     }
-    wait(true);
+    wait("プレビューを作成中…");
     alert("");
     try {
       const next = await request<Preview>("preview", "POST", {
@@ -417,7 +458,7 @@ export function Settings({
     } catch (e) {
       alert(String(e));
     } finally {
-      wait(false);
+      wait("");
     }
   }
   return (
@@ -796,7 +837,15 @@ export function Settings({
                     {field("haiku", "Haiku 5.5 ・分類と要約用 ID")}
                     {field("sonnet", "Sonnet 5.5 ・通常解析用 ID")}
                     {field("opus", "Opus 5.5 ・自律調査用 ID")}
-                    <p>今回選ばれるモデルの単価を入力してください。</p>
+                    <p>
+                      現在の単価は{" "}
+                      {autoModel(o) === "opus"
+                        ? "Opus"
+                        : autoModel(o) === "haiku"
+                          ? "Haiku"
+                          : "Sonnet"}{" "}
+                      用です。 通常の解析には Sonnet の単価を保存します。
+                    </p>
                   </>
                 ) : (
                   field(
@@ -916,9 +965,12 @@ export function Settings({
                       accept=".json"
                       onChange={async (e) => {
                         const file = e.currentTarget.files?.[0];
-                        update(index, { plan: {} });
                         if (!file) return;
-                        wait(true);
+                        // The file is consumed locally; only the extracted IDs persist.
+                        e.currentTarget.value = "";
+                        update(index, { plan: {} });
+                        alert("");
+                        wait("Plan JSON を読み込み中…");
                         try {
                           const root = JSON.parse(await file.text())
                             .planned_values.root_module;
@@ -928,11 +980,19 @@ export function Settings({
                         } catch {
                           alert("Plan JSON を読み込めません");
                         } finally {
-                          wait(false);
+                          wait("");
                         }
                       }}
                     />
                   </label>
+                  {!!Object.keys(target.plan ?? {}).length && (
+                    <button
+                      type="button"
+                      onClick={() => update(index, { plan: {} })}
+                    >
+                      Plan の ID を解除
+                    </button>
+                  )}
                   {Object.entries(preview.nodes).map(([id, label]) => (
                     <label key={id}>
                       {label} ・ {id.split("#")[0]}
@@ -944,16 +1004,7 @@ export function Settings({
                           if (e.target.value.trim())
                             m[id] = e.target.value.trim();
                           else delete m[id];
-                          set(
-                            index === 0
-                              ? { ...o, mapping: m }
-                              : {
-                                  ...o,
-                                  additional: o.additional.map((t, j) =>
-                                    j === index - 1 ? { ...t, mapping: m } : t,
-                                  ),
-                                },
-                          );
+                          update(index, { mapping: m });
                         }}
                       />
                     </label>
@@ -1035,7 +1086,6 @@ export function Settings({
       {saved && <p role="status">{saved}</p>}
       {busy && (
         <div role="status">
-          {!o.ai && !live && stage}
           <button
             disabled={!running || job?.cancelled}
             onClick={() => cancel().catch(() => alert("中断できませんでした"))}
@@ -1046,12 +1096,12 @@ export function Settings({
       )}
       {error && <p role="alert">{error}</p>}
       <div className="heading run-actions">
-        {(o.ai || live) && !error && (
+        {(o.ai || live || waiting || busy) && !error && (
           <div className="run-note" role="status">
             {busy ? (
               stage || "解析を開始しています…"
             ) : waiting ? (
-              "確認中…"
+              operation
             ) : needsPreview ? (
               "まずプレビューで対象を確認してください。外部への送信はありません。"
             ) : noActions || localOnly ? (
@@ -1088,7 +1138,7 @@ export function Settings({
           onClick={inspect}
           disabled={!defaults || busy || waiting}
         >
-          {waiting ? "確認中…" : "プレビュー（通信なし）"}
+          プレビュー（通信なし）
         </button>
         {!needsPreview && (
           <button
@@ -1102,6 +1152,7 @@ export function Settings({
                   draft = {
                     revision: defaults.settings_revision,
                     options: { ...o, ...switchOff },
+                    rates: rates.current,
                   };
                 close();
               } catch (e) {

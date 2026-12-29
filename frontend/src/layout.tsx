@@ -136,7 +136,10 @@ export function color(line: Link) {
   if (line.src || /DATA|SQL/.test(line.label)) return "#008464";
   return "#697e96";
 }
-export function groups(g: Graph, placement?: Graph) {
+export function groups(
+  g: Graph,
+  placement?: Graph & { omitEmptyNetworks?: boolean },
+) {
   // Layout sees only the displayed nodes, but classification still needs route
   // tables, gateway attachments, subnets and confirmed membership evidence.
   const nodes = placement?.nodes ?? g.nodes;
@@ -169,8 +172,8 @@ export function groups(g: Graph, placement?: Graph) {
   const paths: Record<string, string[][]> = {};
   const occupied = new Set<string>();
   const contents = { ...g.nodes };
-  if (placement)
-    for (const id of [...vpcs, ...subnets]) contents[id] = nodes[id];
+  if (placement && !placement.omitEmptyNetworks)
+    for (const id of [...vpcs, ...subnets]) contents[id] ??= nodes[id];
   for (const [id, n] of Object.entries(contents)) {
     if (n.type.startsWith("Summary::")) {
       paths[id] = [["Summary", "サービス別"]];
@@ -317,12 +320,12 @@ export function groups(g: Graph, placement?: Graph) {
     }
     paths[id] = path;
   }
-  if (placement) {
-    // Empty networks keep a labelled frame without another VPC/subnet card.
+  if (placement && !placement.omitEmptyNetworks) {
+    // Only synthetic placeholders disappear when a component supplies the frame.
     for (const [id, path] of Object.entries(paths))
       for (const [, , key] of path) if (key && key !== id) occupied.add(key);
     for (const id of [...vpcs, ...subnets])
-      if (occupied.has(id)) delete paths[id];
+      if (occupied.has(id) && !Object.hasOwn(g.nodes, id)) delete paths[id];
   }
   return paths;
 }
@@ -380,7 +383,7 @@ export async function planLayout(
       ? { ...line, a: line.b, b: line.a }
       : line,
   );
-  const layout = await arrange(paths, routes, physical);
+  const layout = await arrange(paths, routes, physical, types);
   for (let i = 0; i < routes.length; i++)
     if (routes[i] !== lines[i]) layout.paths[i]?.reverse();
   return improveRoutes(layout, lines);
@@ -389,6 +392,7 @@ export async function arrange(
   pathsById: Record<string, string[][]>,
   connections: Link[],
   physical = false,
+  types?: Record<string, string>,
 ): Promise<Layout> {
   const root: ElkNode = {
     id: "root",
@@ -412,6 +416,11 @@ export async function arrange(
     })),
   };
   const meta = new Map<string, string[]>();
+  // A searched VPC or subnet is a real card inside its own frame. As in
+  // networkGrid, only network placeholders absent from the view are empty.
+  const isEmpty = (id: string) =>
+    physical &&
+    (types ? !Object.hasOwn(types, id) : pathsById[id]?.at(-1)?.[2] === id);
   for (const [id, path] of Object.entries(pathsById)) {
     let parent = root;
     for (const part of path) {
@@ -434,7 +443,7 @@ export async function arrange(
       }
       parent = group;
     }
-    const empty = physical && path.at(-1)?.[2] === id;
+    const empty = isEmpty(id);
     parent.children!.push({
       id,
       width: 200,
@@ -497,8 +506,7 @@ export async function arrange(
             y: p.y + Math.floor(i / 3) * 110,
           };
         });
-      } else if (!physical || pathsById[child.id]?.at(-1)?.[2] !== child.id)
-        pos[child.id] = p;
+      } else if (!isEmpty(child.id)) pos[child.id] = p;
     }
   }
   visit(g, 0, 0);

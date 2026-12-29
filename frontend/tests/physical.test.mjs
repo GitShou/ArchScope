@@ -20,7 +20,7 @@ new Function("exports", "module", "require", bundle.outputFiles[0].text)(
   layout,
   createRequire(import.meta.url),
 );
-const { groups, arrange } = layout.exports;
+const { groups, arrange, planLayout } = layout.exports;
 function graph(types) {
   return {
     nodes: Object.fromEntries(
@@ -211,6 +211,32 @@ test("both physical views route the main path left to right across subnets", asy
       assert.ok(view.pos[a].x + 200 < view.pos[b].x);
       assert.ok(view.paths[i][0].x < view.paths[i].at(-1).x);
     }
+  }
+});
+
+test("explicit physical network selections retain cards, frames and export positions without unrelated empty networks", async () => {
+  const g = graph({
+    vpc: "EC2::VPC",
+    sub: "EC2::Subnet",
+    web: "EC2::Instance",
+    other: "EC2::VPC",
+    spare: "EC2::Subnet",
+  });
+  ref(g, "sub", "vpc", "VpcId");
+  ref(g, "spare", "other", "VpcId");
+  ref(g, "web", "sub", "SubnetId");
+  for (const ids of [["vpc"], ["sub"], ["web"], ["vpc", "sub", "web"]]) {
+    const nodes = Object.fromEntries(ids.map((id) => [id, g.nodes[id]]));
+    const types = Object.fromEntries(ids.map((id) => [id, nodes[id].type]));
+    const paths = groups({ ...g, nodes }, { ...g, omitEmptyNetworks: true });
+    const view = await planLayout(paths, [], null, types, true, 1);
+    assert.deepEqual(Object.keys(view.pos).sort(), [...ids].sort());
+    assert.deepEqual(
+      view.frames.map((f) => f.label),
+      ids.length === 1 && ids[0] === "vpc"
+        ? ["AWS Account", "vpc"]
+        : ["AWS Account", "vpc", "sub"],
+    );
   }
 });
 
