@@ -61,6 +61,16 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\ArchScope-Portable-0.1.4-win-x64.z
 .\ArchScope.exe --check-runtime
 ```
 
+<a id="release-retention"></a>
+## 配布 ZIP の保管上限と更新手順
+
+`releases/windows/` に残す Windows ポータブル版は、**最新版を含めて合計3版まで（最新版＋直前の2版）** とする。Git の履歴や過去の検証記録は残す。利用者が展開したフォルダーや `data` は整理の対象外とする。
+
+1. [Push 前の操作ガイド確認](07-development.md#guide-review)で必要な修正を終え、次節の手順で新版をビルド・検証する。
+2. 検証済みの ZIP と対応する SHA-256 の行を追加する。ビルド先の `SHA256SUMS.txt` には新版しか載っていないため、リポジトリの一覧を丸ごと上書きしない。
+3. メジャー・マイナー・パッチの各番号を数値で比較し、新しい3版を残す。超過した旧版の ZIP と一覧の該当行は新版の追加と同じコミットで外す。例えば 0.1.2〜0.1.4 の状態で 0.1.5 を追加するときは 0.1.2 を外し、0.1.3〜0.1.5 を残す。
+4. README と配布案内のリンクを最新版に合わせる。開発用環境で `uv run --frozen pytest tests/test_portable.py` を実行し、版数と全 ZIP の SHA-256 を照合する。
+
 ## 開発者向け
 
 Windows x64 で Python 3.12 と uv を用意し、[画面をビルド](07-development.md#checks)してから配布専用の仮想環境で実行する。依存取得にはネットワークまたは準備済みのキャッシュが必要。

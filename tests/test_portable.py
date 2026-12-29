@@ -73,3 +73,11 @@ def test_manifest_only_describes_required_distribution_files(tmp_path, name):
     path.write_text(json.dumps(manifest), "utf-8")
     with pytest.raises(ValueError):
         verify(root)
+
+
+def test_windows_release_retention_and_checksums():
+    releases = Path(__file__).resolve().parents[1] / "releases" / "windows"
+    archives = list(releases.glob("*.zip"))
+    assert 1 <= len(archives) <= 3, "Keep the latest Windows ZIP and at most two earlier releases"
+    checksums = (releases / "SHA256SUMS.txt").read_text("ascii").splitlines()
+    assert sorted(checksums) == sorted(f"{digest(path)}  {path.name}" for path in archives)
