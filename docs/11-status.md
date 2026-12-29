@@ -1,5 +1,7 @@
 # ArchScope 実装状況と残課題
 
+[0.1.15 以降のソース変更](18-refactoring.md) では、AWS 照合履歴と一覧の Excel 出力を修正した。掲載中の配布 ZIP は従来版で、この修正を含まない。
+
 ## 現在の対応状況
 
 Windows 版 0.1.15 は [配布 ZIP](../releases/windows/ArchScope-Portable-0.1.15-win-x64.zip) から展開してそのまま起動できる。利用中のデータは `data` に集約し、移動や更新時に引き継ぐ。外部リポジトリや認証情報は別途用意する。

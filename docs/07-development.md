@@ -12,7 +12,10 @@
 | 起動環境・接続設定・費用 | [connections.py](../src/archscope/connections.py) で Web・CLI 共通の接続条件と既定値を扱う。[limits.py](../src/archscope/limits.py) で料金計算と上限の判定を行う |
 | 保存先の識別 | [project_scope.py](../src/archscope/project_scope.py) と[既存データの対応表](05-detail.md#storage-identity)。登録世代による履歴の分離と月額台帳の継続を別々に試験する |
 | プロジェクト・Git・図の保存 | [projects.py](../src/archscope/projects.py)、[git_source.py](../src/archscope/git_source.py)、[layout_store.py](../src/archscope/layout_store.py)、[projects.tsx](../frontend/src/projects.tsx)、[editSession.ts](../frontend/src/editSession.ts) |
-| ジョブ・解析履歴 | [jobs.py](../src/archscope/jobs.py)、[history.py](../src/archscope/history.py) |
+| ジョブ・解析履歴 | [jobs.py](../src/archscope/jobs.py)、[run_lifecycle.py](../src/archscope/run_lifecycle.py)、[history.py](../src/archscope/history.py) |
+| 入力の検出と再利用 | [input_files.py](../src/archscope/input_files.py)、[analysis_cache.py](../src/archscope/analysis_cache.py)、[iac_cache.py](../src/archscope/iac_cache.py)、[iac_resolvers.py](../src/archscope/iac_resolvers.py) |
+| 選択・非表示・出力順 | [workspaceNavigation.ts](../frontend/src/workspaceNavigation.ts)、[resourceRows.ts](../frontend/src/resourceRows.ts)、[awsComparison.ts](../frontend/src/awsComparison.ts) |
+| 物理図の配置と中継 | [networkPlacement.ts](../frontend/src/networkPlacement.ts)、[physical_relays.json](../src/archscope/physical_relays.json)、[diagram_transfer.py](../src/archscope/diagram_transfer.py) |
 | 画面・図の生成と編集 | [main.tsx](../frontend/src/main.tsx)、[viewModel.ts](../frontend/src/viewModel.ts)、[editModel.ts](../frontend/src/editModel.ts)、[position.ts](../frontend/src/position.ts) |
 | 共有範囲・単一 HTML | [share.ts](../frontend/src/share.ts)、[standalone.ts](../frontend/src/standalone.ts) |
 | 履歴と CI の比較 | [graph_facts.py](../src/archscope/graph_facts.py)、[ci_review.py](../src/archscope/ci_review.py)、[ci_checkout.py](../src/archscope/ci_checkout.py) |
@@ -39,8 +42,11 @@
 uv sync --frozen --python 3.12
 uv run ruff check .
 uv run mypy src
+uv run python tools/diagnostic_contract.py
 uv run pytest
 ```
+
+診断コードの変更時は、日本語の説明・重要度・対処法と、MCP で許可する分類を別々に確認する。動的なコードは [出力処理](../tools/diagnostic_contract.py) の列挙も検査する。意図した変更だけを `uv run python tools/diagnostic_contract.py --write` で [比較用データ](../frontend/tests/diagnostic-contract.json) に反映し、差分をレビューする。通常の検査では再生成しない。パーサーを更新するときは [呼出互換の検査](../tests/test_iac_hooks.py) と [6例の新旧比較](18-refactoring.md#recheck) を併用する。
 
 フロントエンドの CI は Node.js 24 を使用する。次の例もルートから実行する。
 
@@ -64,9 +70,14 @@ Playwright を Node.js から読み込めて Edge が利用できる環境では
 node tools/ui-benchmark.cjs --smoke --assets src/archscope/static
 node frontend/tests/editBrowser.cjs
 node frontend/tests/sourceBrowser.cjs
+node frontend/tests/diagnosticBrowser.cjs
+$env:ARCHSCOPE_BENCH_PYTHON = (Resolve-Path .venv/Scripts/python.exe).Path
+node frontend/tests/resourceOutputBrowser.cjs
 uv run --frozen python tools/project_smoke.py
 uv run --frozen python tools/project_smoke.py --workflow
 ```
+
+`UI_BROWSER` に `chrome` を指定すると Chrome でも実行できる。Excel の実ファイルを読み戻す検査には上記の Python 指定が必要。未指定の場合、対象はプレビューと出力要求まで。操作手順や履歴の仕様を変更するときは [工程8の検証範囲](18-refactoring.md) も参照する。
 
 状態を持つ画面を変更したときは、応答を待たずに表示対象を切り替える場合も試す。旧応答の破棄、処理中の二重実行防止、失敗時の再取得と確定済みの結果を[同期の検証記録](10-benchmarks.md#checks-state)に沿って確認する。
 
