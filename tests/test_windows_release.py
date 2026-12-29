@@ -1,8 +1,9 @@
 """Exercise the release gates with local files and a recording GitHub CLI."""
 
+import json
 import subprocess
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 import yaml
@@ -36,22 +37,24 @@ def test_workflow_requires_main_push_and_both_test_suites():
     assert all("permissions" not in jobs[name] for name in job["needs"])
 
 
-def test_version_follows_highest_matching_tag_or_archive(release):
-    archives = ["ArchScope-Portable-0.1.15-win-x64.zip"]
-    assert release.next_version("0.1.15", {}, archives) == "0.1.16"
+def test_version_follows_highest_matching_tag(release):
     tags = ["refs/tags/v0.1.9", "refs/tags/v0.1.20", "refs/tags/v0.2.99"]
-    assert release.next_version("0.1.15", tags, archives) == "0.1.21"
-    assert release.next_version("0.3.0", tags, archives) == "0.3.0"
+    assert release.next_version("0.1.15", tags) == "0.1.21"
+    assert release.next_version("0.3.0", tags) == "0.3.0"
 
 
-@pytest.mark.parametrize("refs", [{MAIN: "b" * 64}, {MAIN: SHA, "refs/tags/v0.1.16": SHA}])
-def test_superseded_or_already_published_commit_is_skipped(release, monkeypatch, refs):
-    monkeypatch.setattr(release, "remote_refs", lambda: refs)
+def test_superseded_commit_is_skipped(release, monkeypatch):
+    monkeypatch.setattr(release, "remote_refs", lambda: {MAIN: "b" * 64})
+    cleanup = Mock()
+    monkeypatch.setattr(release, "prune_releases", cleanup)
     release.publish()
     subprocess.run.assert_not_called()
+    cleanup.assert_not_called()
 
 
-def test_publish_only_matching_assets_at_tested_commit(release, tmp_path):
+def test_publish_only_matching_assets_at_tested_commit(release, tmp_path, monkeypatch):
+    cleanup = Mock()
+    monkeypatch.setattr(release, "prune_releases", cleanup)
     package, sums = tmp_path / release.ZIP, tmp_path / release.SUMS
     package.write_bytes(b"test")
     sums.write_text("wrong", "ascii")
@@ -59,7 +62,13 @@ def test_publish_only_matching_assets_at_tested_commit(release, tmp_path):
         release.publish()
     subprocess.run.assert_not_called()
     sums.write_text(f"{release.digest(package)}  {package.name}\n", "ascii")
+    subprocess.run.side_effect = subprocess.CalledProcessError(1, "gh")
+    with pytest.raises(subprocess.CalledProcessError):
+        release.publish()
+    cleanup.assert_not_called()
+    subprocess.run.side_effect = None
     release.publish()
+    cleanup.assert_called_once_with("v0.1.16")
     cmd = subprocess.run.call_args.args[0]
     assert cmd[:6] == ["gh", "release", "create", "v0.1.16", str(package), str(sums)]
     assert cmd[cmd.index("--target") + 1] == SHA and "--latest" in cmd
@@ -80,3 +89,63 @@ def test_failed_zip_verification_does_not_export_package(release, monkeypatch, t
     with pytest.raises(subprocess.CalledProcessError):
         release.build()
     assert not env.exists()
+
+
+def windows(number, **changes):
+    return {
+        "id": number,
+        "tag_name": f"v0.1.{number}",
+        "published_at": f"2026-12-{number:02}T00:00:00Z",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {"name": "ArchScope-Portable-win-x64.zip", "state": "uploaded"},
+            {"name": "SHA256SUMS.txt", "state": "uploaded"},
+        ],
+        **changes,
+    }
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 4, 6])
+def test_cleanup_keeps_latest_and_two_previous_across_pages(release, monkeypatch, count):
+    # Latest can be manually selected and need not have the newest publication date.
+    latest = windows(1)
+    ignored = [
+        windows(7, draft=True),
+        windows(8, prerelease=True),
+        windows(9, assets=[]),
+        windows(10, tag_name="other"),
+    ]
+    pages = [[latest, *ignored], [windows(n) for n in range(2, count + 1)]]
+    lookup = Mock(side_effect=[json.dumps(latest), json.dumps(pages)])
+    monkeypatch.setattr(subprocess, "check_output", lookup)
+    release.prune_releases(latest["tag_name"])
+    assert "--paginate" in lookup.call_args.args[0]
+    assert subprocess.run.call_args_list == [
+        call(
+            ["gh", "api", "--method", "DELETE", f"repos/example/ArchScope/releases/{i}"], check=True
+        )
+        for i in range(count - 2, 1, -1)
+    ]
+
+
+@pytest.mark.parametrize("latest", [windows(8), windows(5, assets=[]), windows(5, id=99)])
+def test_unconfirmed_latest_never_deletes(release, monkeypatch, latest):
+    pages = [[windows(n) for n in range(1, 6)]]
+    lookup = Mock(side_effect=[json.dumps(latest), json.dumps(pages)])
+    monkeypatch.setattr(subprocess, "check_output", lookup)
+    with pytest.raises(RuntimeError, match="No releases removed"):
+        release.prune_releases("v0.1.5")
+    subprocess.run.assert_not_called()
+
+
+def test_rerun_only_retries_cleanup(release, monkeypatch):
+    monkeypatch.setattr(release, "remote_refs", lambda: {MAIN: SHA, "refs/tags/v0.1.16": SHA})
+    latest = windows(16)
+    pages = [[latest, windows(15), windows(14), windows(13)]]
+    lookup = Mock(side_effect=[json.dumps(latest), json.dumps(pages)])
+    monkeypatch.setattr(subprocess, "check_output", lookup)
+    release.publish()
+    subprocess.run.assert_called_once_with(
+        ["gh", "api", "--method", "DELETE", "repos/example/ArchScope/releases/13"], check=True
+    )

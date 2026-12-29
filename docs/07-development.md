@@ -103,6 +103,6 @@ uv run --frozen python tools/project_smoke.py --workflow
 
 [操作ガイド](ArchScope-Guide.html)の正本は `docs/ArchScope-Guide.html`。フロントエンドのビルドで配信用にコピーする。Windows ビルドでは同じ正本を直接同梱し、一致を検査する。画面や文言の更新時は [Web 配信試験](../tests/test_guide.py)も実行する。埋め込みスクリプトを変更した場合は、改行を LF にそろえたスクリプト本文の SHA-256 を Base64 にして、[ガイド専用の CSP](../src/archscope/web.py) を更新する。ほかのページのスクリプト許可範囲は広げない。
 
-フロントエンドをビルドすると Web 資産と非対話出力の JS が生成される。[CI の静的ジョブ](15-ci.md)、[Windows ビルド](13-distribution.md)、[規模試験](14-scale.md)は通常テストと別に行う。Windows の配布用 ZIP は[保管手順](13-distribution.md#release-retention)に従い、最新版を含む合計3版までを SHA-256 とともに格納する。展開後のファイル、`data`、その他のビルド出力、開発用仮想環境、実環境の情報はコミットしない。
+フロントエンドをビルドすると Web 資産と非対話出力の JS が生成される。[CI の静的ジョブ](15-ci.md)、[Windows ビルド](13-distribution.md)、[規模試験](14-scale.md)は通常テストと別に行う。Windows の配布用 ZIP と SHA-256 は [GitHub Releases にのみ保管](13-distribution.md#release-retention)し、最新版を含む合計3版までを残す。展開後のファイル、`data`、その他のビルド出力、開発用仮想環境、実環境の情報はコミットしない。
 
 実 AWS の検証は承認済みの読み取り用プロファイルと専用の照合用 IaC に限定する。例は `uv run python tools/aws_validation.py --profile PROFILE --account ACCOUNT --region REGION --limit 300 --iac PATH`。型の取得成否と照合件数のみ出力する。検証専用に作成するリソースは別途承認を得た範囲で、都度台帳に作成時刻・識別子・費用見込みを残し、使用後に全件削除して不存在を記録する。既存リソースは削除しない。

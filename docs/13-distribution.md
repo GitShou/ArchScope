@@ -67,19 +67,16 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\ArchScope-Portable-win-x64.zip
 
 [GitHub Actions](../.github/workflows/test.yml) はマージを含む `main` への push で、`offline` と `frontend` の両方に合格したコミットを Windows x64 向けにビルドする。プルリクエストや別ブランチでは公開しない。[配布試験](../tools/verify_windows.py)と SHA-256 の照合を終えてから、テスト対象のコミットにタグを付けて ZIP と `SHA256SUMS.txt` を公開する。失敗した場合は直前の公開版を利用できる。
 
-[配布処理](../tools/release_windows.py)は `pyproject.toml` の版を下限とし、同じメジャー・マイナーの既存タグと旧 ZIP の最大パッチ番号を超える版を使う。例えば 0.1.15 の次は `v0.1.16`。版番号はリリースと展開後の `manifest.json` で確認できる。公開処理は直列で実行し、公開前に main が先に進んだ場合や同じコミットがタグ付け済みの場合はスキップする。
+[配布処理](../tools/release_windows.py)は `pyproject.toml` の版を下限とし、同じメジャー・マイナーの既存タグの最大パッチ番号を超える版を使う。例えば `v0.1.16` の次は `v0.1.17`。版番号はリリースと展開後の `manifest.json` で確認できる。公開処理は直列で実行し、公開前に main が先に進んだ場合はスキップする。
 
 <a id="release-retention"></a>
-## リポジトリ内の旧 ZIP の保管上限と手動更新
+## GitHub Releases での3世代保管
 
-自動配布は GitHub Releases を使用し、Git 管理下の ZIP やチェックサム一覧を変更しない。次の手順は旧形式の配布物を手動で更新する場合に限る。
+[リリース一覧](https://github.com/GitShou/ArchScope/releases)には **最新版と、そのほかの公開日の新しい2版** を残す。対象は `vMAJOR.MINOR.PATCH` のタグが付き、Windows 用 ZIP と `SHA256SUMS.txt` の両方が揃った正式版。下書き、プレリリース、ほかの配布物は対象外とする。
 
-`releases/windows/` に残す Windows ポータブル版は、**最新版を含めて合計3版まで（最新版＋直前の2版）** とする。Git の履歴や過去の検証記録は残す。利用者が展開したフォルダーや `data` は整理の対象外とする。
+新版が GitHub の最新版として公開され、配布ファイルが揃ったことを確認してから、4世代目以降のリリースを添付ファイルごと削除する。Git タグとコミット履歴は残す。公開後の整理に失敗した場合は、同じ main のジョブを再実行すると、公開済みの版を作り直さずに整理を再試行できる。
 
-1. [Push 前の操作ガイド確認](07-development.md#guide-review)で必要な修正を終え、次節の手順で新版をビルド・検証する。
-2. 検証済みの ZIP と対応する SHA-256 の行を追加する。ビルド先の `SHA256SUMS.txt` には新版しか載っていないため、リポジトリの一覧を丸ごと上書きしない。
-3. メジャー・マイナー・パッチの各番号を数値で比較し、新しい3版を残す。超過した旧版の ZIP と一覧の該当行は新版の追加と同じコミットで外す。例えば 0.1.3〜0.1.5 の状態で 0.1.6 を追加するときは 0.1.3 を外し、0.1.4〜0.1.6 を残す。
-4. README と配布案内の最新版リンクは固定のまま、開発用環境で `uv run --frozen pytest tests/test_portable.py` を実行し、版数と全 ZIP の SHA-256 を照合する。
+配布 ZIP とチェックサムはリポジトリにコミットしない。[Push 前の操作ガイド確認](07-development.md#guide-review)を行い、`uv run --frozen pytest tests/test_windows_release.py tests/test_portable.py` で配布条件と世代管理を検証する。
 
 ## 開発者向け
 
@@ -92,7 +89,7 @@ $package = .\dist\venv\Scripts\python.exe -B tools/build_windows.py --version 0.
 .\dist\venv\Scripts\python.exe -B tools/verify_windows.py $package
 ```
 
-[ビルド](../tools/build_windows.py)の最終行は生成した ZIP のパス。[配布試験](../tools/verify_windows.py)はビルドした信頼済みの ZIP を一時ユーザー領域で展開し、子プロセスの PATH を System32 に限定する。配布用 ZIP と `SHA256SUMS.txt` だけを `releases/windows/` に格納する。署名、依存ライブラリ、解析器、アイコン、フォントの再配布条件は[既存資産の留意点](01-reuse.md)も参照する。
+[ビルド](../tools/build_windows.py)の最終行は生成した ZIP のパス。[配布試験](../tools/verify_windows.py)はビルドした信頼済みの ZIP を一時ユーザー領域で展開し、子プロセスの PATH を System32 に限定する。ローカルで試作した ZIP と `SHA256SUMS.txt` は `dist/` に出力される。署名、依存ライブラリ、解析器、アイコン、フォントの再配布条件は[既存資産の留意点](01-reuse.md)も参照する。
 
 ## 0.1.15 の検証記録
 

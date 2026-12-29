@@ -5,6 +5,8 @@ __pycache__/
 .*_cache/
 build/
 dist/
+/releases/windows/*.zip
+/releases/windows/SHA256SUMS.txt
 diagram-output/
 .env*
 .aws/
