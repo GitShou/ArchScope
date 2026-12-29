@@ -266,10 +266,17 @@ def collect(
             progress.stage = f"AWS {service} ・ {result['calls'] + 1} / {limit}"
         if result["calls"] >= limit:
             raise TimeoutError("limit")
+        validate = getattr(progress, "check_selection", None)
         if service not in clients:
+            if validate:
+                validate()
             clients[service] = session.client(service, region_name=region, config=config)
-            if progress is not None:
-                progress.check()
+        # Credentials may take time to load. The selection can also change
+        # between pages on an already initialized client.
+        if validate:
+            validate()
+        if progress is not None:
+            progress.check()
         result["calls"] += 1
         return getattr(clients[service], method)(**kwargs)
 
