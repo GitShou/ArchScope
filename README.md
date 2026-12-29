@@ -8,7 +8,7 @@ ArchScope は CloudFormation、Terraform、アプリケーションのコード�
 
 ## Windows ですぐに使う
 
-[ポータブル版 0.1.10 をダウンロード](releases/windows/ArchScope-Portable-0.1.10-win-x64.zip) · [SHA-256](releases/windows/SHA256SUMS.txt) · [起動・更新手順](docs/13-distribution.md)
+[ポータブル版 0.1.11 をダウンロード](releases/windows/ArchScope-Portable-0.1.11-win-x64.zip) · [SHA-256](releases/windows/SHA256SUMS.txt) · [起動・更新手順](docs/13-distribution.md)
 
 Windows x64 では ZIP を右クリックして **「すべて展開」** を選び、展開先の `ArchScope` フォルダーで **`ArchScope.exe`** をダブルクリックします。ブラウザーが開きます。インストールや管理者権限は不要です。
 
@@ -16,7 +16,7 @@ Windows x64 では ZIP を右クリックして **「すべて展開」** を選
 
 ## 利用目的から選ぶ
 
-画面上部の **「操作ガイド」** を選ぶと、作業中の画面を残して別タブで使い方を確認できます。Windows 版は 0.1.1 から同梱しています。操作ガイドは合成サンプルで撮影し、詳細欄や接続画面の使い方を 0.1.10 に合わせて更新しています。
+画面上部の **「操作ガイド」** を選ぶと、作業中の画面を残して別タブで使い方を確認できます。Windows 版は 0.1.1 から同梱しています。操作ガイドは合成サンプルで撮影し、詳細欄や接続画面の使い方を 0.1.11 に合わせて更新しています。
 
 [単独で使える操作ガイド](docs/ArchScope-Guide.html)（HTML、約5.5 MB）には、20枚の画面と練習用サンプルが入っています。GitHub から取得する場合はリンク先の「Download raw file」で保存し、ブラウザーで開いてください。
 
@@ -280,6 +280,8 @@ EC2 などを選ぶと、関連付けを特定できた SG などを「配置・
 
 **接続リソース一覧で行を選ぶと、そのカードが図の中央に移動します。** 起点と拡大率は変わりません。手動で図を動かした後は、同じ行をもう一度選ぶとそのカードに戻れます。
 
+**図でカードを選ぶと、一覧がその行までスクロールします。** 各行のアイコンでリソースの種類を見分けられます。選んだカードが検索結果にないときだけ、一覧の検索語が消えます。図の位置、倍率、起点は変わりません。
+
 別のリソースからたどり直すときは、接続図か一覧でそのリソースを1件選び、**「このリソースを起点にする」** を押します。例えば C を新しい起点にすると、2段先までに D も含まれます。表示範囲と非表示条件を引き継ぎ、一覧の検索語はクリアします。
 
 接続画面の **「非表示」** で、リソース種別・リソース名・サービスごとにカードを隠せます。隠したい対象を複数チェックすると、まとめて隠せます。「すべて」で中継する B を隠しても、C と D は元の段数のまま残り、空いた場所を詰めて再配置されます。段数を切り替えても非表示条件は維持されます。共通の宛先への線は通常の構成図と同じ条件でまとめ、矢印に「×件数」を表示します。「すべて再表示」は接続画面だけに作用します。
@@ -344,7 +346,7 @@ uv run --frozen archscope-web --repo "$env:TEMP\archscope-md-demo" --port 8774
 uv build --wheel --out-dir diagram-output/wheel
 uv export --frozen --no-dev --no-emit-project --output-file diagram-output/wheel/deps.txt
 uv venv --python 3.12 .venv-check
-uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.10-py3-none-any.whl
+uv pip install --python .venv-check/Scripts/python.exe -r diagram-output/wheel/deps.txt diagram-output/wheel/archscope-0.1.11-py3-none-any.whl
 uv pip check --python .venv-check/Scripts/python.exe
 ```
 

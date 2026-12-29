@@ -1,13 +1,15 @@
 .resource-tools,
 .resource-table,
-.resource-detail {
+.resource-detail,
+.connection-items {
   --panel: #fff;
   --line: #dce6ef;
   --tint: #f4f8fc;
   --accent: #08786f;
   --highlight: #e4f7f3;
 }
-.night :is(.resource-tools, .resource-table, .resource-detail) {
+.night
+  :is(.resource-tools, .resource-table, .resource-detail, .connection-items) {
   --panel: #162536;
   --line: #334c66;
   --tint: #1c3047;

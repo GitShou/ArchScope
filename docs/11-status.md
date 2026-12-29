@@ -2,7 +2,9 @@
 
 ## 現在の対応状況
 
-Windows 版 0.1.10 は [配布 ZIP](../releases/windows/ArchScope-Portable-0.1.10-win-x64.zip) から展開してそのまま起動できる。利用中のデータは `data` に集約し、移動や更新時に引き継ぐ。外部リポジトリや認証情報は別途用意する。
+Windows 版 0.1.11 は [配布 ZIP](../releases/windows/ArchScope-Portable-0.1.11-win-x64.zip) から展開してそのまま起動できる。利用中のデータは `data` に集約し、移動や更新時に引き継ぐ。外部リポジトリや認証情報は別途用意する。
+
+0.1.11 では[接続図でカードを選ぶ](04-screen-design.md#connected-resources)と、一覧が該当行までスクロールする。一覧の各行にリソースのアイコンを追加した。[検証記録](10-benchmarks.md#checks-connection-rows)を参照。
 
 0.1.10 では[接続リソース一覧](04-screen-design.md#connected-resources)で行を選ぶと、起点と倍率を保ったまま、選んだカードを図の中央に表示する。[検証記録](10-benchmarks.md#checks-connection-list)を参照。
 

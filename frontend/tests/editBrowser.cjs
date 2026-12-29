@@ -736,6 +736,125 @@ async function changeConnectionRoot(browser) {
   );
 }
 
+async function longConnectionRow(browser) {
+  const fixture = chainGraph(3);
+  const name = "W".repeat(85);
+  fixture.nodes["card-2"].logical_id = name;
+  const page = await screen(browser, false, fixture);
+  await card(page, "card-0").click();
+  await button(page, "このリソースと接続先に絞る").click();
+  const dialog = page.locator('dialog[aria-label="接続リソース"]');
+  await page.setViewportSize({ width: 880, height: 415 });
+  await button(dialog, "全体表示").click();
+  await card(dialog, name).click();
+
+  // A wrapped row taller than the list must reveal its top and whole icon.
+  const row = dialog
+    .locator(".connection-items button[aria-pressed=true]")
+    .filter({ hasText: name });
+  const bounds = await row.evaluate((item) => {
+    const list = item.closest(".connection-items");
+    const top = list.getBoundingClientRect().top + list.clientTop;
+    const box = item.getBoundingClientRect();
+    const icon = item.querySelector(".resource-symbol").getBoundingClientRect();
+    return {
+      height: list.clientHeight,
+      rowHeight: box.height,
+      offset: box.top - top,
+      iconTop: icon.top - top,
+      iconBottom: icon.bottom - top,
+    };
+  });
+  assert.ok(bounds.rowHeight > bounds.height);
+  assert.ok(Math.abs(bounds.offset) <= 1, JSON.stringify(bounds));
+  assert.ok(
+    bounds.iconTop >= 0 && bounds.iconBottom <= bounds.height,
+    JSON.stringify(bounds),
+  );
+  await page.close();
+  console.log("Connected resources: a tall row reveals its heading and icon");
+}
+
+async function checkConnectionRows(dialog, rows, search, manual) {
+  const items = dialog.locator(".connection-items");
+  const top = () => items.evaluate((el) => el.scrollTop);
+  const rewind = () => items.evaluate((el) => el.scrollTo(0, 0));
+  const middle = rows.filter({ hasText: "card-125" });
+  const other = rows.filter({ hasText: "card-100" });
+  const target = card(dialog, "card-125");
+  const outer = () => dialog.evaluate((el) => [window.scrollY, el.scrollTop]);
+  const before = await outer();
+  async function checkView() {
+    assert.deepEqual(await connectionCamera(dialog, "card-0"), manual);
+    assert.deepEqual(await outer(), before);
+  }
+  // Inspect the list directly. Clicking a row to test its visibility would
+  // scroll the list automatically and hide a missing diagram-to-list update.
+  function visible(row) {
+    return row.evaluate((button) => {
+      const list = button.closest(".connection-items");
+      const top = list.getBoundingClientRect().top + list.clientTop;
+      const box = button.getBoundingClientRect();
+      return box.top >= top - 1 && box.bottom <= top + list.clientHeight + 1;
+    });
+  }
+  assert.equal(await visible(middle), false);
+  await target.click();
+  await checkView();
+  assert.equal(await middle.getAttribute("aria-pressed"), "true");
+  assert.ok(await visible(middle));
+  assert.equal(await rows.locator(".resource-symbol").count(), 251);
+  assert.ok(await middle.locator(".resource-symbol").isVisible());
+  assert.equal(await middle.locator("span").innerText(), "間接・125段先");
+
+  // A repeated choice leaves a visible row in place, but reveals it again
+  // after the user has scrolled away, including via keyboard activation.
+  await middle.evaluate((row) => {
+    const list = row.closest(".connection-items");
+    list.scrollTop +=
+      row.getBoundingClientRect().top - list.getBoundingClientRect().top - 24;
+  });
+  const adjusted = await top();
+  assert.ok(await visible(middle));
+  await target.click();
+  await checkView();
+  assert.equal(await top(), adjusted);
+  await rewind();
+  await target.press("Enter");
+  await checkView();
+  assert.ok(await visible(middle));
+
+  // Follow an added selection, but do not jump to either row on removal.
+  const extra = card(dialog, "card-100");
+  await extra.click({ modifiers: ["Control"] });
+  await checkView();
+  assert.ok(await visible(other));
+  assert.equal(await middle.getAttribute("aria-pressed"), "true");
+  assert.equal(await other.getAttribute("aria-pressed"), "true");
+  await rewind();
+  await extra.click({ modifiers: ["Control"] });
+  await checkView();
+  assert.equal(await other.getAttribute("aria-pressed"), "false");
+  assert.equal(await top(), 0);
+
+  // Keep a matching search, clearing it only to reveal an excluded row.
+  await search.fill("card-1");
+  await target.click();
+  await checkView();
+  assert.equal(await search.inputValue(), "card-1");
+  assert.ok(await visible(middle));
+  await search.fill("card-0");
+  assert.equal(await middle.count(), 0);
+  await target.click();
+  await checkView();
+  assert.equal(await search.inputValue(), "");
+  assert.ok(await visible(middle));
+  assert.equal(
+    await rows.filter({ hasText: "card-0" }).locator("span").innerText(),
+    "起点",
+  );
+}
+
 async function largeComponent(browser) {
   const fixture = chainGraph(251);
   const page = await screen(browser, false, fixture);
@@ -777,16 +896,11 @@ async function largeComponent(browser) {
   await button(dialog, "全体表示").click();
   const fit = await connectionCamera(dialog, "card-0");
   assert.ok(Math.abs(fit.zoom - 1) < 0.001);
-  await card(dialog, "card-125").click();
-  assert.equal(
-    await card(dialog, "card-125").getAttribute("aria-pressed"),
-    "true",
-  );
-  assert.deepEqual(await connectionCamera(dialog, "card-0"), fit);
   await button(dialog, "拡大").click();
   const manual = await connectionCamera(dialog, "card-0");
   assert.ok(manual.zoom > fit.zoom);
   const search = dialog.getByLabel("接続リソース一覧を検索");
+  await checkConnectionRows(dialog, rows, search, manual);
   await search.fill("card-250");
   assert.equal(await rows.count(), 1);
   assert.deepEqual(await connectionCamera(dialog, "card-0"), manual);
@@ -1329,6 +1443,7 @@ async function run(browser) {
     await browserEdits(browser);
     await connectedResources(browser);
     await changeConnectionRoot(browser);
+    await longConnectionRow(browser);
     await largeComponent(browser);
     await incomingArrows(browser, 4);
     await incomingArrows(browser, 250);

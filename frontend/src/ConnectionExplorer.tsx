@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import { connectedView, withinHops } from "./connected";
 import { connectionLayout, visibleDistances } from "./connectionLayout";
@@ -8,7 +15,7 @@ import type { Layout } from "./layout";
 import { selectCards, type Edit } from "./editModel";
 import { applyVisibility } from "./viewModel";
 import { filterCount, noFilter } from "./resourceFilter";
-import { DiagramVisibility } from "./ResourceList";
+import { DiagramVisibility, ResourceIcon } from "./ResourceList";
 import { HiddenCards } from "./HiddenCards";
 
 export type ConnectionView = {
@@ -31,6 +38,23 @@ type Props = {
     connection: ConnectionView,
   ) => ReactNode;
 };
+
+function matchesSearch(node: Graph["nodes"][string], term: string) {
+  return [resourceName(node), node.logical_id, node.type, node.repository].some(
+    (value) => value?.toLowerCase().includes(term),
+  );
+}
+
+// Scrolling the entire dialog would also move the diagram on short screens.
+function revealRow(row: HTMLElement, container: HTMLElement) {
+  const bounds = row.getBoundingClientRect();
+  const top = container.getBoundingClientRect().top + container.clientTop;
+  const bottom = top + container.clientHeight;
+  if (bounds.top < top || bounds.height > container.clientHeight)
+    container.scrollTop += bounds.top - top;
+  else if (bounds.bottom > bottom)
+    container.scrollTop += bounds.bottom - bottom;
+}
 
 export function ConnectionExplorer(props: Props) {
   const [open, setOpen] = useState(false);
@@ -126,6 +150,17 @@ function Explorer({
         : choices;
     return ids.filter((id) => Object.hasOwn(shown.subset.nodes, id));
   }, [view, choices, root, shown]);
+  const [rowRequest, setRowRequest] = useState<{ id: string }>();
+  const row = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const item = row.current;
+    const list = item?.parentElement;
+    if (!item || !list) return;
+    revealRow(item, list);
+    // At low heights the list itself can be below the controls.
+    if (list.parentElement) revealRow(item, list.parentElement);
+  }, [rowRequest]);
+
   function selectFromList(id: string, extend: boolean) {
     const next = selectCards(selected, id, extend);
     select(next);
@@ -139,8 +174,18 @@ function Explorer({
         layout,
         selected,
         (id, extend) => {
+          const next = selectCards(selected, id, extend);
           setFocus(null);
-          select(selectCards(selected, id, extend));
+          select(next);
+          if (!next.includes(id)) return;
+          // Keep matching searches, but reveal cards outside the results.
+          find((query) => {
+            const term = query.trim().toLowerCase();
+            return !term || matchesSearch(shown.subset.nodes[id], term)
+              ? query
+              : "";
+          });
+          setRowRequest({ id });
         },
         { root, limit, focus },
       ),
@@ -158,11 +203,7 @@ function Explorer({
   const { direct } = view;
   const term = search.trim().toLowerCase();
   const matches = term
-    ? entries.filter(({ node: n }) =>
-        [resourceName(n), n.logical_id, n.type, n.repository].some((v) =>
-          v?.toLowerCase().includes(term),
-        ),
-      )
+    ? entries.filter(({ node }) => matchesSearch(node, term))
     : entries;
   return (
     <dialog
@@ -266,11 +307,13 @@ function Explorer({
             {matches.map(({ node: n, hops }) => (
               <button
                 key={n.id}
+                ref={rowRequest?.id === n.id ? row : undefined}
                 aria-pressed={selected.includes(n.id)}
                 onClick={(e) =>
                   selectFromList(n.id, e.ctrlKey || e.shiftKey || e.metaKey)
                 }
               >
+                <ResourceIcon type={n.type} />
                 <span>
                   {hops === 0
                     ? "起点"

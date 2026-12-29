@@ -196,12 +196,13 @@ dialog.diagram-workspace {
 }
 .connection-items {
   overflow: auto;
-  min-height: 64px;
+  min-height: 72px;
 }
 .connection-items button {
+  position: relative;
   display: block;
   width: 100%;
-  padding: 10px;
+  padding: 10px 10px 10px 48px;
   margin: 0 0 5px;
   text-align: left;
   white-space: normal;
@@ -209,6 +210,15 @@ dialog.diagram-workspace {
   background: transparent;
   color: inherit;
   border: 1px solid #8996a855;
+}
+.connection-items .resource-symbol {
+  position: absolute;
+  left: 10px;
+  /* Keep the icon in the first visible part of a long, wrapped row. */
+  top: min(50%, 36px);
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
 }
 .connection-items button:hover {
   background: #568db51a;
