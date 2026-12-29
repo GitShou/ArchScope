@@ -22,7 +22,7 @@ export type View = {
   targetIndex: number;
   sel: string;
   edit: Edit;
-  camera?: { zoom: number; x: number; y: number };
+  camera?: { zoom: number; fit?: number; x: number; y: number };
 };
 export type Snapshot = {
   dark: boolean;

@@ -32,7 +32,7 @@ export function panAxis(
   return positionAxis(size, next, zoom);
 }
 
-function positionAxis(size: number, next: number, zoom: number) {
+export function positionAxis(size: number, next: number, zoom: number) {
   const scroll = Math.max(0, Math.ceil(-next));
   return {
     scroll,

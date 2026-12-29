@@ -998,7 +998,11 @@ const root = "http://127.0.0.1:" + process.argv[2];
           ]),
         ),
       );
+    const area = () => page.locator(".canvas svg").evaluate(({ viewBox }) =>
+      viewBox.baseVal.width * viewBox.baseVal.height,
+    );
     const original = await geometry();
+    const originalArea = await area();
     const mode = label("構成図の種類");
     const depth = label("構成図の詳細度");
     await filter().click();
@@ -1015,7 +1019,7 @@ const root = "http://127.0.0.1:" + process.argv[2];
     await waitCount(cards(), 3);
     const { Files: removed, ...remaining } = original;
     assert.ok(removed);
-    assert.deepEqual(await geometry(), remaining);
+    assert.deepEqual(Object.keys(await geometry()).sort(), Object.keys(remaining).sort());
     await button("全解除", hiddenChoices).click();
     await waitCount(cards(), 4);
     assert.deepEqual(await geometry(), original);
@@ -1023,10 +1027,8 @@ const root = "http://127.0.0.1:" + process.argv[2];
     assert.equal(await s3.isChecked(), false);
     await s3.check();
     await waitCount(cards(), 2);
-    assert.deepEqual(await geometry(), {
-      App: original.App,
-      Queue: original.Queue,
-    });
+    assert.deepEqual(Object.keys(await geometry()).sort(), ["App", "Queue"]);
+    assert.ok(await area() < originalArea, "Hiding the S3 service must reclaim the unused space");
     await page.keyboard.press("Escape");
     await mode.selectOption("1");
     await depth.selectOption("3");
@@ -1075,7 +1077,7 @@ const root = "http://127.0.0.1:" + process.argv[2];
     await waitCount(cards(), 4);
     assert.deepEqual(await geometry(), original);
     console.log(
-      "temporary hide: names, services, geometry, level and mode switches, restore and independent list OK",
+      "temporary hide: names, services, compact layout, level and mode switches, restore and independent list OK",
     );
     await cards().nth(0).click();
     await cards()

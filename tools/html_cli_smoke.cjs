@@ -56,7 +56,11 @@ async function verify(browser, file, level) {
       item.getAttribute("transform"),
     ])),
   );
+  const areaInDiagram = () => page.locator(".canvas svg").evaluate(({ viewBox }) =>
+    viewBox.baseVal.width * viewBox.baseVal.height,
+  );
   const original = await positions();
+  const fullArea = await areaInDiagram();
   await page.getByRole("button", { name: "非表示", exact: true }).click();
   const picker = page.getByRole("group", { name: "非表示にするリソース" });
   await picker.getByRole("button", { name: "リソース名", exact: true }).click();
@@ -69,14 +73,17 @@ async function verify(browser, file, level) {
   await target.check();
   await count(2);
   const remaining = await positions();
-  for (const [name, transform] of Object.entries(remaining)) {
-    assert.equal(transform, original[name]);
-    assert.doesNotMatch(name, level === "local" ? /WorkerAlpha/ : /Lambda/);
-  }
+  const hidden = level === "local" ? /WorkerAlpha/ : /Lambda/;
+  assert.deepEqual(
+    Object.keys(remaining).sort(),
+    Object.keys(original).filter((name) => !hidden.test(name)).sort(),
+  );
+  assert.ok(await areaInDiagram() < fullArea, "The visible pair must fit in a smaller drawing");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "すべて再表示", exact: true }).click();
   await count(3);
   assert.deepEqual(await positions(), original);
+  assert.equal(await areaInDiagram(), fullArea);
   const canvas = page.locator(".canvas");
   const image = canvas.locator("svg").first();
   const before = await image.boundingBox();

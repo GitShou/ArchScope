@@ -200,14 +200,12 @@ function Diagram({
   editor: ReturnType<typeof useEdits>;
   lines: Link[];
 }) {
-  const layoutGraph = beforeHide?.graph ?? graph;
-  const layoutLines = beforeHide?.lines ?? lines;
   const signature = useMemo(
     () =>
       rendered
         ? ""
-        : layoutSignature(layoutGraph, layoutLines, mode, depth, placement),
-    [layoutGraph, layoutLines, depth, placement, mode, rendered],
+        : layoutSignature(graph, lines, mode, depth, placement, beforeHide),
+    [graph, lines, depth, placement, mode, rendered, beforeHide],
   );
   const [loaded, set] = useState<{ signature: string; layout?: Layout }>();
   const current = loaded?.signature === signature ? loaded : undefined;
@@ -222,20 +220,20 @@ function Diagram({
     preview?: Record<string, Pos>;
   }>();
   const fixed = useMemo(
-    () => position(base, layoutLines, editor.pins),
-    [base, layoutLines, editor.pins],
+    () => position(base, lines, editor.pins),
+    [base, lines, editor.pins],
   );
   const layout = useMemo(
     () =>
       visibleLayout(
         rendered ??
           (drag?.preview
-            ? position(base, layoutLines, { ...editor.pins, ...drag.preview })
+            ? position(base, lines, { ...editor.pins, ...drag.preview })
             : fixed),
         graph,
         beforeHide,
       ),
-    [rendered, drag, base, layoutLines, editor.pins, fixed, graph, beforeHide],
+    [rendered, drag, base, lines, editor.pins, fixed, graph, beforeHide],
   );
   function dragPoint(e: React.PointerEvent<SVGGElement>, id: string) {
     if (
@@ -314,6 +312,11 @@ function Diagram({
   );
   return (
     <ZoomCanvas
+      key={
+        connection && rendered
+          ? JSON.stringify(Object.keys(graph.nodes))
+          : undefined
+      }
       layout={layout}
       selected={selected}
       camera={connection ? undefined : initial?.camera}

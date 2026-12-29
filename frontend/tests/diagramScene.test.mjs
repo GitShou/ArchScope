@@ -159,7 +159,7 @@ test("an existing rejected pin remains where the manual renderer put it", async 
   assert.deepEqual(scene.edit.pins.a, edit.pins.a);
 });
 
-test("temporary hiding removes only visible endpoints and preserves the original routed scene", async () => {
+test("temporary hiding compacts visible cards and routes without changing the original scene", async () => {
   const base = await sceneFor(graph, options, clear);
   const edit = {
     ...clear,
@@ -172,18 +172,35 @@ test("temporary hiding removes only visible endpoints and preserves the original
   const first = original.lines[0].b;
   const hide = { ...options, hide: { ...options.filter, ids: [first, "d"] } };
   const reduced = await sceneFor(graph, hide, edit, original);
-  assert.equal(reduced.base, original.base);
+  assert.notEqual(reduced.base, original.base);
   const second = original.lines[1];
   assert.deepEqual(reduced.lines, [second]);
-  assert.deepEqual(reduced.layout.paths, [original.layout.paths[1]]);
   assert.equal(reduced.metrics.cards, 2);
   assert.equal(reduced.metrics.links, 1);
-  assert.equal(reduced.layout.w, original.layout.w);
-  assert.equal(reduced.layout.h, original.layout.h);
-  assert.deepEqual(reduced.layout.pos, {
-    a: original.layout.pos.a,
-    [second.b]: original.layout.pos[second.b],
-  });
+  assert.deepEqual(reduced.full.layout, original.layout);
+  assert.ok(
+    reduced.layout.w * reduced.layout.h < original.layout.w * original.layout.h,
+  );
+  assert.deepEqual(
+    Object.keys(reduced.layout.pos).sort(),
+    ["a", second.b].sort(),
+  );
+  // A saved position below the shortened frame is clamped for display only.
+  assert.equal(reduced.layout.pos.a.x, original.layout.pos.a.x);
+  assert.ok(reduced.layout.pos.a.y + 86 <= reduced.layout.h);
+  assert.deepEqual(reduced.edit.pins.a, original.layout.pos.a);
+  const compact = await sceneFor(
+    {
+      ...graph,
+      nodes: reduced.graph.nodes,
+      edges: graph.edges.filter((e) => e.target_id === second.b),
+    },
+    options,
+    edit,
+  );
+  assert.deepEqual(reduced.layout.paths, compact.layout.paths);
+  assert.deepEqual(reduced.layout.pos, compact.layout.pos);
+  assert.deepEqual(edit.pins.d, base.layout.pos.d);
   const restored = await sceneFor(graph, options, edit, reduced);
   assert.deepEqual(restored.layout, original.layout);
   await assert.rejects(
@@ -220,7 +237,7 @@ test("empty boundaries and captions for hidden networks do not leak into the vis
     label: "secret",
   };
   const layout = {
-    pos: { a: { x: 64, y: 58 }, v: { x: 270, y: 58 }, b: { x: 520, y: 58 } },
+    pos: { a: { x: 64, y: 58 } },
     w: 1000,
     h: 240,
     frames: [frame, { ...frame, x: 500, id: "unused", label: "unused" }],

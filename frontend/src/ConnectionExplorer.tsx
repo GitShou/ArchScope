@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { connectedView, withinHops } from "./connected";
-import { connectionLayout } from "./connectionLayout";
+import { connectionLayout, visibleDistances } from "./connectionLayout";
 import { resourceName, type ResourceSort } from "./resourceSort";
 import type { Graph, Link } from "./model";
 import type { Layout } from "./layout";
@@ -9,7 +9,7 @@ import { selectCards, type Edit } from "./editModel";
 import { applyVisibility } from "./viewModel";
 import { filterCount, noFilter } from "./resourceFilter";
 import { DiagramVisibility } from "./ResourceList";
-import { HiddenCards, HideSelection } from "./HiddenCards";
+import { HiddenCards } from "./HiddenCards";
 
 type Props = {
   graph: Graph;
@@ -43,7 +43,7 @@ export function ConnectionExplorer(props: Props) {
 
 function Explorer({
   graph,
-  root,
+  root: initialRoot,
   edit,
   sharedLinks,
   sort,
@@ -53,7 +53,14 @@ function Explorer({
   const modal = useRef<HTMLDialogElement>(null);
   // Each dialog starts with its own range and no hidden cards.
   const [limit, setLimit] = useState<number | "all">(2);
-  const [choices, select] = useState([root]);
+  const [origin, setOrigin] = useState(initialRoot);
+  const [choices, select] = useState([initialRoot]);
+  // A refreshed analysis can remove the active resource while the dialog is open.
+  const root =
+    Object.hasOwn(graph.nodes, origin) ||
+    (!sharedLinks && Object.hasOwn(edit.external ?? {}, origin))
+      ? origin
+      : initialRoot;
   const [hide, setHide] = useState(noFilter);
   const [search, find] = useState("");
   const component = useMemo(
@@ -67,16 +74,13 @@ function Explorer({
   }, [component]);
   const view = useMemo(() => {
     const { nodes, lines, distance } = withinHops(component, limit);
-    const entries = Array.from(distance, ([id, hops]) => ({
-      node: nodes[id],
-      hops,
-    }));
+    let direct = 0;
+    for (const hops of distance.values()) if (hops === 1) direct++;
     return {
       graph: { ...graph, nodes },
       lines,
-      entries,
-      layout: connectionLayout(distance, lines),
-      direct: entries.filter((e) => e.hops === 1).length,
+      distance,
+      direct,
     };
   }, [graph, component, limit]);
   useEffect(() => {
@@ -86,6 +90,20 @@ function Explorer({
     () => applyVisibility(view.graph, view.lines, hide),
     [view, hide],
   );
+  // Repack the visible cards, retaining the original hop counts even when
+  // the root or an intermediate resource is hidden. Search only affects the list.
+  const { entries, layout } = useMemo(() => {
+    const distance = shown.beforeHide
+      ? visibleDistances(view.distance, shown.subset.nodes)
+      : view.distance;
+    return {
+      entries: Array.from(distance, ([id, hops]) => ({
+        node: shown.subset.nodes[id],
+        hops,
+      })),
+      layout: connectionLayout(distance, shown.lines),
+    };
+  }, [shown, view.distance]);
   const selected = useMemo(() => {
     // A pending AI decision may remove the selection from the connected component.
     // A temporary hide only masks the selection until the card is shown again.
@@ -97,21 +115,20 @@ function Explorer({
   }, [view, choices, root, shown]);
   const diagram = useMemo(
     () =>
-      render(shown, view.layout, selected, (id, extend) =>
+      render(shown, layout, selected, (id, extend) =>
         select(selectCards(selected, id, extend)),
       ),
-    [shown, view, selected, render],
+    [shown, layout, selected, render],
   );
+  const nextRoot =
+    selected.length === 1 && selected[0] !== root ? selected[0] : undefined;
+  function changeRoot() {
+    if (!nextRoot) return;
+    setOrigin(nextRoot);
+    select([nextRoot]);
+    find("");
+  }
   const { direct } = view;
-  const entries = useMemo(
-    () =>
-      shown.beforeHide
-        ? view.entries.filter(({ node }) =>
-            Object.hasOwn(shown.subset.nodes, node.id),
-          )
-        : view.entries,
-    [shown, view],
-  );
   const term = search.trim().toLowerCase();
   const matches = term
     ? entries.filter(({ node: n }) =>
@@ -129,10 +146,10 @@ function Explorer({
     >
       <header>
         <strong>接続リソース</strong>
-        <span>
+        <span aria-live="polite">
           起点 {resourceName(view.graph.nodes[root])} ・ 範囲内{" "}
-          {view.entries.length} / 全 {component.distance.size} 件（直接 {direct}{" "}
-          件、間接 {view.entries.length - direct - 1} 件）
+          {view.distance.size} / 全 {component.distance.size} 件（直接 {direct}{" "}
+          件、間接 {view.distance.size - direct - 1} 件）
           <br />
           {sharedLinks ? "共有された範囲内で、" : ""}
           元の図の表示条件を一時的に外し、矢印の向きに関係なく接続をたどります。
@@ -140,28 +157,6 @@ function Explorer({
         <button onClick={() => modal.current?.close()}>元の図に戻る</button>
       </header>
       <div className="resource-tools connection-visibility">
-        <label className="connection-range">
-          <span>表示範囲</span>
-          <select
-            aria-label="接続の表示範囲"
-            value={limit}
-            onChange={(e) =>
-              setLimit(
-                e.target.value === "all" ? "all" : Number(e.target.value),
-              )
-            }
-          >
-            {ranges.map((hops) => (
-              <option key={hops} value={hops}>
-                {hops === 1 ? "1段先まで（直接のみ）" : hops + "段先まで"}
-              </option>
-            ))}
-            {limit !== "all" && limit > ranges.length && (
-              <option value={limit}>{limit}段先まで</option>
-            )}
-            <option value="all">すべて</option>
-          </select>
-        </label>
         {filterCount(hide) ? (
           <HiddenCards
             nodes={Object.values(component.nodes)}
@@ -185,9 +180,31 @@ function Explorer({
           <div className="connection-list-heading">
             <strong>接続リソース一覧</strong>
             <small>
-              {matches.length} / {view.entries.length} 件表示
+              {matches.length} / {view.distance.size} 件表示
             </small>
           </div>
+          <label className="connection-range">
+            <span>表示範囲</span>
+            <select
+              aria-label="接続の表示範囲"
+              value={limit}
+              onChange={(e) =>
+                setLimit(
+                  e.target.value === "all" ? "all" : Number(e.target.value),
+                )
+              }
+            >
+              {ranges.map((hops) => (
+                <option key={hops} value={hops}>
+                  {hops === 1 ? "1段先まで（直接のみ）" : hops + "段先まで"}
+                </option>
+              ))}
+              {limit !== "all" && limit > ranges.length && (
+                <option value={limit}>{limit}段先まで</option>
+              )}
+              <option value="all">すべて</option>
+            </select>
+          </label>
           <input
             type="search"
             aria-label="接続リソース一覧を検索"
@@ -204,8 +221,20 @@ function Explorer({
                   : "")
               : "カードを選択してください"}
           </small>
-          <HideSelection ids={selected} filter={hide} change={setHide} />
-          <div className="connection-items">
+          <button
+            type="button"
+            className={nextRoot ? "primary" : undefined}
+            disabled={!nextRoot}
+            onClick={changeRoot}
+            title={
+              nextRoot
+                ? "表示範囲と非表示条件を保って接続をたどり直します"
+                : "現在の起点以外から1件選択してください"
+            }
+          >
+            このリソースを起点にする
+          </button>
+          <div className="connection-items" key={root}>
             {matches.map(({ node: n, hops }) => (
               <button
                 key={n.id}

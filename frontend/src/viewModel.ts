@@ -150,7 +150,7 @@ export function prepareView(g: Graph | undefined, options: ViewOptions) {
         total: Object.keys(edited.nodes).length,
       };
   // Hide only after projection, manual grouping and the 250-card threshold.
-  // Keep the original graph for layout and for restoring unchecked choices.
+  // Retain original membership and choices, then arrange the visible graph.
   const original =
     source && filtered ? { ...source, nodes: filtered.nodes } : source;
   const shown = original
@@ -178,7 +178,7 @@ export function prepareView(g: Graph | undefined, options: ViewOptions) {
   };
 }
 
-// Both diagrams traverse and lay out the complete graph before masking cards.
+// Resolve traversal and membership first. Only visible endpoints enter layout.
 export function applyVisibility(
   original: Graph,
   originalLines: Link[],

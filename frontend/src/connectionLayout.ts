@@ -1,5 +1,5 @@
 import type { Layout } from "./layout";
-import type { Link } from "./model";
+import type { Graph, Link } from "./model";
 
 type Point = Layout["pos"][string];
 const width = 200,
@@ -61,6 +61,16 @@ function route(a: Point, b: Point, index: number): Point[] {
   return [start, { x, y: start.y }, { x, y }, { x: end.x, y }, end];
 }
 
+export function visibleDistances(
+  distance: Map<string, number>,
+  nodes: Graph["nodes"],
+) {
+  const visible = new Map<string, number>();
+  for (const [id, hops] of distance)
+    if (Object.hasOwn(nodes, id)) visible.set(id, hops);
+  return visible;
+}
+
 export function connectionLayout(
   distance: Map<string, number>,
   lines: Link[],
@@ -68,23 +78,18 @@ export function connectionLayout(
   const count = distance.size;
   if (!count || (count <= 250 && lines.length <= 500)) return;
 
-  // Shortest hop counts are at most V - 1. Keep input order within a
-  // level and put any disconnected cards after the reachable component.
-  const levels: string[][] = Array.from({ length: count + 1 }, () => []);
-  for (const [id, hops] of distance) (levels[hops] ?? levels[count]).push(id);
+  // Hiding cards can leave gaps and distances greater than the visible count.
+  // Stable sorting preserves traversal order within each distance.
+  const ordered = Array.from(distance).sort(([, a], [, b]) => a - b);
   const columns = Math.ceil(Math.sqrt(count));
   const pos: Layout["pos"] = Object.create(null);
-  let index = 0;
-  for (const level of levels) {
-    for (const id of level) {
-      const row = Math.floor(index / columns);
-      const col = index % columns;
-      pos[id] = {
-        x: margin + col * (width + gap),
-        y: margin + row * (height + gap),
-      };
-      index++;
-    }
+  for (const [index, [id]] of ordered.entries()) {
+    const row = Math.floor(index / columns);
+    const col = index % columns;
+    pos[id] = {
+      x: margin + col * (width + gap),
+      y: margin + row * (height + gap),
+    };
   }
   return {
     w: 2 * margin + columns * (width + gap) - gap,

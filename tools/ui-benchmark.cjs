@@ -33,6 +33,15 @@ async function visibility(page) {
   return page.getByRole("group", { name: "非表示にするリソース" });
 }
 
+// A new ELK pass can briefly detach the entire SVG. Wait for the complete
+// replacement before checking coordinates, links or the restored zoom.
+async function waitForCards(scope, count) {
+  const cards = scope.locator(".canvas svg g[data-index]");
+  await cards.nth(count).waitFor({ state: "detached" });
+  if (count) await cards.nth(count - 1).waitFor();
+  assert.equal(await cards.count(), count);
+}
+
 function assets() {
   if (flags.assets)
     return Object.fromEntries(
@@ -289,7 +298,7 @@ async function measure(browser, files) {
   await page.close();
 }
 
-async function reopen(page, level, expected, forbidden = []) {
+async function reopen(page, level, expected, forbidden = [], restoredSource) {
   const menu = page.locator("details.download");
   if (!(await menu.evaluate((el) => el.open)))
     await menu.locator("summary").first().click();
@@ -357,7 +366,14 @@ async function reopen(page, level, expected, forbidden = []) {
       );
       await offline.getByRole("button", { name: "extra の非表示を解除" }).click();
       await offline.locator('.canvas g[aria-label="extra"]').waitFor();
-      assert.equal(await offline.locator(".canvas svg g[data-index]").count(), 5);
+      await waitForCards(offline, 5);
+      // The pin lies under extra in the full layout. Avoid overlap without
+      // discarding the manual position in the compact layout.
+      assert.equal(await offline.locator(selector).getAttribute("transform"), restoredSource);
+      const picker = await visibility(offline);
+      await picker.getByRole("button", { name: /^リソース名/ }).click();
+      await picker.getByRole("checkbox", { name: /extra/ }).check();
+      await waitForCards(offline, 4);
       assert.equal(
         await offline.locator(selector).getAttribute("transform"),
         await page.locator(selector).getAttribute("transform"),
@@ -380,17 +396,20 @@ async function reopen(page, level, expected, forbidden = []) {
       assert.equal(await scope.inputValue(), "2");
       await scope.selectOption("all");
       await dialog.locator(".canvas").waitFor();
-      assert.equal(await dialog.locator(".canvas g[data-index]").count(),reachable.size);
-      await dialog.getByRole("button", { name: "このカードを一時的に隠す" }).click();
-      assert.equal(await dialog.locator(".canvas g[data-index]").count(), reachable.size - 1);
-      await dialog.locator(".resource-picker > button").click();
-      const choices = dialog.getByRole("group", { name: "非表示にするリソース" });
+      await waitForCards(dialog, reachable.size);
+      assert.equal(await dialog.getByRole("button", { name: /一時的に隠す/ }).count(), 0);
+      const choices = await visibility(dialog);
       await choices.getByRole("button", { name: /^リソース名/ }).click();
+      const rootChoice = choices.locator("label").filter({ has: offline.getByTitle(root, { exact: true }) });
+      await rootChoice.getByRole("checkbox").check();
+      await waitForCards(dialog, reachable.size - 1);
       assert.equal(await choices.getByRole("checkbox").count(), reachable.size);
       const dialogText = await dialog.innerText();
       for (const value of forbidden) assert.ok(!dialogText.includes(value), "Disclosure in shared connections");
+      await offline.keyboard.press("Escape");
+      await choices.waitFor({state:"detached"});
       await dialog.getByRole("button", {name:"すべて再表示"}).click();
-      assert.equal(await dialog.locator(".canvas g[data-index]").count(), reachable.size);
+      await waitForCards(dialog, reachable.size);
       await dialog.getByRole("button", {name:"元の図に戻る"}).click();
       await dialog.waitFor({state:"detached"});
       const depth = offline.getByLabel("構成図の詳細度");
@@ -424,29 +443,41 @@ async function smoke(browser, files) {
     ])),
   );
   const original = await positions();
-  await page.getByRole("button", {name:"拡大", exact:true}).click();
-  const scale=()=>page.locator(".canvas").evaluate(el=>el.style.getPropertyValue("--zoom"));
-  const startZoom=await scale();
-  assert.ok(Number(startZoom)>1);
+  const drawingWidth = () => page.locator(".canvas svg").evaluate(svg => svg.viewBox.baseVal.width);
+  const width = await drawingWidth();
+  const zoomIn = page.getByRole("button", { name: "拡大", exact: true });
+  await zoomIn.click();
+  const scale = () => page.locator(".canvas").evaluate(el => Number(el.style.getPropertyValue("--zoom") || 1));
+  const startZoom = await scale();
+  assert.ok(startZoom > 1);
   const picker = await visibility(page);
   await picker.getByRole("button", { name: "リソース名", exact: true }).click();
   const search = picker.getByLabel("候補を検索");
   await search.fill("flowMiddle");
   assert.deepEqual(await positions(), original);
+  assert.equal(await scale(), startZoom);
   await picker.getByRole("checkbox", { name: /flowMiddle/ }).check();
-  await card("flowMiddle").waitFor({ state: "detached" });
-  const withoutMiddle = { ...original };
-  delete withoutMiddle.flowMiddle;
-  assert.deepEqual(await positions(), withoutMiddle);
+  await waitForCards(page, 4);
+  const compact = await positions();
+  assert.deepEqual(
+    Object.keys(compact).sort(),
+    Object.keys(original).filter(name => name !== "flowMiddle").sort(),
+  );
+  assert.ok(await drawingWidth() < width, "The missing middle step must not leave a blank column");
+  assert.notEqual(compact.flowTarget, original.flowTarget);
   assert.equal(await page.locator(".canvas g[data-edge]").count(), 1);
-  await search.fill("");
+  assert.equal(await scale(), 1);
+  await page.keyboard.press("Escape");
+  await zoomIn.click();
+  assert.ok(await scale() > 1);
+  await visibility(page);
   await picker.getByRole("button", { name:"全選択" }).click();
   await page.getByText(/この図のカードはすべて非表示/).waitFor();
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name:"すべて再表示",exact:true }).click();
   await card("extra").waitFor();
-  assert.equal(await scale(),startZoom);
-  await page.getByRole("button", {name:"全体表示",exact:true}).click();
+  assert.equal(await scale(), 1);
+  assert.equal(await drawingWidth(), width);
   assert.deepEqual(await positions(), original);
   await visibility(page);
   await picker.getByRole("button", { name: "リソース名", exact: true }).click();
@@ -501,7 +532,7 @@ async function smoke(browser, files) {
   });
   await page.mouse.up();
   assert.notEqual(await source.getAttribute("transform"), before);
-  const saved = await reopen(page, "local", 4);
+  const saved = await reopen(page, "local", 4, [], original.flowSource);
   assert.deepEqual(saved.view.hide.ids, ["n4"]);
   assert.ok(saved.view.edit.pins.n0);
   await page.locator("details.download > summary").click();
@@ -549,7 +580,7 @@ async function smoke(browser, files) {
   assert.match(await menu.locator('option[value="3"]').innerText(), /部分/);
   assert.deepEqual(errors, []);
   console.log(
-    "Passed minimap, center, hide and restore with stable positions, direct dependencies, clear, drag, HTML round trips, four shared levels, draw.io XML and cancelled history refresh",
+    "Passed minimap, center, compact hidden view and original layout restoration, direct dependencies, clear, drag, HTML round trips, four shared levels, draw.io XML and cancelled history refresh",
   );
   await page.close();
 }

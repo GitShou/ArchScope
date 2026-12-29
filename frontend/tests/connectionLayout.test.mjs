@@ -1,8 +1,77 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { connectionLayout } from "../src/connectionLayout.ts";
+import { connectionLayout, visibleDistances } from "../src/connectionLayout.ts";
 
 const link = (a, b) => ({ a, b, label: "connection" });
+const nodeMap = (ids) => Object.fromEntries(ids.map((id) => [id, { id }]));
+
+test("a hidden root or bridge does not change the distances of the remaining cards", () => {
+  const distance = new Map([
+    ["root", 0],
+    ["bridge", 1],
+    ["__proto__", 2],
+    ["constructor", 3],
+    ["target", 4],
+  ]);
+  const visible = visibleDistances(distance, nodeMap(["target", "__proto__"]));
+  assert.deepEqual(
+    [...visible],
+    [
+      ["__proto__", 2],
+      ["target", 4],
+    ],
+  );
+  assert.equal(visibleDistances(distance, {}).size, 0);
+  assert.deepEqual(
+    visibleDistances(distance, nodeMap([...distance.keys()])),
+    distance,
+  );
+});
+
+test("reflow removes hidden blocks, resizes the grid and reroutes surviving links", () => {
+  const ids = Array.from({ length: 540 }, (_, i) => "node" + i);
+  const distance = new Map(ids.map((id, i) => [id, i]));
+  const links = ids.slice(1).map((id, i) => link(ids[i], id));
+  const full = connectionLayout(distance, links);
+  const kept = [...ids.slice(0, 2), ...ids.slice(-254)];
+  const visible = visibleDistances(distance, nodeMap(kept));
+  const lines = links.filter(({ a, b }) => visible.has(a) && visible.has(b));
+  const smaller = connectionLayout(visible, lines);
+  assert.ok(smaller.w < full.w && smaller.h < full.h);
+  assert.equal(visible.get(kept[2]), 286);
+  assert.deepEqual(smaller.pos[kept[2]], full.pos[ids[2]]);
+  assert.equal(smaller.paths.length, 254);
+  assert.deepEqual(Object.keys(smaller.pos), kept);
+  for (const [i, { a, b }] of lines.entries()) {
+    assert.ok(onBorder(smaller.pos[a], smaller.paths[i][0]));
+    assert.ok(onBorder(smaller.pos[b], smaller.paths[i].at(-1)));
+  }
+  assert.deepEqual(connectionLayout(distance, links), full);
+  assert.equal(
+    connectionLayout(
+      visibleDistances(distance, nodeMap(ids.slice(-250))),
+      links.slice(-249),
+    ),
+    undefined,
+  );
+});
+
+test("sparse distances above the visible count remain ordered with stable ties", () => {
+  const distances = new Map([
+    ["furthest", 1200],
+    ["first", 800],
+    ["second", 800],
+    ["nearest", 301],
+  ]);
+  const lines = Array(501).fill(link("nearest", "first"));
+  const layout = connectionLayout(distances, lines);
+  assert.deepEqual(Object.keys(layout.pos), [
+    "nearest",
+    "first",
+    "second",
+    "furthest",
+  ]);
+});
 
 test("small views, including a single isolated root, use the normal layout", () => {
   assert.equal(connectionLayout(new Map(), []), undefined);

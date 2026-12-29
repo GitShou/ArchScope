@@ -1,14 +1,67 @@
 import {
+  Component,
   useLayoutEffect,
+  type RefObject,
   useState,
   useRef,
   type ReactNode,
   type PointerEvent,
 } from "react";
 import type { Layout } from "./layout";
-import { panAxis, wheelFactor, zoomAxis } from "./zoom";
+import { panAxis, positionAxis, wheelFactor, zoomAxis } from "./zoom";
 
-type Camera = { zoom: number; x: number; y: number; restored?: boolean };
+type Camera = {
+  zoom: number;
+  fit?: number;
+  x: number;
+  y: number;
+  restored?: boolean;
+};
+
+type DetailFrame = { fit: number; center: DOMPoint };
+type DetailProps = {
+  open: boolean;
+  canvas: RefObject<HTMLDivElement | null>;
+  restore: (previous: DetailFrame) => void;
+};
+
+// The grid changes width when the details panel opens or closes. Read the
+// previous center before the browser can clamp scrollLeft to the new bounds.
+class DetailTransition extends Component<
+  DetailProps,
+  unknown,
+  DetailFrame | null
+> {
+  getSnapshotBeforeUpdate(prev: DetailProps) {
+    if (prev.open === this.props.open) return null;
+    const area = this.props.canvas.current;
+    const svg = area?.querySelector("svg");
+    const matrix = svg?.getScreenCTM();
+    if (!area || !svg || !matrix?.a || !matrix.d) return null;
+    const frame = area.getBoundingClientRect();
+    const view = svg.viewBox.baseVal;
+    return {
+      fit: Math.min(frame.width / view.width, frame.height / view.height),
+      center: new DOMPoint(
+        frame.left + area.clientWidth / 2,
+        frame.top + area.clientHeight / 2,
+      ).matrixTransform(matrix.inverse()),
+    };
+  }
+
+  componentDidUpdate(
+    _: DetailProps,
+    _state: unknown,
+    previous?: DetailFrame | null,
+  ) {
+    if (previous) this.props.restore(previous);
+  }
+
+  render() {
+    return null;
+  }
+}
+
 export function captureCamera() {
   const el = document.querySelector<HTMLElement>(".canvas");
   const svg = el?.querySelector("svg");
@@ -18,6 +71,7 @@ export function captureCamera() {
   if (!s.width || !s.height) return;
   return {
     zoom: Number(el.style.getPropertyValue("--zoom") || 1),
+    fit: Number(el.style.getPropertyValue("--fit") || 1),
     x: (f.left + f.width / 2 - s.left) / s.width,
     y: (f.top + f.height / 2 - s.top) / s.height,
   };
@@ -40,6 +94,9 @@ export function ZoomCanvas({
   const diagram = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
   const zoom = useRef(1);
+  // User zoom is independent of the fit correction for the details column.
+  const fit = useRef(1);
+  const scale = () => zoom.current * fit.current;
   const [showMap, toggleMap] = useState(false);
   const viewport = useRef<SVGRectElement>(null);
   const card = Object.hasOwn(layout.pos, selected)
@@ -59,23 +116,32 @@ export function ZoomCanvas({
     const apply = () =>
       position(
         area,
-        panAxis(
+        positionAxis(
           size.width,
-          image.left - target.x,
-          area.clientWidth / 2,
-          zoom.current,
+          image.left - target.x + area.clientWidth / 2,
+          scale(),
         ),
-        panAxis(
+        positionAxis(
           size.height,
-          image.top - target.y,
-          area.clientHeight / 2,
-          zoom.current,
+          image.top - target.y + area.clientHeight / 2,
+          scale(),
         ),
       );
     const { clientWidth, clientHeight } = area;
     apply();
     if (area.clientWidth !== clientWidth || area.clientHeight !== clientHeight)
       apply();
+  }
+
+  function restoreDetails(previous: DetailFrame) {
+    const area = canvas.current!;
+    const frame = area.getBoundingClientRect();
+    const next = Math.min(frame.width / layout.w, frame.height / layout.h);
+    if (!next || !previous.fit) return;
+    fit.current *= previous.fit / next;
+    area.style.setProperty("--fit", String(fit.current));
+    if (card) center(card.x + 100, card.y + 43);
+    else center(previous.center.x, previous.center.y);
   }
 
   function navigate(e: PointerEvent<SVGSVGElement>) {
@@ -182,8 +248,8 @@ export function ZoomCanvas({
     const frame = el.getBoundingClientRect();
     if (e.clientX !== drag.x || e.clientY !== drag.y) drag.moved = true;
     // Track exact origins instead of accumulating the browser's subpixel rounding.
-    const x = panAxis(frame.width, drag.left, e.clientX - drag.x, zoom.current);
-    const y = panAxis(frame.height, drag.top, e.clientY - drag.y, zoom.current);
+    const x = panAxis(frame.width, drag.left, e.clientX - drag.x, scale());
+    const y = panAxis(frame.height, drag.top, e.clientY - drag.y, scale());
     drag.left = x.before - x.scroll;
     drag.top = y.before - y.scroll;
     drag.x = e.clientX;
@@ -214,14 +280,14 @@ export function ZoomCanvas({
       image.left - frame.left,
       pointer ? pointer.clientX - frame.left : undefined,
       ratio,
-      next,
+      next * fit.current,
     );
     const y = zoomAxis(
       frame.height,
       image.top - frame.top,
       pointer ? pointer.clientY - frame.top : undefined,
       ratio,
-      next,
+      next * fit.current,
     );
     if (pan.current) {
       pan.current.left = x.before - x.scroll;
@@ -237,7 +303,11 @@ export function ZoomCanvas({
     x: ReturnType<typeof zoomAxis>,
     y: ReturnType<typeof zoomAxis>,
   ) {
-    el.style.padding = `${y.before}px ${x.after}px ${y.after}px ${x.before}px`;
+    // Large margins must scroll without stretching the viewport itself.
+    el.style.setProperty(
+      "--canvas-padding",
+      `${y.before}px ${x.after}px ${y.after}px ${x.before}px`,
+    );
     el.scrollTo(x.scroll, y.scroll);
     track();
   }
@@ -246,8 +316,10 @@ export function ZoomCanvas({
     const el = canvas.current;
     if (!el) return;
     zoom.current = 1;
+    fit.current = 1;
+    el.style.removeProperty("--fit");
     el.style.removeProperty("--zoom");
-    el.style.removeProperty("padding");
+    el.style.removeProperty("--canvas-padding");
     el.scrollTo(0, 0);
     track();
   }
@@ -257,9 +329,11 @@ export function ZoomCanvas({
     if (camera && !camera.restored) {
       const area = canvas.current!;
       const frame = area.getBoundingClientRect();
-      const z = camera.zoom;
-      zoom.current = z;
-      area.style.setProperty("--zoom", String(z));
+      zoom.current = camera.zoom;
+      fit.current = camera.fit ?? 1;
+      const z = scale();
+      area.style.setProperty("--zoom", String(zoom.current));
+      area.style.setProperty("--fit", String(fit.current));
       position(
         area,
         panAxis(frame.width, 0, frame.width * (0.5 - camera.x * z), z),
@@ -276,8 +350,40 @@ export function ZoomCanvas({
         event,
       );
     }
+    // A new window size has its own fit. Otherwise opening in two columns
+    // and closing in one would compound the previous width ratio each time.
+    function refit() {
+      if (fit.current === 1) return;
+      const area = canvas.current!;
+      const frame = area.getBoundingClientRect();
+      const image = area.querySelector("svg")!.getBoundingClientRect();
+      const ratio = 1 / fit.current;
+      fit.current = 1;
+      area.style.removeProperty("--fit");
+      position(
+        area,
+        zoomAxis(
+          frame.width,
+          image.left - frame.left,
+          undefined,
+          ratio,
+          zoom.current,
+        ),
+        zoomAxis(
+          frame.height,
+          image.top - frame.top,
+          undefined,
+          ratio,
+          zoom.current,
+        ),
+      );
+    }
+    window.addEventListener("resize", refit);
     el.addEventListener("wheel", wheel, { passive: false });
-    return () => el.removeEventListener("wheel", wheel);
+    return () => {
+      window.removeEventListener("resize", refit);
+      el.removeEventListener("wheel", wheel);
+    };
   }, []);
 
   return (
@@ -291,8 +397,13 @@ export function ZoomCanvas({
         onPointerCancel={endPan}
         onLostPointerCapture={endPan}
       >
-        {children}
+        <div className="canvas-content">{children}</div>
       </div>
+      <DetailTransition
+        open={!!onBackgroundClick}
+        canvas={canvas}
+        restore={restoreDetails}
+      />
       {allHidden && (
         <p role="status" className="diagram-empty">
           この図のカードはすべて非表示です。「すべて再表示」で元に戻せます。

@@ -125,7 +125,7 @@ export function useEdits(
       <details className="edits" key={scope}>
         <summary>
           <span>図を編集</span>
-          {multi && <strong> ・ {ids.length} 件選択</strong>}
+          {multi && <strong>{ids.length} 件選択</strong>}
         </summary>
         <section>
           <p>

@@ -17,9 +17,16 @@ export function layoutSignature(
   mode: number,
   depth: number,
   placement?: Graph,
+  beforeHide?: BeforeHide,
 ) {
+  // Classify with all the evidence (including a hidden VPC or subnet), but
+  // give the layout engine only paths that still contain a visible card.
+  const paths = groups(beforeHide?.graph ?? graph, placement);
+  if (beforeHide)
+    for (const id of Object.keys(paths))
+      if (!Object.hasOwn(graph.nodes, id)) delete paths[id];
   return JSON.stringify([
-    groups(graph, placement),
+    paths,
     lines,
     depth <= 2 ? tiers(graph.nodes) : null,
     Object.fromEntries(
@@ -36,13 +43,15 @@ export function layoutSignature(
 export async function calculateLayout(signature: string) {
   const [ids, connections, columns, types, physical, mode] =
     JSON.parse(signature);
+  if (!Object.keys(ids).length)
+    return { w: 240, h: 126, pos: {}, paths: [], frames: [] } as Layout;
   return planLayout(ids, connections, columns, types, physical, mode);
 }
 
 export type BeforeHide = { graph: Graph; lines: Link[] };
 
-// Keep the original canvas, positions and bend points. Paths follow the indices
-// of the original lines, including multiple routes between the same two cards.
+// The visible layout already contains only the remaining cards and routes.
+// Remove hidden network identifiers from any boundaries they still occupy.
 export function visibleLayout(
   layout: Layout | undefined,
   graph: Graph,
@@ -50,16 +59,7 @@ export function visibleLayout(
 ): Layout | undefined {
   if (!layout || !beforeHide) return layout;
   const visible = (id: string) => Object.hasOwn(graph.nodes, id);
-  const pos = Object.fromEntries(
-    Object.entries(layout.pos).filter(([id]) => visible(id)),
-  );
-  const paths: Layout["paths"] = [];
-  for (const [i, link] of beforeHide.lines.entries()) {
-    if (!visible(link.a) || !visible(link.b)) continue;
-    // ELK can omit a path. Preserve the corresponding gap in the visible set.
-    if (layout.paths[i]) paths.push(layout.paths[i]);
-    else paths.length++;
-  }
+  const { pos, paths } = layout;
   const cards = Object.values(pos);
   const hiddenNetworks = new Set(
     Object.values(beforeHide.graph.nodes)
@@ -106,13 +106,13 @@ export async function sceneFor(
   const graph = view.subset ?? full;
   const { placement, lines, beforeHide } = view;
   const depth = options.depth;
-  const layoutLines = beforeHide?.lines ?? lines;
   const signature = layoutSignature(
-    beforeHide?.graph ?? graph,
-    layoutLines,
+    graph,
+    lines,
     options.mode,
     depth,
     placement,
+    beforeHide,
   );
   const base =
     before?.signature === signature
@@ -122,10 +122,30 @@ export async function sceneFor(
     options.depth === 4
       ? edit.pins
       : (edit.levels?.[String(options.depth)] ?? clear.pins);
-  const fullLayout = position(base, layoutLines, pins);
-  const layout = visibleLayout(fullLayout, graph, beforeHide);
-  if (!fullLayout || !layout || Object.keys(layout.pos).length === 0)
+  const layout = visibleLayout(position(base, lines, pins), graph, beforeHide);
+  if (!layout || Object.keys(layout.pos).length === 0)
     throw Error("表示できるカードがありません。");
+  // Check edits against the restored diagram as well, without using those
+  // coordinates or route indices for the visible diagram.
+  let fullScene;
+  if (beforeHide) {
+    const original = layoutSignature(
+      beforeHide.graph,
+      beforeHide.lines,
+      options.mode,
+      depth,
+      placement,
+    );
+    const fullBase =
+      original === before?.signature
+        ? before.base
+        : await calculateLayout(original);
+    fullScene = {
+      layout: position(fullBase, beforeHide.lines, pins)!,
+      lines: beforeHide.lines,
+      edit,
+    };
+  }
   return {
     graph,
     depth,
@@ -133,7 +153,7 @@ export async function sceneFor(
     base,
     lines,
     layout,
-    full: beforeHide && { layout: fullLayout, lines: layoutLines, edit },
+    full: fullScene,
     signature,
     edit,
     metrics: measureDiagram(layout, lines),
@@ -158,7 +178,7 @@ export async function previewOperations(
       level: options.depth,
       selection: visibleSelection,
       base: before.base,
-      lines: before.full?.lines ?? before.lines,
+      lines: before.lines,
     },
     operations,
   );

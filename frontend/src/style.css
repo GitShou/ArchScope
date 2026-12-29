@@ -194,10 +194,14 @@ code {
 .canvas[data-panning] * {
   cursor: grabbing !important;
 }
+.canvas-content {
+  width: max-content;
+  padding: var(--canvas-padding, 0);
+}
 .canvas svg {
   display: block;
-  width: calc(100cqw * var(--zoom, 1));
-  height: calc(100cqh * var(--zoom, 1));
+  width: calc(100cqw * var(--zoom, 1) * var(--fit, 1));
+  height: calc(100cqh * var(--zoom, 1) * var(--fit, 1));
 }
 .zoom {
   position: absolute;
@@ -297,15 +301,31 @@ input {
 }
 .edits summary {
   cursor: pointer;
+  min-height: 34px;
+  line-height: 18px;
+  padding-block: 8px;
   white-space: nowrap;
   color: #006358;
   font-weight: 600;
+}
+/* Keep the toolbar on the same row when extending a selection. */
+.edits summary:has(strong) {
+  padding-block: 0;
+}
+.edits summary strong {
+  color: inherit;
+  display: block;
+  width: 0;
+  min-width: 100%;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
 }
 .edits section {
   position: absolute;
   z-index: 10;
   right: 0;
-  top: 32px;
+  top: 100%;
   border: 1px solid #cbd9e4;
   border-radius: 12px;
   padding: 14px;
