@@ -3,16 +3,11 @@
 import ast
 import re
 from collections import Counter
+from functools import partial
 
+from .js_ops import js_calls
 from .php_ops import php_calls
-
-OPS = {
-    "get_item": ("dynamodb", "GetItem", "TableName", "AWS::DynamoDB::Table", "read"),
-    "put_item": ("dynamodb", "PutItem", "TableName", "AWS::DynamoDB::Table", "write"),
-    "get_object": ("s3", "GetObject", "Bucket", "AWS::S3::Bucket", "read"),
-    "put_object": ("s3", "PutObject", "Bucket", "AWS::S3::Bucket", "write"),
-    "send_message": ("sqs", "SendMessage", "QueueUrl", "AWS::SQS::Queue", "publish"),
-}
+from .sdk_operations import OPS
 
 
 def calls(base, handler):
@@ -85,16 +80,98 @@ def _scope_bindings(tree: ast.Module | ast.ClassDef | ast.FunctionDef) -> Counte
     return counts
 
 
-def python_calls(path, symbol, seen=None, depth=0, entry=None):
-    if seen is None:
-        seen = set()
-    if depth > 8 or len(seen) >= 64 or (path, symbol) in seen:
+def _follow_python(path, seen, depth, entry, module, member):
+    if module in {"boto3", "os"} or not module.isidentifier():
         return
-    seen.add((path, symbol))
-    tree = ast.parse(path.read_bytes())
-    bindings = _scope_bindings(tree)
-    if "*" in bindings:
+    other = path.with_name(module + ".py")
+    try:
+        if (
+            other.is_file()
+            and other.resolve().parent == path.parent
+            and not other.is_symlink()
+            and other.stat().st_size <= 1024**2
+        ):
+            yield from python_calls(other, member, seen, depth + 1, entry)
+    except (OSError, SyntaxError, UnicodeError, ValueError, RecursionError):
         return
+
+
+def _resolve_method(owner, method, classes, funcs):
+    visited_classes = set()
+    while owner in classes and owner not in visited_classes:
+        visited_classes.add(owner)
+        klass = classes[owner]
+        matches = [m for m in klass.body if isinstance(m, ast.FunctionDef) and m.name == method]
+        count = _scope_bindings(klass)[method]
+        if count:
+            if count != 1 or not matches or matches[0].decorator_list:
+                return None
+            method_key = owner + "." + method
+            funcs[method_key] = matches[0]
+            return method_key
+        if len(klass.bases) != 1 or not isinstance(klass.bases[0], ast.Name):
+            break
+        owner = klass.bases[0].id
+    return None
+
+
+def _resolve_value(x, *, values, classes, local, imports):
+    if (
+        isinstance(x, ast.Call)
+        and isinstance(x.func, ast.Name)
+        and x.func.id in classes
+        and x.func.id not in values
+        and x.func.id not in local
+    ):
+        return ("instance", x.func.id)
+    if isinstance(x, ast.Name):
+        return values.get(x.id)
+    if (
+        isinstance(x, ast.Subscript)
+        and isinstance(x.slice, ast.Constant)
+        and isinstance(x.slice.value, str)
+    ) and (
+        isinstance(x.value, ast.Attribute)
+        and x.value.attr == "environ"
+        and isinstance(x.value.value, ast.Name)
+        and x.value.value.id not in local
+        and imports.get(x.value.value.id) == "os"
+    ):
+        return ("env", x.slice.value)
+    if isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute) and len(x.args) == 1:
+        obj = x.func.value
+        arg = x.args[0]
+        if (
+            isinstance(obj, ast.Name)
+            and obj.id not in local
+            and imports.get(obj.id) == "boto3"
+            and isinstance(arg, ast.Constant)
+            and isinstance(arg.value, str)
+        ):
+            return (x.func.attr, arg.value)
+        if x.func.attr == "Table" and _resolve_value(
+            obj, values=values, classes=classes, local=local, imports=imports
+        ) == ("resource", "dynamodb"):
+            key = _resolve_value(arg, values=values, classes=classes, local=local, imports=imports)
+            if key and key[0] == "env":
+                return ("table", key[1])
+    return None
+
+
+def _python_operation(x, resolve):
+    op = OPS[x.func.attr]
+    receiver = resolve(x.func.value)
+    key = None
+    if receiver == ("client", op[0]):
+        key = next((resolve(k.value) for k in x.keywords if k.arg == op[2]), None)
+    elif receiver and receiver[0] == "table" and op[0] == "dynamodb":
+        key = ("env", receiver[1])
+    if key and key[0] == "env":
+        return key[1], op
+    return None
+
+
+def _python_bindings(tree, bindings):
     direct = {
         a.asname or a.name: (n.module, a.name)
         for n in tree.body
@@ -102,21 +179,6 @@ def python_calls(path, symbol, seen=None, depth=0, entry=None):
         for a in n.names
         if bindings[a.asname or a.name] == 1
     }
-
-    def follow(module, member):
-        if module in {"boto3", "os"} or not module.isidentifier():
-            return
-        other = path.with_name(module + ".py")
-        try:
-            if (
-                other.is_file()
-                and other.resolve().parent == path.parent
-                and not other.is_symlink()
-                and other.stat().st_size <= 1024**2
-            ):
-                yield from python_calls(other, member, seen, depth + 1, entry)
-        except (OSError, SyntaxError, UnicodeError, ValueError, RecursionError):
-            return
 
     imports = {
         a.asname or a.name: a.name
@@ -137,24 +199,20 @@ def python_calls(path, symbol, seen=None, depth=0, entry=None):
         and not n.keywords
     }
 
-    def resolve_method(owner, method):
-        visited_classes = set()
-        while owner in classes and owner not in visited_classes:
-            visited_classes.add(owner)
-            klass = classes[owner]
-            matches = [m for m in klass.body if isinstance(m, ast.FunctionDef) and m.name == method]
-            count = _scope_bindings(klass)[method]
-            if count:
-                if count != 1 or not matches or matches[0].decorator_list:
-                    return None
-                method_key = owner + "." + method
-                funcs[method_key] = matches[0]
-                return method_key
-            if len(klass.bases) != 1 or not isinstance(klass.bases[0], ast.Name):
-                break
-            owner = klass.bases[0].id
-        return None
+    return direct, imports, funcs, classes
 
+
+def python_calls(path, symbol, seen=None, depth=0, entry=None):
+    if seen is None:
+        seen = set()
+    if depth > 8 or len(seen) >= 64 or (path, symbol) in seen:
+        return
+    seen.add((path, symbol))
+    tree = ast.parse(path.read_bytes())
+    bindings = _scope_bindings(tree)
+    if "*" in bindings:
+        return
+    direct, imports, funcs, classes = _python_bindings(tree, bindings)
     if symbol not in funcs:
         return
     entry = entry or funcs[symbol].lineno
@@ -171,45 +229,9 @@ def python_calls(path, symbol, seen=None, depth=0, entry=None):
         if owner and f.args.args:
             values[f.args.args[0].arg] = ("instance", owner)
 
-        def resolve(x):
-            if (
-                isinstance(x, ast.Call)
-                and isinstance(x.func, ast.Name)
-                and x.func.id in classes
-                and x.func.id not in values
-                and x.func.id not in local
-            ):
-                return ("instance", x.func.id)
-            if isinstance(x, ast.Name):
-                return values.get(x.id)
-            if (
-                isinstance(x, ast.Subscript)
-                and isinstance(x.slice, ast.Constant)
-                and isinstance(x.slice.value, str)
-            ) and (
-                isinstance(x.value, ast.Attribute)
-                and x.value.attr == "environ"
-                and isinstance(x.value.value, ast.Name)
-                and x.value.value.id not in local
-                and imports.get(x.value.value.id) == "os"
-            ):
-                return ("env", x.slice.value)
-            if isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute) and len(x.args) == 1:
-                obj = x.func.value
-                arg = x.args[0]
-                if (
-                    isinstance(obj, ast.Name)
-                    and obj.id not in local
-                    and imports.get(obj.id) == "boto3"
-                    and isinstance(arg, ast.Constant)
-                    and isinstance(arg.value, str)
-                ):
-                    return (x.func.attr, arg.value)
-                if x.func.attr == "Table" and resolve(obj) == ("resource", "dynamodb"):
-                    key = resolve(arg)
-                    if key and key[0] == "env":
-                        return ("table", key[1])
-            return None
+        resolve = partial(
+            _resolve_value, values=values, classes=classes, local=local, imports=imports
+        )
 
         for stmt in f.body:
             if not isinstance(stmt, (ast.Assign, ast.Expr, ast.Return)):
@@ -228,7 +250,7 @@ def python_calls(path, symbol, seen=None, depth=0, entry=None):
                     and x.func.id not in local
                 ):
                     if x.func.id in direct:
-                        yield from follow(*direct[x.func.id])
+                        yield from _follow_python(path, seen, depth, entry, *direct[x.func.id])
                     else:
                         yield from trace(x.func.id)
                 elif (
@@ -238,25 +260,23 @@ def python_calls(path, symbol, seen=None, depth=0, entry=None):
                     and x.func.value.id not in local
                     and x.func.value.id not in values
                 ):
-                    yield from follow(imports[x.func.value.id], x.func.attr)
+                    yield from _follow_python(
+                        path, seen, depth, entry, imports[x.func.value.id], x.func.attr
+                    )
                 elif (
                     isinstance(x.func, ast.Attribute)
                     and (target := resolve(x.func.value))
                     and target[0] == "instance"
                 ):
-                    member = resolve_method(target[1], x.func.attr)
+                    member = _resolve_method(target[1], x.func.attr, classes, funcs)
                     if member:
                         yield from trace(member, target[1])
-                elif isinstance(x.func, ast.Attribute) and x.func.attr in OPS:
-                    op = OPS[x.func.attr]
-                    receiver = resolve(x.func.value)
-                    key = None
-                    if receiver == ("client", op[0]):
-                        key = next((resolve(k.value) for k in x.keywords if k.arg == op[2]), None)
-                    elif receiver and receiver[0] == "table" and op[0] == "dynamodb":
-                        key = ("env", receiver[1])
-                    if key and key[0] == "env":
-                        yield key[1], op, stmt.lineno, entry, path.name
+                elif (
+                    isinstance(x.func, ast.Attribute)
+                    and x.func.attr in OPS
+                    and (match := _python_operation(x, resolve))
+                ):
+                    yield *match, stmt.lineno, entry, path.name
             if isinstance(stmt, ast.Return):
                 break
             if isinstance(stmt, ast.Assign):
@@ -269,161 +289,3 @@ def python_calls(path, symbol, seen=None, depth=0, entry=None):
                 values[stmt.targets[0].id] = resolve(x)
 
     yield from trace(symbol)
-
-
-def js_calls(path, symbol, root=None, seen=None, depth=0, entry=None):
-    from .local_imports import resolve_local
-
-    root = root or path.parent
-    if seen is None:
-        seen = set()
-    if (path, symbol) in seen or depth > 8 or len(seen) >= 64:
-        return
-    seen.add((path, symbol))
-    helpers = {}
-    exported = set()
-    import tree_sitter_javascript as js
-    import tree_sitter_typescript as ts
-    from tree_sitter import Language, Parser
-
-    language = ts.language_typescript() if path.suffix == ".ts" else js.language()
-    tree = Parser(Language(language)).parse(path.read_bytes()).root_node
-    if tree.has_error:
-        return
-
-    def text(node):
-        return node.text.decode() if node else ""
-
-    def child(node, key):
-        return node.child_by_field_name(key) if node else None
-
-    imports = {}
-    functions = {}
-    clients = {}
-
-    def bind(decl, scope):
-        for v in decl.named_children:
-            name = text(child(v, "name"))
-            expr = child(v, "value")
-            if expr and expr.type == "new_expression":
-                scope[name] = imports.get(text(child(expr, "constructor")))
-            elif expr and expr.type == "arrow_function":
-                functions[name] = expr
-
-    for node in tree.named_children:
-        if node.type == "import_statement":
-            module = text(child(node, "source"))[1:-1]
-            if module.startswith("./") and not text(node).startswith("import type "):
-                target = resolve_local(root, path.parent, module, (".js", ".ts"))
-                if target:
-                    for clause in node.named_children:
-                        for group in clause.named_children:
-                            for spec in group.named_children:
-                                original = text(child(spec, "name"))
-                                if original and not text(spec).startswith("type "):
-                                    helpers[text(child(spec, "alias")) or original] = (
-                                        target,
-                                        original,
-                                    )
-            if module not in {"@aws-sdk/client-" + s for s in ("s3", "sqs", "dynamodb")}:
-                continue
-            for clause in node.named_children:
-                for group in clause.named_children:
-                    for spec in group.named_children:
-                        name = text(child(spec, "name"))
-                        imports[text(child(spec, "alias")) or name] = (module.split("-")[-1], name)
-        if node.type == "export_statement":
-            node = child(node, "declaration")
-            if node:
-                exported.add(text(child(node, "name")))
-                exported.update(
-                    text(child(v, "name"))
-                    for v in node.named_children
-                    if v.type == "variable_declarator"
-                )
-        if node and node.type == "function_declaration":
-            functions[text(child(node, "name"))] = node
-        if node and node.type == "lexical_declaration" and text(node).startswith("const "):
-            bind(node, clients)
-    visited = set()
-
-    if symbol not in functions or depth and symbol not in exported:
-        return
-    entry = entry or functions[symbol].start_point.row + 1
-
-    def walk(name):
-        if name in visited or name not in functions:
-            return
-        visited.add(name)
-        scope = clients.copy()
-        fn = functions[name]
-        body = child(fn, "body")
-        for stmt in body.named_children:
-            if stmt.type == "lexical_declaration" and text(stmt).startswith("const "):
-                bind(stmt, scope)
-                continue
-            if (
-                stmt.type not in ("expression_statement", "return_statement")
-                or not stmt.named_children
-            ):
-                break
-            call = stmt.named_children[0]
-            if call.type == "await_expression":
-                call = call.named_children[0]
-            if call.type != "call_expression":
-                break
-            func = child(call, "function")
-            if func.type == "identifier":
-                called = text(func)
-                if called in helpers:
-                    if not re.search(
-                        r"\b" + re.escape(called) + r"\b", text(child(fn, "parameters"))
-                    ) and not re.search(
-                        r"\b(?:let|const|var|function)\s+" + re.escape(called) + r"\b", text(body)
-                    ):
-                        target, original = helpers[called]
-                        yield from js_calls(target, original, root, seen, depth + 1, entry)
-                else:
-                    yield from walk(called)
-            if text(child(func, "property")) == "send":
-                receiver = scope.get(text(child(func, "object")))
-                args = child(call, "arguments").named_children
-                if receiver and len(args) == 1 and args[0].type == "new_expression":
-                    cmd = imports.get(text(child(args[0], "constructor")))
-                    params = child(args[0], "arguments")
-                    for op in OPS.values():
-                        service = op[0]
-                        cl = {"s3": "S3", "sqs": "SQS", "dynamodb": "DynamoDB"}[service]
-                        if receiver != (service, cl + "Client") or cmd != (
-                            service,
-                            op[1] + "Command",
-                        ):
-                            continue
-                        if (
-                            not params
-                            or len(params.named_children) != 1
-                            or params.named_children[0].type != "object"
-                        ):
-                            continue
-                        fields = params.named_children[0].named_children
-                        if any(x.type != "pair" for x in fields):
-                            continue
-                        keys = [
-                            text(child(x, "value"))
-                            for x in fields
-                            if text(child(x, "key")) == op[2]
-                        ]
-                        if len(keys) == 1 and (
-                            m := re.fullmatch(r"process\.env\.(\w+)!?", keys[0])
-                        ):
-                            yield (
-                                m[1],
-                                op,
-                                call.start_point.row + 1,
-                                entry,
-                                path.relative_to(root).as_posix(),
-                            )
-            if stmt.type == "return_statement":
-                break
-
-    yield from walk(symbol)

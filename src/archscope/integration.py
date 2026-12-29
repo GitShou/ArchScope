@@ -2,6 +2,7 @@
 
 import re
 from collections import defaultdict
+from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from .integration_sources import token
@@ -75,7 +76,7 @@ def infrastructure_hints(graph, result):
             continue
         kind = node["type"]
         props = resource.evaluated_properties
-        facts = {}
+        facts: dict = {}
         engine = _string(props.property("Engine") or props.property("engine")).lower()
         if engine and kind.startswith(("AWS::RDS::", "AWS::ElastiCache::")):
             facts["engine"] = (
@@ -183,6 +184,138 @@ def infrastructure_hints(graph, result):
             node["_app_hints"] = facts
 
 
+@dataclass
+class _Candidates:
+    """Retain all matches until uniqueness can be checked across repositories."""
+
+    roles: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    frameworks: dict[str, dict[str, list[str]]] = field(
+        default_factory=lambda: defaultdict(lambda: defaultdict(list))
+    )
+    sources: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
+    handlers: dict[tuple[str, str, str | None], list[dict]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
+    libraries: dict[str, list[dict]] = field(default_factory=lambda: defaultdict(list))
+    builds: dict[str, list[tuple[str, dict]]] = field(default_factory=lambda: defaultdict(list))
+    mappings: dict[str, list[tuple[str, str | None]]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
+
+
+def _index_candidates(nodes, facts, repo, site) -> _Candidates:
+    index = _Candidates()
+    for key, n in nodes.items():
+        kind = n["type"]
+        current = repo(key)
+        info = facts.get(key, {})
+        if kind.startswith(("AWS::", "aws_")):
+            index.roles[current].add("infrastructure")
+        elif kind.startswith(("CI::Docker::", "CI::GitHub::", "CI::Kubernetes::", "CI::Script::")):
+            index.roles[current].add("delivery")
+        elif kind.startswith("CI::Code::"):
+            index.roles[current].add("application")
+            index.sources[token(current)].append(key)
+            if n.get("framework"):
+                index.frameworks[n["framework"]][current].append(key)
+            file = n["source"]["template"]
+            relative = file.partition("/")[2] if n.get("repository") else file
+            module = token(str(PurePosixPath(relative).with_suffix("")))
+            language = {".py": "python", ".js": "nodejs", ".ts": "nodejs"}.get(
+                PurePosixPath(relative).suffix.lower()
+            )
+            if language:
+                for symbol, line in info.get("functions", {}).items():
+                    index.handlers[module, symbol, language].append(site(key, line))
+                    index.handlers[module, symbol, None].append(site(key, line))
+            for symbol, line in info.get("wrappers", {}).items():
+                index.libraries[symbol].append(site(key, line))
+        for build in info.get("builds", ()):
+            file = (current + "/" if n.get("repository") else "") + build["template"]
+            index.builds[build["image"]].append((key, site(key, build["line"], file)))
+        if "domain" in info:
+            index.mappings[info["domain"]].append((key, info["api"]))
+
+    return index
+
+
+def _backend_operation(nodes, source, target) -> str | None:
+    if (
+        target not in nodes
+        or nodes[target].get("state") != "true"
+        or nodes[target].get("tf_instances") == []
+    ):
+        return None
+    kind = nodes[target]["type"]
+    if kind in {
+        "AWS::RDS::DBInstance",
+        "AWS::RDS::DBCluster",
+        "AWS::RDS::DBProxy",
+        "AWS::DocDB::DBCluster",
+    }:
+        operation = "DATABASE"
+    elif kind in {
+        "AWS::ElasticLoadBalancingV2::LoadBalancer",
+        "AWS::ApiGateway::RestApi",
+        "AWS::ApiGatewayV2::Api",
+        "AWS::OpenSearchService::Domain",
+        "AWS::OpenSearchServerless::Collection",
+    }:
+        operation = "HTTP"
+    else:
+        return None
+    source_type = nodes[source["node"]]["type"]
+    if source_type.startswith("CI::Endpoint::") and source_type != "CI::Endpoint::" + (
+        "DB" if operation == "DATABASE" else "HTTP"
+    ):
+        return None
+    return operation
+
+
+def _link_handler(key, info, index: _Candidates, facts, bound, site, link, backend):
+    module, symbol, line, runtime = info["handler"]
+    candidates = index.handlers[module, symbol, runtime]
+    if len(candidates) == 1:
+        source = candidates[0]
+        # A verified SDK operation already ties the file to this Lambda.
+        # Keep newly identified backends without doubling the resource count.
+        existing = (key, source["template"]) in bound
+        if not existing:
+            link("DEPLOYMENT", "handler", source, site(key, line))
+        env = facts[source["node"]].get("env", {})
+        for name, where in {**env.get("", {}), **env.get(symbol, {})}.items():
+            if name in info.get("provided", {}):
+                target, decl = info["provided"][name]
+                read = site(source["node"], where)
+                if not existing:
+                    link("ENV", "lambda_env", read, site(key, decl))
+                backend(read, target, [site(key, decl)])
+
+
+def _link_deployments(key, info, index: _Candidates, nodes, repo, site, link):
+    for image, line in info.get("images", {}).items():
+        if len(index.builds[image]) == 1:
+            stage, command = index.builds[image][0]
+            link("DEPLOYMENT", "container_image", site(stage), site(key, line), [command])
+    for framework, line in info.get("installs", {}).items():
+        matches = index.frameworks[framework]
+        if len(matches) == 1:
+            group = next(iter(matches.values()))
+            anchor = min(group, key=lambda i: nodes[i]["source"]["template"])
+            link("DEPLOYMENT", "framework_install", site(anchor), site(key, line))
+    for name, line in info.get("clones", {}).items():
+        if index.sources[name]:
+            # The checkout targets a repository. Give the reviewer one
+            # deterministic file in it rather than treating every file as a deployment.
+            anchor = min(index.sources[name], key=lambda i: nodes[i]["source"]["template"])
+            link("DEPLOYMENT", "git_clone", site(anchor), site(key, line))
+    for symbol, line in info.get("calls", {}).items():
+        if len(index.libraries[symbol]) == 1:
+            definition = index.libraries[symbol][0]
+            index.roles[repo(definition["node"])].add("library")
+            link("WRAPPER", "import_call", site(key, line), definition)
+
+
 def integrate(graph):
     """Resolve only unambiguous candidates after the whole workspace is available."""
     nodes = graph["nodes"]
@@ -191,14 +324,7 @@ def integrate(graph):
         hints = n.pop("_app_hints", None)
         if hints and n.get("tf_instances") != []:
             facts[k] = hints
-    roles = defaultdict(set)
-    frameworks = defaultdict(lambda: defaultdict(list))
-    sources = defaultdict(list)
-    handlers = defaultdict(list)
-    libraries = defaultdict(list)
-    builds = defaultdict(list)
-    mappings = defaultdict(list)
-    emitted = set()
+    emitted: set[tuple[str, str, str]] = set()
     bound = {(op["from"], op["source"]["file"]) for op in graph.get("code_operations", ())}
 
     def repo(key):
@@ -235,108 +361,17 @@ def integrate(graph):
         )
 
     def backend(source, target, via):
-        if (
-            target not in nodes
-            or nodes[target].get("state") != "true"
-            or nodes[target].get("tf_instances") == []
-        ):
-            return
-        kind = nodes[target]["type"]
-        if kind in {
-            "AWS::RDS::DBInstance",
-            "AWS::RDS::DBCluster",
-            "AWS::RDS::DBProxy",
-            "AWS::DocDB::DBCluster",
-        }:
-            operation = "DATABASE"
-        elif kind in {
-            "AWS::ElasticLoadBalancingV2::LoadBalancer",
-            "AWS::ApiGateway::RestApi",
-            "AWS::ApiGatewayV2::Api",
-            "AWS::OpenSearchService::Domain",
-            "AWS::OpenSearchServerless::Collection",
-        }:
-            operation = "HTTP"
-        else:
-            return
-        source_type = nodes[source["node"]]["type"]
-        if source_type.startswith("CI::Endpoint::") and source_type != "CI::Endpoint::" + (
-            "DB" if operation == "DATABASE" else "HTTP"
-        ):
+        operation = _backend_operation(nodes, source, target)
+        if not operation:
             return
         link(operation, "endpoint", source, site(target), via)
 
-    for key, n in nodes.items():
-        kind = n["type"]
-        current = repo(key)
-        info = facts.get(key, {})
-        if kind.startswith(("AWS::", "aws_")):
-            roles[current].add("infrastructure")
-        elif kind.startswith(("CI::Docker::", "CI::GitHub::", "CI::Kubernetes::", "CI::Script::")):
-            roles[current].add("delivery")
-        elif kind.startswith("CI::Code::"):
-            roles[current].add("application")
-            sources[token(current)].append(key)
-            if n.get("framework"):
-                frameworks[n["framework"]][current].append(key)
-            file = n["source"]["template"]
-            relative = file.partition("/")[2] if n.get("repository") else file
-            module = token(str(PurePosixPath(relative).with_suffix("")))
-            language = {".py": "python", ".js": "nodejs", ".ts": "nodejs"}.get(
-                PurePosixPath(relative).suffix.lower()
-            )
-            if language:
-                for symbol, line in info.get("functions", {}).items():
-                    handlers[module, symbol, language].append(site(key, line))
-                    handlers[module, symbol, None].append(site(key, line))
-            for symbol, line in info.get("wrappers", {}).items():
-                libraries[symbol].append(site(key, line))
-        for build in info.get("builds", ()):
-            file = (current + "/" if n.get("repository") else "") + build["template"]
-            builds[build["image"]].append((key, site(key, build["line"], file)))
-        if "domain" in info:
-            mappings[info["domain"]].append((key, info["api"]))
-
+    index = _index_candidates(nodes, facts, repo, site)
+    roles = index.roles
     for key, info in facts.items():
         if "handler" in info:
-            module, symbol, line, runtime = info["handler"]
-            candidates = handlers[module, symbol, runtime]
-            if len(candidates) == 1:
-                source = candidates[0]
-                # A verified SDK operation already ties the file to this Lambda.
-                # Keep newly identified backends without doubling the resource count.
-                existing = (key, source["template"]) in bound
-                if not existing:
-                    link("DEPLOYMENT", "handler", source, site(key, line))
-                env = facts[source["node"]].get("env", {})
-                for name, where in {**env.get("", {}), **env.get(symbol, {})}.items():
-                    if name in info.get("provided", {}):
-                        target, decl = info["provided"][name]
-                        read = site(source["node"], where)
-                        if not existing:
-                            link("ENV", "lambda_env", read, site(key, decl))
-                        backend(read, target, [site(key, decl)])
-        for image, line in info.get("images", {}).items():
-            if len(builds[image]) == 1:
-                stage, command = builds[image][0]
-                link("DEPLOYMENT", "container_image", site(stage), site(key, line), [command])
-        for framework, line in info.get("installs", {}).items():
-            matches = frameworks[framework]
-            if len(matches) == 1:
-                group = next(iter(matches.values()))
-                anchor = min(group, key=lambda i: nodes[i]["source"]["template"])
-                link("DEPLOYMENT", "framework_install", site(anchor), site(key, line))
-        for name, line in info.get("clones", {}).items():
-            if sources[name]:
-                # The checkout targets a repository. Give the reviewer one
-                # deterministic file in it rather than treating every file as a deployment.
-                anchor = min(sources[name], key=lambda i: nodes[i]["source"]["template"])
-                link("DEPLOYMENT", "git_clone", site(anchor), site(key, line))
-        for symbol, line in info.get("calls", {}).items():
-            if len(libraries[symbol]) == 1:
-                definition = libraries[symbol][0]
-                roles[repo(definition["node"])].add("library")
-                link("WRAPPER", "import_call", site(key, line), definition)
+            _link_handler(key, info, index, facts, bound, site, link, backend)
+        _link_deployments(key, info, index, nodes, repo, site, link)
 
     for edge in list(graph["edges"]):
         if edge["kind"] != "SERVICE_DNS":
@@ -346,8 +381,8 @@ def integrate(graph):
         if file in {"wp-config-sample.php", "config-dist.php"}:
             continue
         backend(site(source), facts.get(alias, {}).get("server"), [site(alias)])
-        if len(mappings[alias]) == 1:
-            record, target = mappings[alias][0]
+        if len(index.mappings[alias]) == 1:
+            record, target = index.mappings[alias][0]
             backend(site(source), target, [site(alias), site(record)])
     related = {e[k] for e in graph["edges"] for k in ("source_id", "target_id")}
     for key in facts:
