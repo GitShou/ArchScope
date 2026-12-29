@@ -131,21 +131,57 @@ def score(name, graph):
     return [k for k, v in expected.items() if not v], [k for k, v in forbidden.items() if v]
 
 
+def signatures(graph: dict) -> dict[str, str]:
+    """Hash complete rows (including evidence and multiplicity), never store raw inputs."""
+    def fingerprint(value):
+        encoded = json.dumps(value, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    rows = {
+        key: fingerprint(sorted(fingerprint(row) for row in graph.get(key, [])))
+        for key in ("edges", "diagnostics", "code_operations")
+    }
+    for key in ("nodes", "references", "application"):
+        rows[key] = fingerprint(graph.get(key))
+    rows["partial"] = fingerprint(bool(graph["metadata"].get("partial")))
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sources", type=Path)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--compare", type=Path, help="check an independent reference snapshot")
+    group.add_argument("--record", type=Path, help="write a NEW reference snapshot")
+    args = parser.parse_args()
+    expected = json.loads(args.compare.read_bytes()) if args.compare else None
+    if args.compare and (not isinstance(expected, dict) or expected.keys() != CASES.keys()):
+        parser.error("reference must cover all six cases")
+    observed = {}
     failures = 0
     with TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
-        prepare(parser.parse_args().sources.resolve(), root)
+        prepare(args.sources.resolve(), root)
         for name in CASES:
             graph = analyze(root, name)
             again = analyze(root, name)
             missing, wrong = score(name, graph)
             if any(graph[k] != again[k] for k in ("nodes", "edges", "diagnostics", "application")):
                 missing.append("repeatability")
+            observed[name] = signatures(graph)
+            if signatures(again) != observed[name]:
+                missing.append("repeated evidence")
+            if expected is not None and expected[name] != observed[name]:
+                wrong.extend(
+                    f"changed {key}" for key in sorted(set(expected[name]) | set(observed[name]))
+                    if expected[name].get(key) != observed[name].get(key)
+                )
             failures += len(missing) + len(wrong)
             print(name, json.dumps({**counts(graph), "missing": missing, "wrong": wrong}))
+    if args.record and not failures:
+        with args.record.open("x", encoding="utf-8") as output:
+            json.dump(observed, output, sort_keys=True, indent=2)
+            output.write("\n")
     return int(failures > 0)
 
 
