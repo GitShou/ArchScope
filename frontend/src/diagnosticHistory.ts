@@ -1,4 +1,5 @@
 import { sourceReports } from "./analysisSummary";
+import { comparisonStatus } from "./awsComparison";
 import type { Graph } from "./model";
 import {
   findings,
@@ -46,10 +47,10 @@ function comparisonScope(g: Graph) {
         row.instances.forEach((instance, i) =>
           bucket.set(
             JSON.stringify([row.node, instance.tf_instance_id ?? i]),
-            instance.status !== "unknown",
+            comparisonStatus(instance.status) !== "unknown",
           ),
         );
-      } else bucket.set(row.node, row.status !== "unknown");
+      } else bucket.set(row.node, comparisonStatus(row.status) !== "unknown");
     }
   }
   return scopes;

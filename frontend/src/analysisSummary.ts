@@ -1,4 +1,5 @@
 import type { Graph, Diagnostic } from "./model";
+import { comparisonStatus } from "./awsComparison";
 
 // Count each design resource once, also when a Terraform plan expands it.
 // A resource may have both changed and unverified instances.
@@ -12,15 +13,19 @@ export function comparisonCounts(rows: Graph["comparison"]) {
     const group = row.instances;
     if (group?.length) {
       instances += group.length;
-      if (group.some((i) => i.status === "changed")) changed++;
-      if (group.some((i) => i.status === "unknown")) unknown++;
+      const priorChanges = instanceChanges;
+      const priorUnknown = instanceUnknown;
       for (const item of group) {
-        if (item.status === "changed") instanceChanges++;
-        if (item.status === "unknown") instanceUnknown++;
+        const status = comparisonStatus(item.status);
+        if (status === "changed") instanceChanges++;
+        if (status === "unknown") instanceUnknown++;
       }
+      if (priorChanges !== instanceChanges) changed++;
+      if (priorUnknown !== instanceUnknown) unknown++;
     } else {
-      if (row.status === "changed") changed++;
-      if (row.status === "unknown") unknown++;
+      const status = comparisonStatus(row.status);
+      if (status === "changed") changed++;
+      if (status === "unknown") unknown++;
     }
   }
   return {

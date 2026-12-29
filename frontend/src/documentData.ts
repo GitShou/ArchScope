@@ -3,17 +3,12 @@ import type { DiagramVersion } from "./DiagramWorkspace";
 import type { Graph, Link } from "./model";
 import type { Pos } from "./editModel";
 import { project, type Level } from "./share";
+import { comparisonLabel } from "./awsComparison";
 
-const statuses: Record<string, string> = {
-  present: "存在確認",
-  changed: "設定変更",
-  unknown: "判定不能",
-  not_found: "指定IDなし",
-};
 type Verification = NonNullable<Graph["comparison"]>[number];
 function detail(item: Verification | undefined, local: boolean) {
   if (!item) return {};
-  const status = statuses[item.status] ?? "判定不能";
+  const status = comparisonLabel(item.status);
   if (!local) return {};
   const entries = item.instances?.length ? item.instances : [item];
   const changes = entries.flatMap((r, i) => {
@@ -31,7 +26,7 @@ function detail(item: Verification | undefined, local: boolean) {
         instance,
         key: "照合",
         design: "",
-        actual: statuses[r.status] ?? "判定不能",
+        actual: comparisonLabel(r.status),
       },
     ];
   });

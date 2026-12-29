@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
-import { analysisSummary } from "../src/analysisSummary.ts";
 
 const code = buildSync({
-  entryPoints: [
-    fileURLToPath(new URL("../src/documentData.ts", import.meta.url)),
-  ],
+  stdin: {
+    contents: 'export * from "./documentData"; export * from "./analysisSummary"; export * from "./resourceRows";',
+    resolveDir: fileURLToPath(new URL("../src/", import.meta.url)),
+    loader: "ts",
+  },
   write: false,
   bundle: true,
   platform: "node",
@@ -16,7 +17,7 @@ const code = buildSync({
 }).outputFiles[0].text;
 const out = {};
 Function("module", "require", code)(out, createRequire(import.meta.url));
-const { listLinks, drawing } = out.exports;
+const { listLinks, drawing, analysisSummary, resourceRows } = out.exports;
 const graph = {
   nodes: {
     a: { id: "a", logical_id: "hidden-A", type: "AWS::S3::Bucket" },
@@ -97,6 +98,31 @@ test("resource list and figures use the same active edges, code and unrejected p
   }
 });
 
+test("list filters select the Excel scope; display sorting never renumbers resources or links", () => {
+  const input = [
+    { ...graph.nodes.a, logical_id: "Alpha" },
+    { ...graph.nodes.b, logical_id: "Beta" },
+    { ...graph.nodes.b, id: "excluded", logical_id: "Gamma" },
+  ];
+  const view = resourceRows(input, { ids: ["a", "b"], query: "", types: [] });
+  for (const direction of ["ascending", "descending"]) {
+    const rows = view.display({ column: "name", direction });
+    assert.deepEqual(rows.map(n => n.id), direction === "ascending" ? ["a", "b"] : ["b", "a"]);
+    const links = listLinks(graph, view.exportRows);
+    for (const [level, names] of Object.entries({
+      local: ["Beta", "Alpha"],
+      team: ["Beta", "Alpha"],
+      external: ["Lambda-1", "S3-2"],
+      public: ["Lambda", "S3"],
+    })) {
+      const sheet = drawing(graph, view.exportRows, links, level, "一覧", 4);
+      assert.deepEqual(sheet.nodes.map(n => [n.id, n.name]), [["n1", names[0]], ["n2", names[1]]]);
+      const dependency = sheet.edges.find(e => e.conditional);
+      assert.deepEqual([dependency.from, dependency.to], ["n2", "n1"]);
+    }
+  }
+});
+
 test("a long numeric identifier cannot leave twelve consecutive digits in team reports", () => {
   const item = drawing(
     graph,
@@ -126,6 +152,20 @@ test("plan instance changes and unverified instances are counted by design resou
     ],
   });
   assert.deepEqual([b.changed, b.unknown, b.instanceUnknown], [1, 1, 1]);
+});
+test("reports and counts keep unrecognized AWS states unverified", () => {
+  const comparison = [
+    { node: "a", status: "future", changes: {} },
+    { node: "b", status: "unknown", instances: [{ changes: {} }] },
+  ];
+  const run = { ...graph, comparison };
+  const summary = analysisSummary(run);
+  assert.deepEqual([summary.unknown, summary.instanceUnknown], [2, 1]);
+  const sheet = drawing(run, Object.values(run.nodes), [], "local", "一覧", 4);
+  for (const row of sheet.nodes) {
+    assert.equal(row.status, "判定不能");
+    assert.equal(row.changes[0].actual, "判定不能");
+  }
 });
 test("investigation limits, cancellation and empty targets are explicit", () => {
   for (const [reason, expected] of [

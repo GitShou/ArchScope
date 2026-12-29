@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import type { Graph } from "./model";
+import { comparisonLabels, comparisonStatus } from "./awsComparison";
 import { resourceContext, graphStacks } from "./stackLabels";
 import {
   consoleIndex,
@@ -15,16 +16,11 @@ type Inventory = NonNullable<Graph["inventory"]>;
 type Pair = { node?: string; type: string; label: string; result: Evidence };
 
 const states = {
-  changed: "設定変更",
-  not_found: "指定IDなし",
-  unknown: "判定不能",
-  present: "存在確認",
+  ...comparisonLabels,
   unpaired: "管理外候補",
 };
 type State = keyof typeof states;
 const stateKeys = Object.keys(states) as State[];
-const stateOf = (x: Evidence): State =>
-  Object.hasOwn(states, x.status) ? (x.status as State) : "unknown";
 
 function ConsoleLink({
   href,
@@ -68,7 +64,7 @@ export function AwsResource({
         <div key={index}>
           {row.instances && (
             <div>
-              Plan {index + 1} ・ {states[stateOf(x)]}
+              Plan {index + 1} ・ {states[comparisonStatus(x.status)]}
             </div>
           )}
           {x.id && <code>{x.id}</code>}
@@ -95,7 +91,7 @@ function compareRows(graph: Graph, inv: Inventory) {
       .filter(Boolean)
       .join(" / ");
     (row.instances ?? [row]).forEach((x, index) => {
-      byState[stateOf(x)].push({
+      byState[comparisonStatus(x.status)].push({
         node: row.node,
         label: label + (row.instances ? " ・ Plan " + (index + 1) : ""),
         type: n.type,
@@ -175,7 +171,7 @@ function PairRow({
   openResource: (id: string) => void;
 }) {
   const { node, type, label, result: x } = pair;
-  const state = stateOf(x);
+  const state = node === undefined ? "unpaired" : comparisonStatus(x.status);
   const matched = state === "changed" || state === "present";
   return (
     <div className="aws-pair" data-result={state}>

@@ -398,6 +398,94 @@ test("continued issues need the same module, AI conflict and reference identitie
   assert.deepEqual(diff(ref("x"), ref()), ["未確認", "未確認"]);
 });
 
+// A missing status can survive a legacy history read. Check rows and Plan
+// instances separately: the parent status of a Plan group is a placeholder.
+function awsHistory(subjects, instances, unresolved = false) {
+  return {
+    ...base,
+    nodes: Object.fromEntries(
+      ["A", "B", "C"].map((id) => [id, { ...resource, id }]),
+    ),
+    diagnostics: unresolved
+      ? [{ code: "AWS_MATCH_UNKNOWN", kind: resource.type, issue_key: "old" }]
+      : [],
+    comparison: instances
+      ? [
+          {
+            node: "A",
+            status: "unknown",
+            instances: subjects.map(({ node, ...item }) => ({
+              tf_instance_id: node,
+              ...item,
+            })),
+          },
+        ]
+      : subjects,
+    inventory: {
+      account: "111111111111",
+      region: "ap-northeast-1",
+      coverage: { [resource.type]: "complete" },
+    },
+  };
+}
+
+for (const instances of [false, true]) {
+  const kind = instances ? "Plan instance" : "resource";
+  const before = awsHistory(
+    [{ node: "A", status: "unknown" }],
+    instances,
+    true,
+  );
+  test(`AWS ${kind}: only explicit completed comparisons clear a finding`, () => {
+    for (const status of ["present", "changed", "not_found"]) {
+      assert.deepEqual(
+        diff(awsHistory([{ node: "A", status }], instances), before),
+        ["解消"],
+        status,
+      );
+    }
+    for (const change of [
+      { status: "unknown" },
+      {},
+      { status: null },
+      { status: "other" },
+      { status: "unpaired" },
+      { status: "constructor" },
+      { status: ["present"] },
+      { node: "B", status: "present" },
+    ]) {
+      assert.deepEqual(
+        diff(awsHistory([{ node: "A", ...change }], instances), before),
+        ["未確認"],
+        JSON.stringify(change),
+      );
+    }
+  });
+
+  test(`AWS ${kind}: recheck every unresolved subject, even after reordering`, () => {
+    const previous = awsHistory(
+      [
+        { node: "A", status: "unknown" },
+        { node: "B", status: "unknown" },
+        { node: "C", status: "present" },
+      ],
+      instances,
+      true,
+    );
+    const first = { node: "B", status: "present" };
+    const history = (...other) => awsHistory([first, ...other], instances);
+    assert.deepEqual(diff(history(), previous), ["未確認"]);
+    assert.deepEqual(
+      diff(history({ node: "A", status: "unknown" }), previous),
+      ["未確認"],
+    );
+    assert.deepEqual(
+      diff(history({ node: "A", status: "changed" }), previous),
+      ["解消"],
+    );
+  });
+}
+
 test("same kind and account with different unresolved AWS resources", () => {
   const aws = (key) => ({
     ...base,
