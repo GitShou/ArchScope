@@ -27,12 +27,14 @@ export function ZoomCanvas({
   layout,
   selected,
   camera,
+  allHidden,
   onBackgroundClick,
 }: {
   children: ReactNode;
   layout: Layout;
   selected: string;
   camera?: Camera;
+  allHidden?: boolean;
   onBackgroundClick?: () => void;
 }) {
   const diagram = useRef<HTMLDivElement>(null);
@@ -291,6 +293,11 @@ export function ZoomCanvas({
       >
         {children}
       </div>
+      {allHidden && (
+        <p role="status" className="diagram-empty">
+          この図のカードはすべて非表示です。「すべて再表示」で元に戻せます。
+        </p>
+      )}
       {showMap && (
         <svg
           className="minimap"

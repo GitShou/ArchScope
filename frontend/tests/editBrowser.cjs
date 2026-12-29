@@ -46,7 +46,7 @@ const stored = new Map(),
 const waiting = Promise.withResolvers(),
   allow = Promise.withResolvers();
 let held;
-async function intercept(route, server_edits) {
+async function intercept(route, server_edits, result) {
   const request = route.request();
   const { origin: host, pathname, searchParams } = new URL(request.url());
   if (host !== origin) {
@@ -71,7 +71,7 @@ async function intercept(route, server_edits) {
       json: { view_key, repo: "demo", server_edits, runs },
     });
   if (url === "api/jobs") return route.fulfill({ json: {} });
-  if (/^api\/runs\/[12]$/.test(url)) return route.fulfill({ json: graph });
+  if (/^api\/runs\/[12]$/.test(url)) return route.fulfill({ json: result });
   if (url === "api/edits") {
     const get = request.method() === "GET";
     const body = get
@@ -104,13 +104,13 @@ async function intercept(route, server_edits) {
 const card = (page, id) => page.locator('.canvas g[aria-label="' + id + '"]');
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const tools = (page) => page.locator("details.edits > summary");
-async function screen(browser, serverEdits = true) {
+async function screen(browser, serverEdits = true, result = graph) {
   const page = await browser.newPage({
     viewport: { width: 1440, height: 950 },
     serviceWorkers: "block",
   });
   page.setDefaultTimeout(6000);
-  await page.route("**/*", (route) => intercept(route, serverEdits));
+  await page.route("**/*", (route) => intercept(route, serverEdits, result));
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(origin + home);
   return page;
@@ -119,6 +119,162 @@ async function committed(page) {
   await page
     .getByText("編集を保存中…", { exact: true })
     .waitFor({ state: "detached" });
+}
+async function pendingReview(browser) {
+  const inference = {
+    from: "one",
+    to: "two",
+    operation: "read",
+    file: "sample.ts",
+    line: 1,
+  };
+  const page = await screen(browser, false, {
+    ...graph,
+    inferred: [inference],
+  });
+  const reply = Promise.withResolvers();
+  await page.route(/\/runs\/2\/review\/0\?/, async (route) => {
+    await reply.promise;
+    await route.fulfill({
+      json: { ...graph, inferred: [{ ...inference, decision: "rejected" }] },
+    });
+  });
+  await card(page, "one").click();
+  await page.getByLabel("推定の判定 1").selectOption("rejected");
+  await button(page, "このリソースと接続先に絞る").click();
+  const dialog = page.locator('dialog[aria-label="接続リソース"]');
+  try {
+    await card(dialog, "two").click();
+    assert.equal(
+      await card(dialog, "two").getAttribute("aria-pressed"),
+      "true",
+    );
+  } finally {
+    reply.resolve();
+  }
+  await card(dialog, "two").waitFor({ state: "detached" });
+  await card(dialog, "one").waitFor();
+  assert.equal(await card(dialog, "one").getAttribute("aria-pressed"), "true");
+  await button(dialog, "元の図に戻る").click();
+  await dialog.waitFor({ state: "detached" });
+  await card(page, "one").waitFor();
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log("Connected resources: late rejection returns selection to root");
+}
+
+async function largeComponent(browser) {
+  const chain = Array.from({ length: 251 }, (_, i) => ({
+    ...nodes.one,
+    id: "card-" + i,
+    logical_id: "card-" + i,
+    repository: i ? "other" : "main",
+  }));
+  const page = await screen(browser, false, {
+    ...graph,
+    nodes: Object.fromEntries(chain.map((n) => [n.id, n])),
+    edges: chain.slice(1).map((n, i) => ({
+      source_id: chain[i].id,
+      target_id: n.id,
+      kind: "DEPENDENCY",
+      status: "active",
+    })),
+  });
+  await page.getByLabel("リポジトリ", { exact: true }).selectOption("main");
+  await card(page, "card-0").click();
+  await button(page, "このリソースと接続先に絞る").click();
+  const dialog = page.locator('dialog[aria-label="接続リソース"]');
+  await card(dialog, "card-250").waitFor();
+  assert.equal(await dialog.locator(".canvas g[data-index]").count(), 251);
+  assert.equal(await dialog.locator(".canvas g[data-edge]").count(), 250);
+  const last = dialog.getByRole("button", { name: /間接・250段先.*card-250/ });
+  await last.click();
+  assert.equal(
+    await card(dialog, "card-250").getAttribute("aria-pressed"),
+    "true",
+  );
+  await button(dialog, "元の図に戻る").click();
+  await dialog.waitFor({ state: "detached" });
+  assert.equal(await page.locator(".canvas g[data-index]").count(), 1);
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log(
+    "Connected resources: 251 cards and 250 edges without aggregation passed",
+  );
+}
+
+async function connectedResources(browser) {
+  // one -> two <- four. The bridge is hidden, four is outside the chosen
+  // repository, and three is visible in the original diagram but unrelated.
+  const page = await screen(browser, false, {
+    ...graph,
+    edges: ["one", "four"].map((source_id) => ({
+      source_id,
+      target_id: "two",
+      kind: "DEPENDENCY",
+      status: "active",
+    })),
+  });
+  const repo = page.getByLabel("リポジトリ", { exact: true });
+  const dependencies = page.getByLabel("作成依存を表示", { exact: true });
+  await repo.selectOption("main");
+  await dependencies.uncheck();
+  await card(page, "four").waitFor({ state: "detached" });
+  await card(page, "two").click();
+  await button(page, "このカードを一時的に隠す").click();
+  await card(page, "two").waitFor({ state: "detached" });
+  const root = card(page, "one");
+  await root.click();
+  const before = await root.getAttribute("transform");
+  const open = button(page, "このリソースと接続先に絞る");
+  const dialog = page.locator('dialog[aria-label="接続リソース"]');
+  const rows = dialog.locator(
+    'section[aria-label="接続リソース一覧"] button[aria-pressed]',
+  );
+  await open.click();
+  await dialog.locator(".canvas").waitFor();
+  for (const [id, role] of [
+    ["one", "起点"],
+    ["two", "直接"],
+    ["four", "間接・2段先"],
+  ]) {
+    await card(dialog, id).waitFor();
+    const row = rows.filter({ hasText: id });
+    assert.ok((await row.innerText()).includes(role));
+    assert.equal(await row.getAttribute("aria-pressed"), String(id === "one"));
+  }
+  assert.equal(await rows.count(), 3);
+  assert.equal(await card(dialog, "three").count(), 0);
+  assert.equal(await dialog.locator(".canvas g[data-edge]").count(), 2);
+  await dialog.getByLabel("接続リソース一覧を検索").fill("other");
+  assert.equal(await rows.count(), 1);
+  assert.equal(await dialog.locator(".canvas g[aria-pressed]").count(), 3);
+  const indirect = rows.filter({ hasText: "four" });
+  await indirect.click();
+  assert.equal(await indirect.getAttribute("aria-pressed"), "true");
+  assert.equal(await card(dialog, "four").getAttribute("aria-pressed"), "true");
+  await button(dialog, "元の図に戻る").click();
+  async function checkRestored() {
+    await dialog.waitFor({ state: "detached" });
+    await button(page, "two の非表示を解除").waitFor();
+    assert.equal(await repo.inputValue(), "main");
+    assert.equal(await dependencies.isChecked(), false);
+    assert.equal(await root.getAttribute("transform"), before);
+    assert.equal(await root.getAttribute("aria-pressed"), "true");
+    await card(page, "three").waitFor();
+    assert.equal(await card(page, "two").count(), 0);
+    assert.equal(await card(page, "four").count(), 0);
+  }
+  await checkRestored();
+  await open.click();
+  await dialog.waitFor();
+  await page.keyboard.press("Escape");
+  await checkRestored();
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log(
+    "Connected resources: traversal, isolation and restoration passed",
+  );
 }
 async function browserEdits(browser) {
   const page = await screen(browser, false);
@@ -302,6 +458,9 @@ async function run(browser) {
   try {
     await run(browser);
     await browserEdits(browser);
+    await connectedResources(browser);
+    await largeComponent(browser);
+    await pendingReview(browser);
   } finally {
     await browser.close();
   }

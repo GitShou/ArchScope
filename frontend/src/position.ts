@@ -53,6 +53,7 @@ export function pinSelectionAt(
   ids: string[],
   anchor: string,
   target: Pos,
+  visible?: { nodes: Record<string, unknown>; pins: Record<string, Pos> },
 ) {
   const moving = new Set(ids);
   const origin = rendered.pos[anchor];
@@ -61,7 +62,11 @@ export function pinSelectionAt(
     dy = target.y - origin.y;
   if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
   for (const id of moving) {
-    if (!Object.hasOwn(base.pos, id) || !Object.hasOwn(rendered.pos, id))
+    if (
+      (visible && !Object.hasOwn(visible.nodes, id)) ||
+      !Object.hasOwn(base.pos, id) ||
+      !Object.hasOwn(rendered.pos, id)
+    )
       return;
     const p = rendered.pos[id];
     const bounded = clampToFrame(base, id, { x: p.x + dx, y: p.y + dy });
@@ -72,14 +77,30 @@ export function pinSelectionAt(
   const pins: Record<string, Pos> = {};
   // Reapplying a rejected pin after its obstacle moved could displace an
   // unselected card or split the moving set. Keep its visible position.
-  for (const id of rendered.revertedPins ?? [])
-    if (!moving.has(id)) pins[id] = rendered.pos[id];
+  let hiddenRejection = false;
+  for (const id of rendered.revertedPins ?? []) {
+    if (visible && !Object.hasOwn(visible.nodes, id)) hiddenRejection = true;
+    else if (!moving.has(id)) pins[id] = rendered.pos[id];
+  }
   const others = Object.entries(rendered.pos).filter(([id]) => !moving.has(id));
   for (const id of moving) {
     const p = rendered.pos[id];
     const next = { x: p.x + dx, y: p.y + dy };
     if (others.some(([, point]) => overlaps(point, next))) return;
     pins[id] = next;
+  }
+  if (visible && hiddenRejection) {
+    // Never rewrite an invisible pin. Reject a move that would reactivate
+    // that pin or displace another card when the full diagram is restored.
+    const result = position({ ...base, paths: [] }, [], {
+      ...visible.pins,
+      ...pins,
+    })!;
+    for (const [id, original] of Object.entries(rendered.pos)) {
+      const expected = pins[id] ?? original;
+      if (result.pos[id].x !== expected.x || result.pos[id].y !== expected.y)
+        return;
+    }
   }
   return pins;
 }

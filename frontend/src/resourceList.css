@@ -316,8 +316,27 @@
 .diagram-tools.resource-tools {
   justify-content: flex-start;
 }
-.diagram-tools .resource-search input[type="search"] {
-  width: 260px;
+.diagram-visibility {
+  width: auto;
+}
+.visibility-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.visibility-hint .list-icon {
+  color: var(--accent);
+}
+.diagram-visibility .choice-items input {
+  accent-color: var(--accent);
+}
+.diagram-visibility .choice-mode button {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.diagram-visibility .choice-bulk {
+  flex-wrap: wrap;
 }
 .diagram-conditions {
   display: flex;
@@ -342,8 +361,5 @@
   .diagram-conditions {
     padding: 7px 10px;
     gap: 6px;
-  }
-  .diagram-tools .resource-search input[type="search"] {
-    width: 100%;
   }
 }

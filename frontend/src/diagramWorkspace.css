@@ -179,3 +179,48 @@ dialog.diagram-workspace {
     position: static;
   }
 }
+
+.connection-explorer .workspace-grid > section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.connection-explorer input {
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid #8996a888;
+  width: 100%;
+}
+.connection-items {
+  overflow: auto;
+  min-height: 64px;
+}
+.connection-items button {
+  display: block;
+  width: 100%;
+  padding: 10px;
+  margin: 0 0 5px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: transparent;
+  color: inherit;
+  border: 1px solid #8996a855;
+}
+.connection-items button:hover {
+  background: #568db51a;
+}
+.connection-items button[aria-pressed="true"] {
+  border-color: #e08722;
+  background: #efa83e24;
+}
+.connection-items span {
+  display: inline-block;
+  font-size: 12px;
+  margin-right: 8px;
+  font-weight: 600;
+}
+.connection-items small {
+  display: block;
+  margin-top: 4px;
+}

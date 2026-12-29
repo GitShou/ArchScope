@@ -335,7 +335,13 @@ function Workspace({
     repository || "全リポジトリ",
     instances ? "Terraform 個別展開" : "",
     "Lv." + options.depth,
-    filtered ? "絞り込み中" : "",
+    filtered ? "表示範囲を指定中" : "",
+    displayed?.full
+      ? "一時非表示 " +
+        (Object.keys(displayed.full.layout.pos).length -
+          displayed.metrics.cards) +
+        " 件"
+      : "",
   ]
     .filter(Boolean)
     .join(" ・ ");

@@ -21,7 +21,7 @@ new Function("exports", "module", "require", built.outputFiles[0].text)(
   sceneModule,
   createRequire(import.meta.url),
 );
-const { sceneFor, previewOperations } = sceneModule.exports;
+const { sceneFor, previewOperations, visibleLayout } = sceneModule.exports;
 const ids = ["a", "b", "c", "d"];
 const graph = {
   nodes: Object.fromEntries(
@@ -157,4 +157,93 @@ test("an existing rejected pin remains where the manual renderer put it", async 
   );
   assert.deepEqual(scene.layout.pos.a, rejected.layout.pos.a);
   assert.deepEqual(scene.edit.pins.a, edit.pins.a);
+});
+
+test("temporary hiding removes only visible endpoints and preserves the original routed scene", async () => {
+  const base = await sceneFor(graph, options, clear);
+  const edit = {
+    ...clear,
+    pins: {
+      d: base.layout.pos.d,
+      a: { x: base.layout.pos.a.x + 2, y: base.layout.pos.a.y + 2 },
+    },
+  };
+  const original = await sceneFor(graph, options, edit, base);
+  const first = original.lines[0].b;
+  const hide = { ...options, hide: { ...options.filter, ids: [first, "d"] } };
+  const reduced = await sceneFor(graph, hide, edit, original);
+  assert.equal(reduced.base, original.base);
+  const second = original.lines[1];
+  assert.deepEqual(reduced.lines, [second]);
+  assert.deepEqual(reduced.layout.paths, [original.layout.paths[1]]);
+  assert.equal(reduced.metrics.cards, 2);
+  assert.equal(reduced.metrics.links, 1);
+  assert.equal(reduced.layout.w, original.layout.w);
+  assert.equal(reduced.layout.h, original.layout.h);
+  assert.deepEqual(reduced.layout.pos, {
+    a: original.layout.pos.a,
+    [second.b]: original.layout.pos[second.b],
+  });
+  const restored = await sceneFor(graph, options, edit, reduced);
+  assert.deepEqual(restored.layout, original.layout);
+  await assert.rejects(
+    previewOperations(graph, hide, reduced, ids, [
+      { kind: "unpin", ids: ["d"] },
+    ]),
+    /選択中/,
+  );
+  const proposal = await previewOperations(graph, hide, reduced, ids, [
+    { kind: "pin", ids: [second.b] },
+  ]);
+  assert.deepEqual(proposal.scene.edit.pins.d, edit.pins.d);
+  assert.deepEqual(proposal.delta.fixed, [second.b]);
+  assert.equal(proposal.scene.layout.pos.d, undefined);
+});
+
+test("group edits cannot silently displace a card omitted by the visibility control", async () => {
+  const masked = { ...options, hide: { ...options.filter, ids: ["c", "d"] } };
+  const before = await sceneFor(graph, masked, clear);
+  await assert.rejects(
+    previewOperations(graph, masked, before, group.ids, [group, fold]),
+    /対象外/,
+  );
+});
+
+test("empty boundaries and captions for hidden networks do not leak into the visible layout", () => {
+  const frame = {
+    x: 0,
+    y: 0,
+    w: 480,
+    h: 240,
+    id: "secret",
+    kind: "VPC",
+    label: "secret",
+  };
+  const layout = {
+    pos: { a: { x: 64, y: 58 }, v: { x: 270, y: 58 }, b: { x: 520, y: 58 } },
+    w: 1000,
+    h: 240,
+    frames: [frame, { ...frame, x: 500, id: "unused", label: "unused" }],
+    paths: [],
+    revertedPins: ["v"],
+  };
+  const original = {
+    graph: {
+      nodes: {
+        ...graph.nodes,
+        v: { id: "v", logical_id: "secret", type: "AWS::EC2::VPC" },
+      },
+    },
+    lines: [],
+  };
+  const reduced = visibleLayout(
+    layout,
+    { nodes: { a: graph.nodes.a } },
+    original,
+  );
+  assert.equal(reduced.frames.length, 1);
+  assert.equal(reduced.frames[0].kind, "VPC");
+  assert.equal(reduced.frames[0].label, "");
+  assert.doesNotMatch(JSON.stringify(reduced), /secret|unused|revertedPins/);
+  assert.equal(layout.frames[0].label, "secret");
 });

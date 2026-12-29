@@ -113,3 +113,30 @@ test("bulk hide, grouping and movement are separate undo steps and redo is disca
   assert.deepEqual(stepEdit(stepEdit(undone, -1), -1).steps[0], clear);
   assert.deepEqual(clear.pins, {});
 });
+
+test("dragging a visible card cannot rewrite or reactivate a temporarily hidden, rejected pin", () => {
+  const hidden = {
+    nodes: { b: nodes.b, c: nodes.c },
+    pins: { a: { ...base.pos.b } },
+  };
+  const fixed = position(base, [], hidden.pins);
+  assert.deepEqual(fixed.revertedPins, ["a"]);
+  const next = pinSelectionAt(
+    base,
+    fixed,
+    ["c"],
+    "c",
+    { x: 700, y: 30 },
+    hidden,
+  );
+  assert.deepEqual(next, { c: { x: 700, y: 30 } });
+  assert.equal(
+    pinSelectionAt(base, fixed, ["b"], "b", { x: 440, y: 30 }, hidden),
+    undefined,
+  );
+  assert.equal(
+    pinSelectionAt(base, fixed, ["a"], "a", { x: 12, y: 30 }, hidden),
+    undefined,
+  );
+  assert.deepEqual(hidden.pins, { a: base.pos.b });
+});

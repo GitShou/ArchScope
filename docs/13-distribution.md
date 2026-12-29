@@ -1,6 +1,6 @@
 # Windows ポータブル版の使い方
 
-[Windows x64 用 ZIP（0.1.4）](../releases/windows/ArchScope-Portable-0.1.4-win-x64.zip) · [SHA-256](../releases/windows/SHA256SUMS.txt) · [操作ガイド](ArchScope-Guide.html)
+[Windows x64 用 ZIP（0.1.5）](../releases/windows/ArchScope-Portable-0.1.5-win-x64.zip) · [SHA-256](../releases/windows/SHA256SUMS.txt) · [操作ガイド](ArchScope-Guide.html)
 
 ## 初めて起動する
 
@@ -51,7 +51,7 @@ CLI の例は `.\ArchScope.exe --cli generate --repo C:\work\example --output C:
 ZIP のあるフォルダーで次のコマンドを実行する。配布物と同じ場所にある SHA-256 は転送ミスを検出するために使う。発行元の身元を確認するには信頼できる経路で受け取った値と照合する。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\ArchScope-Portable-0.1.4-win-x64.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\ArchScope-Portable-0.1.5-win-x64.zip
 ```
 
 展開した `ArchScope.exe` のあるフォルダーでは次を実行できる。通常起動時も同梱ファイルを検査する。利用者の `data` は照合対象に含めない。
@@ -68,7 +68,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\ArchScope-Portable-0.1.4-win-x64.z
 
 1. [Push 前の操作ガイド確認](07-development.md#guide-review)で必要な修正を終え、次節の手順で新版をビルド・検証する。
 2. 検証済みの ZIP と対応する SHA-256 の行を追加する。ビルド先の `SHA256SUMS.txt` には新版しか載っていないため、リポジトリの一覧を丸ごと上書きしない。
-3. メジャー・マイナー・パッチの各番号を数値で比較し、新しい3版を残す。超過した旧版の ZIP と一覧の該当行は新版の追加と同じコミットで外す。例えば 0.1.2〜0.1.4 の状態で 0.1.5 を追加するときは 0.1.2 を外し、0.1.3〜0.1.5 を残す。
+3. メジャー・マイナー・パッチの各番号を数値で比較し、新しい3版を残す。超過した旧版の ZIP と一覧の該当行は新版の追加と同じコミットで外す。例えば 0.1.3〜0.1.5 の状態で 0.1.6 を追加するときは 0.1.3 を外し、0.1.4〜0.1.6 を残す。
 4. README と配布案内のリンクを最新版に合わせる。開発用環境で `uv run --frozen pytest tests/test_portable.py` を実行し、版数と全 ZIP の SHA-256 を照合する。
 
 ## 開発者向け
@@ -78,11 +78,17 @@ Windows x64 で Python 3.12 と uv を用意し、[画面をビルド](07-develo
 ```powershell
 $env:UV_PROJECT_ENVIRONMENT = Join-Path (Get-Location) "dist\venv"
 uv sync --frozen --no-dev --group distribution --python 3.12
-$package = .\dist\venv\Scripts\python.exe -B tools/build_windows.py --version 0.1.4 | Select-Object -Last 1
+$package = .\dist\venv\Scripts\python.exe -B tools/build_windows.py --version 0.1.5 | Select-Object -Last 1
 .\dist\venv\Scripts\python.exe -B tools/verify_windows.py $package
 ```
 
 [ビルド](../tools/build_windows.py)の最終行は生成した ZIP のパス。[配布試験](../tools/verify_windows.py)はビルドした信頼済みの ZIP を一時ユーザー領域で展開し、子プロセスの PATH を System32 に限定する。配布用 ZIP と `SHA256SUMS.txt` だけを `releases/windows/` に格納する。署名、依存ライブラリ、解析器、アイコン、フォントの再配布条件は[既存資産の留意点](01-reuse.md)も参照する。
+
+## 0.1.5 の検証記録
+
+2026年12月29日に Windows 11 x64 で[一時非表示と接続の表示](10-benchmarks.md#checks-hide)を検証した。署名なしの ZIP は 58,194,970 バイト、マニフェストを含めて 2,908 項目。各ファイルのハッシュと、同梱した画面・操作ガイドのビルド元との一致を確認した。ZIP の SHA-256 は `096ecff7a849126f04c6dd69f59a2b809f9fbeb53f22ae93e94149c96bbfec39`。
+
+以前の版を終了し、旧版の `data` フォルダーを、新しい展開先の `ArchScope.exe` と同じ階層にコピーしてから起動する。手元の旧版とデータはそのまま残せる。
 
 ## 0.1.4 の検証記録
 

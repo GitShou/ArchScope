@@ -56,7 +56,7 @@ const options = {
 };
 const read = () => edit;
 
-test("service exclusions apply before grouping, while the picker keeps every original service", () => {
+test("explicit navigation filters remain separate from temporary card visibility", () => {
   const grouped = {
     ...options,
     nearby: true,
@@ -90,13 +90,10 @@ test("service exclusions apply before grouping, while the picker keeps every ori
     beside.nodes.map((n) => n.id),
     ["b"],
   );
-  for (const state of [initial, half, all, beside]) {
-    assert.deepEqual(state.diagramCandidates, initial.diagramCandidates);
-    const services = new Map(typeCounts(state.diagramCandidates, true));
-    assert.equal(services.get("Lambda"), 1);
-    assert.equal(services.get("IAM"), 1);
-    assert.equal(services.get("Manual::Group"), 1);
-  }
+  const services = new Map(typeCounts(initial.diagramCandidates, true));
+  assert.equal(services.get("Lambda"), 1);
+  assert.equal(services.get("IAM"), 1);
+  assert.equal(services.get("Manual::Group"), 1);
   assert.equal(initial.subset.nodes["group-ab"].logical_id, "Team (2)");
   assert.equal(initial.lines.length, 1);
 });
@@ -192,7 +189,7 @@ test("physical projection, filters, user edits, and list keep their scopes", () 
   );
   assert.deepEqual(
     result.diagramCandidates.map((n) => n.id),
-    ["a", "c"],
+    ["a"],
   );
   const filtered = prepareView(graph, {
     ...config,
@@ -202,7 +199,7 @@ test("physical projection, filters, user edits, and list keep their scopes", () 
     filtered.nodes.map((n) => n.id),
     ["c"],
   );
-  assert.deepEqual(filtered.diagramCandidates, result.diagramCandidates);
+  assert.deepEqual(filtered.diagramCandidates, filtered.nodes);
   const list = prepareView(graph, { ...config, diagram: false, depth: 4 });
   assert.deepEqual(
     list.nodes.map((n) => n.id),
@@ -330,4 +327,109 @@ test("navigation narrows only above 250 and avoids pulling a large neighborhood 
     assert.ok(view.subset.nodes.id0);
     assert.equal(view.filtered.summary, false);
   }
+});
+
+test("temporary hiding is a union over the finished view and never changes the picker", () => {
+  const hide = {
+    ...empty,
+    ids: ["a"],
+    types: ["AWS::EC2::Instance"],
+    excludedServices: ["Lambda"],
+  };
+  const original = prepareView(graph, options);
+  const view = prepareView(graph, { ...options, hide });
+  assert.deepEqual(
+    view.nodes.map((n) => n.id),
+    ["c"],
+  );
+  assert.deepEqual(view.lines, []);
+  assert.deepEqual(view.diagramCandidates, original.nodes);
+  assert.deepEqual(view.beforeHide.graph, original.subset);
+  assert.deepEqual(view.beforeHide.lines, original.lines);
+  assert.deepEqual(
+    prepareView(graph, { ...options, hide, diagram: false }).nodes,
+    original.nodes,
+  );
+  assert.deepEqual(prepareView(graph, { ...options, hide: empty }), original);
+  assert.deepEqual(view.beforeHide.graph.nodes, graph.nodes);
+});
+
+test("hiding every logical or physical card cannot promote settings or fall back to other resources", () => {
+  for (const depth of [1, 2, 3]) {
+    const args = { ...options, mode: 1, depth };
+    const original = prepareView(graph, args);
+    const view = prepareView(graph, {
+      ...args,
+      hide: { ...empty, excludedServices: ["Lambda", "EC2"] },
+    });
+    assert.ok(original.nodes.length > 0);
+    assert.deepEqual(view.nodes, []);
+    assert.deepEqual(view.diagramCandidates, original.nodes);
+    assert.equal(view.filtered.summary, original.filtered.summary);
+    assert.equal(
+      view.nodes.some((n) => n.id === "c"),
+      false,
+    );
+  }
+});
+
+test("a folded group stays intact; hiding the group removes only its incident lines", () => {
+  const args = {
+    ...options,
+    edit: {
+      ...edit,
+      groups: [{ id: "team", name: "Team", closed: true, members: ["a", "c"] }],
+    },
+  };
+  const original = prepareView(graph, args);
+  const view = prepareView(graph, {
+    ...args,
+    hide: { ...empty, ids: ["c"], excludedServices: ["Lambda"] },
+  });
+  assert.deepEqual(view.nodes, original.nodes);
+  assert.deepEqual(view.lines, original.lines);
+  const hidden = prepareView(graph, {
+    ...args,
+    hide: { ...empty, ids: ["team"] },
+  });
+  assert.deepEqual(
+    hidden.nodes.map((n) => n.id),
+    ["b"],
+  );
+  assert.deepEqual(hidden.lines, []);
+  assert.deepEqual(hidden.diagramCandidates, original.nodes);
+});
+
+test("hiding one aggregate does not expand the other 250 items into a different diagram", () => {
+  const full = {
+    ...graph,
+    edges: [],
+    nodes: Object.fromEntries(
+      [
+        graph.nodes.c,
+        ...Array.from({ length: 250 }, (_, i) => item("fn" + i)),
+      ].map((n) => [n.id, n]),
+    ),
+  };
+  const before = prepareView(full, options);
+  const view = prepareView(full, {
+    ...options,
+    hide: { ...empty, excludedServices: ["IAM"] },
+  });
+  assert.equal(before.nodes.length, 2);
+  assert.equal(view.filtered.summary, true);
+  assert.equal(view.nodes.length, 1);
+  assert.equal(view.nodes[0].id, "aggregate:Lambda");
+  assert.equal(view.members[view.nodes[0].id].length, 250);
+  assert.deepEqual(view.diagramCandidates, before.nodes);
+  const next = destination(
+    full,
+    "c",
+    { ...options, hide: { ...empty, ids: ["c"] } },
+    read,
+  );
+  assert.deepEqual(
+    prepareView(full, next).nodes.map((n) => n.id),
+    ["c"],
+  );
 });

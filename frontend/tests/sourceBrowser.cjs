@@ -61,6 +61,10 @@ async function check(browser) {
   page.setDefaultTimeout(6500);
   await page.route("**/*", intercept);
   await page.goto(start + "/p/demo/");
+  await label("リポジトリ").selectOption("web");
+  await page.locator(".canvas g[data-index]").first().click();
+  await button("このカードを一時的に隠す").click();
+  await button("すべて再表示").waitFor();
   await label("構成図の種類").selectOption("3");
   await button("呼び出し経路を確認（4 件）").click();
   await text("80%").waitFor();
@@ -108,6 +112,11 @@ async function check(browser) {
   await button("ダークモード").click();
   await button("orders.ts:41").click();
   await text("ソース解析の参照箇所").waitFor();
+  // Following orders.ts from web to api resets the scoped visibility.
+  assert.equal(await label("リポジトリ").inputValue(), "");
+  await button("構成図").click();
+  assert.equal(await button("すべて再表示").count(), 0);
+  await button("リソース一覧").click();
   await button("関連する処理フローを見る →").click();
   await text("対象　PostgreSQL").waitFor();
   await button("AI 推定で根拠を確認").click();

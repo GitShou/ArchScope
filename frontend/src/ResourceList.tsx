@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import { icon } from "./layout";
 import { icons } from "./icons";
 import {
@@ -23,6 +23,8 @@ import "./resourceList.css";
 const paths = {
   list: "M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1",
   filter: "M3 4h18l-7 8v7l-4 2v-9Z",
+  hidden:
+    "M3 3l18 18M10 5.2A11 11 0 0 1 22 12a17 17 0 0 1-3 4M6 6.8A17 17 0 0 0 2 12c3 5 8 9 15 6M9.9 9.9a3 3 0 0 0 4.2 4.2",
   search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6",
   cube: "M12 2l9 5v10l-9 5-9-5V7Zm-9 5 9 5 9-5M12 12v10",
   file: "M5 2h9l5 5v15H5ZM14 2v6h5M9 12h6M9 16h6",
@@ -96,18 +98,30 @@ function ResourceName({ node }: { node: Resource }) {
 }
 
 type ChoiceProps = Props & { sort: ResourceSort };
+type PickerProps = ChoiceProps & { hide: boolean };
 
-function Choices({ nodes, filter, change, sort }: ChoiceProps) {
-  const [key, setKey] = useState<ChoiceKey>("types");
+function Choices({
+  nodes,
+  filter,
+  change,
+  sort,
+  hide,
+  id,
+}: PickerProps & { id: string }) {
+  const keys: ChoiceKey[] = hide
+    ? ["ids", "types", "excludedServices"]
+    : ["types", "ids", "excludedServices"];
+  const [key, setKey] = useState<ChoiceKey>(keys[0]);
   const [text, search] = useState("");
   const [limit, show] = useState(100);
   const term = text.trim().toLowerCase();
   const selected = new Set(filter[key]);
   const services = key === "excludedServices";
-  const checked = (value: string) => services !== selected.has(value);
+  const invert = services && !hide;
+  const checked = (value: string) => invert !== selected.has(value);
   const choices =
     key !== "ids"
-      ? typeCounts(nodes, services)
+      ? typeCounts(nodes, services, !hide)
           .filter(([type]) => type.toLowerCase().includes(term))
           .map(([type, count]) => ({
             value: type,
@@ -126,15 +140,28 @@ function Choices({ nodes, filter, change, sort }: ChoiceProps) {
         }));
   const values = choices.map((c) => c.value);
   const count = values.filter(checked).length;
+  const checkAll = (on: boolean) =>
+    change(chooseCandidates(filter, key, values, on, invert));
   const titles = {
     types: "リソース種別",
     ids: "リソース名",
     excludedServices: "サービス",
   };
   return (
-    <div className="resource-choices" role="group" aria-label="絞り込み条件">
+    <div
+      id={id}
+      className="resource-choices"
+      role="group"
+      aria-label={hide ? "非表示にするリソース" : "絞り込み条件"}
+    >
+      {hide && (
+        <div className="visibility-hint">
+          <ListIcon name="hidden" />
+          チェックした対象を図から一時的に隠します。
+        </div>
+      )}
       <div className="choice-mode">
-        {(["types", "ids", "excludedServices"] as const).map((k) => (
+        {keys.map((k) => (
           <button
             key={k}
             aria-pressed={key === k}
@@ -147,7 +174,7 @@ function Choices({ nodes, filter, change, sort }: ChoiceProps) {
             {titles[k]}
             {!!filter[k]?.length &&
               " (" +
-                (k === "excludedServices" ? "除外 " : "") +
+                (k === "excludedServices" && !hide ? "除外 " : "") +
                 filter[k].length +
                 ")"}
           </button>
@@ -164,27 +191,30 @@ function Choices({ nodes, filter, change, sort }: ChoiceProps) {
         }}
       />
       <div className="choice-bulk">
-        <small>
+        <small role="status">
           {term ? "検索結果" : "候補"} {count} / {values.length} 件選択
         </small>
         <button
           disabled={count === values.length}
-          onClick={() => change(chooseCandidates(filter, key, values, true))}
+          onClick={() => checkAll(true)}
         >
           全選択
         </button>
-        <button
-          disabled={!count}
-          onClick={() => change(chooseCandidates(filter, key, values, false))}
-        >
+        <button disabled={!count} onClick={() => checkAll(false)}>
           全解除
         </button>
       </div>
-      <small>
-        {services
-          ? "表示するサービスを選択。チェックを外すと除外します。"
-          : "選択がなければ、この条件では絞り込みません。"}
-      </small>
+      {hide ? (
+        filterCount(filter) > selected.size && (
+          <small>他の欄でチェックした対象も非表示になります。</small>
+        )
+      ) : (
+        <small>
+          {services
+            ? "表示するサービスを選択。チェックを外すと除外します。"
+            : "選択がなければ、この条件では絞り込みません。"}
+        </small>
+      )}
       <div className="choice-items" key={key + text}>
         {choices.slice(0, limit).map(({ value, type, node, description }) => (
           <label key={value}>
@@ -212,8 +242,9 @@ function Choices({ nodes, filter, change, sort }: ChoiceProps) {
   );
 }
 
-export function ResourceTools(props: ChoiceProps & { diagram?: boolean }) {
-  const { filter, change } = props;
+function ResourcePicker(props: PickerProps) {
+  const { filter, hide } = props;
+  const id = useId();
   const [open, setOpen] = useState(false);
   const picker = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -231,42 +262,57 @@ export function ResourceTools(props: ChoiceProps & { diagram?: boolean }) {
     };
   }, [open]);
   return (
+    <div
+      className="resource-picker"
+      ref={picker}
+      onKeyDown={(e) => {
+        if (open && e.key === "Escape") {
+          e.preventDefault();
+          setOpen(false);
+          trigger.current?.focus();
+        }
+      }}
+    >
+      <button
+        ref={trigger}
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        className={count ? "active" : ""}
+        onClick={() => setOpen(!open)}
+      >
+        <ListIcon name={hide ? "hidden" : "filter"} />
+        {hide ? "非表示" : "絞り込み"}
+        {count > 0 && " (" + count + ")"}
+        <ListIcon name="down" />
+      </button>
+      {open && <Choices {...props} id={id} />}
+    </div>
+  );
+}
+
+export function DiagramVisibility(props: ChoiceProps) {
+  return (
+    <div className="resource-controls diagram-visibility">
+      <ResourcePicker {...props} hide />
+    </div>
+  );
+}
+
+export function ResourceTools(props: ChoiceProps) {
+  const { filter, change } = props;
+  return (
     <div className="resource-controls">
       <div className="resource-search">
         <ListIcon name="search" />
         <input
           type="search"
-          aria-label={props.diagram ? "図を絞り込み" : "名前・種類で検索"}
-          placeholder={
-            props.diagram ? "論理名・種類・定義元を検索" : "名前・種類で検索"
-          }
+          aria-label="名前・種類で検索"
+          placeholder="名前・種類で検索"
           value={filter.query}
           onChange={(e) => change({ ...filter, query: e.target.value })}
         />
       </div>
-      <div
-        className="resource-picker"
-        ref={picker}
-        onKeyDown={(e) => {
-          if (open && e.key === "Escape") {
-            e.preventDefault();
-            setOpen(false);
-            trigger.current?.focus();
-          }
-        }}
-      >
-        <button
-          ref={trigger}
-          aria-expanded={open}
-          className={count ? "active" : ""}
-          onClick={() => setOpen(!open)}
-        >
-          <ListIcon name="filter" />
-          絞り込み{count > 0 && " (" + count + ")"}
-          <ListIcon name="down" />
-        </button>
-        {open && <Choices {...props} />}
-      </div>
+      <ResourcePicker {...props} hide={false} />
     </div>
   );
 }

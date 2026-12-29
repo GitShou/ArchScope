@@ -553,7 +553,7 @@ const root = "http://127.0.0.1:" + process.argv[2];
     const guide = page.getByRole("dialog", { name: "解析の内訳" });
     await guide.getByText("内蔵 AI と推定の判定", { exact: true }).waitFor();
     await guide.getByText("図の調整と MCP", { exact: true }).waitFor();
-    await button("図の絞り込みを解除して Lv.2 へ", guide).click();
+    await button("非表示を解除して Lv.2 へ", guide).click();
     assert.equal(await label("構成図の種類").inputValue(), "0");
     assert.equal(await label("構成図の詳細度").inputValue(), "2");
     await label("構成図の詳細度").selectOption("4");
@@ -951,63 +951,118 @@ const root = "http://127.0.0.1:" + process.argv[2];
     console.log(
       "two named diagrams and roles isolated after reload and reanalysis",
     );
-    for (const tab of ["リソース一覧", "構成図"]) {
-      await button(tab).click();
-      const results =
-        tab === "構成図" ? cards() : page.locator(".resource-table tbody tr");
-      await waitCount(results, 4);
-      await filter().click();
-      await button("全選択").click();
-      await button("全解除").click();
-      await button("サービス").click();
-      const s3 = page
-        .locator(".choice-items label")
-        .filter({ hasText: /S3/ })
-        .locator("input");
-      await s3.uncheck();
-      await waitCount(results, 2);
-      if (tab === "構成図") {
-        await page.keyboard.press("Escape");
-        const mode = label("構成図の種類");
-        const depth = label("構成図の詳細度");
-        const query = label("図を絞り込み");
-        await mode.selectOption("1");
-        await depth.selectOption("3");
-        await waitCount(cards(), 2);
-        await query.fill("Lambda");
-        await waitCount(cards(), 1);
-        assert.equal(await depth.inputValue(), "3");
-        assert.equal(await mode.inputValue(), "1");
-        assert.equal(await label("作成依存を表示").count(), 0);
-        await depth.selectOption("1");
-        await waitCount(cards(), 1);
-        await cards().filter({ hasText: "× 1" }).waitFor();
-        await mode.selectOption("2");
-        await waitCount(cards(), 0);
-        assert.equal(await query.inputValue(), "Lambda");
-        await mode.selectOption("0");
-        assert.equal(await depth.inputValue(), "1");
-        await depth.selectOption("4");
-        await waitCount(cards(), 1);
-        await query.fill("");
-        await waitCount(cards(), 2);
-        await filter().click();
-        await button("サービス (除外 1)").click();
-        assert.equal(await s3.isChecked(), false);
-      }
-      await label("候補を検索").fill("S3");
-      await button("全選択").click();
-      await waitCount(results, 4);
-      await button("全解除").click();
-      await waitCount(results, 2);
-      await label("候補を検索").fill("");
-      await button("全解除").click();
-      await waitCount(results, 0);
-      await button("全選択").click();
-      await waitCount(results, 4);
-      await page.keyboard.press("Escape");
-      console.log("filters pass", tab);
-    }
+    await button("リソース一覧").click();
+    const listRows = page.locator(".resource-table tbody tr");
+    await waitCount(listRows, 4);
+    await filter().click();
+    await button("全選択").click();
+    await button("全解除").click();
+    await button("サービス").click();
+    const s3 = page
+      .locator(".choice-items label")
+      .filter({ hasText: /S3/ })
+      .locator("input");
+    await s3.uncheck();
+    await waitCount(listRows, 2);
+    await label("候補を検索").fill("S3");
+    await button("全選択").click();
+    await waitCount(listRows, 4);
+    await button("全解除").click();
+    await waitCount(listRows, 2);
+    await label("候補を検索").fill("");
+    await button("全解除").click();
+    await waitCount(listRows, 0);
+    await button("全選択").click();
+    await waitCount(listRows, 4);
+    await page.keyboard.press("Escape");
+
+    await button("構成図").click();
+    await waitCount(cards(), 4);
+    const geometry = () =>
+      cards().evaluateAll((nodes) =>
+        Object.fromEntries(
+          nodes.map((n) => [
+            n.getAttribute("aria-label"),
+            n.getAttribute("transform"),
+          ]),
+        ),
+      );
+    const original = await geometry();
+    const mode = label("構成図の種類");
+    const depth = label("構成図の詳細度");
+    await filter().click();
+    const hiddenChoices = page.getByRole("group", {
+      name: "非表示にするリソース",
+    });
+    await hiddenChoices.waitFor();
+    const query = label("候補を検索");
+    await query.fill("Files");
+    assert.deepEqual(await geometry(), original);
+    await button("全選択", hiddenChoices).click();
+    await waitCount(cards(), 3);
+    const { Files: removed, ...remaining } = original;
+    assert.ok(removed);
+    assert.deepEqual(await geometry(), remaining);
+    await button("全解除", hiddenChoices).click();
+    await waitCount(cards(), 4);
+    assert.deepEqual(await geometry(), original);
+    await button("サービス", hiddenChoices).click();
+    assert.equal(await s3.isChecked(), false);
+    await s3.check();
+    await waitCount(cards(), 2);
+    assert.deepEqual(await geometry(), {
+      App: original.App,
+      Queue: original.Queue,
+    });
+    await page.keyboard.press("Escape");
+    await mode.selectOption("1");
+    await depth.selectOption("3");
+    await waitCount(cards(), 2);
+    assert.equal(await depth.inputValue(), "3");
+    assert.equal(await mode.inputValue(), "1");
+    assert.equal(await label("作成依存を表示").count(), 0);
+    await filter().click();
+    await query.fill("BucketPolicy");
+    assert.equal(await hiddenChoices.locator(".choice-items input").count(), 0);
+    await query.fill("Lambda");
+    await button("全選択", hiddenChoices).click();
+    await waitCount(cards(), 1);
+    await page.keyboard.press("Escape");
+    await depth.selectOption("1");
+    await waitCount(cards(), 2);
+    await cards().filter({ hasText: "× 1" }).first().waitFor();
+    await mode.selectOption("2");
+    await waitCount(cards(), 0);
+    await mode.selectOption("0");
+    assert.equal(await depth.inputValue(), "1");
+    await depth.selectOption("4");
+    await waitCount(cards(), 1);
+    await button("S3 の非表示を解除").click();
+    await waitCount(cards(), 3);
+    await button("すべて再表示").click();
+    await waitCount(cards(), 4);
+    assert.deepEqual(await geometry(), original);
+    await filter().click();
+    await button("全選択", hiddenChoices).click();
+    await waitCount(cards(), 0);
+    await page.getByText(/この図のカードはすべて非表示/).waitFor();
+    await page.keyboard.press("Escape");
+    await button("すべて再表示").click();
+    await waitCount(cards(), 4);
+    assert.deepEqual(await geometry(), original);
+    await cards().first().click();
+    await button("このカードを一時的に隠す").click();
+    await waitCount(cards(), 3);
+    await button("リソース一覧").click();
+    await waitCount(listRows, 4);
+    await button("構成図").click();
+    await waitCount(cards(), 3);
+    await button("すべて再表示").click();
+    await waitCount(cards(), 4);
+    assert.deepEqual(await geometry(), original);
+    console.log(
+      "temporary hide: names, services, geometry, level and mode switches, restore and independent list OK",
+    );
     await cards().nth(0).click();
     await cards()
       .nth(1)

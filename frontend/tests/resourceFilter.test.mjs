@@ -97,3 +97,36 @@ test("service visibility excludes all its types and combines with names, types a
   );
   assert.deepEqual(ids({ ...selected, ids: ["b", "c"], query: "back" }), ["b"]);
 });
+
+test("diagram checks hide all matching services and clearing preserves other selections", () => {
+  const key = "excludedServices";
+  const current = {
+    ...noFilter,
+    ids: ["a"],
+    types: [sg],
+    excludedServices: ["Lambda"],
+  };
+  const all = chooseCandidates(current, key, ["EC2", "S3"], true, false);
+  assert.deepEqual(all.excludedServices, ["Lambda", "EC2", "S3"]);
+  assert.deepEqual(
+    chooseCandidates(all, key, ["EC2", "S3"], false, false),
+    current,
+  );
+  assert.deepEqual(
+    toggleChoice(current, key, "EC2"),
+    chooseCandidates(current, key, ["EC2"], true, false),
+  );
+});
+
+test("diagram service candidates count summary and folded cards without hidden members", () => {
+  const drawn = [
+    { ...nodes[0], type: "Summary::Lambda::処理" },
+    { ...nodes[1], type: "Manual::Group", groupedTypes: [vm, sg] },
+    { ...nodes[2], type: "AWS::Lambda::Function" },
+  ];
+  const counts = new Map(typeCounts(drawn, true, false));
+  assert.equal(counts.get("Lambda"), 2);
+  assert.equal(counts.get("Manual::Group"), 1);
+  assert.equal(counts.has("EC2"), false);
+  assert.equal(new Map(typeCounts(drawn, true)).get("EC2"), 2);
+});

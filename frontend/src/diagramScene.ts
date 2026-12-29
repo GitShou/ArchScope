@@ -1,4 +1,4 @@
-import { groups, planLayout } from "./layout";
+import { groups, planLayout, type Layout } from "./layout";
 import { tiers } from "./levels";
 import { prepareView, type ViewOptions } from "./viewModel";
 import { clear, type Edit } from "./editModel";
@@ -39,6 +39,56 @@ export async function calculateLayout(signature: string) {
   return planLayout(ids, connections, columns, types, physical, mode);
 }
 
+export type BeforeHide = { graph: Graph; lines: Link[] };
+
+// Keep the original canvas, positions and bend points. Paths follow the indices
+// of the original lines, including multiple routes between the same two cards.
+export function visibleLayout(
+  layout: Layout | undefined,
+  graph: Graph,
+  beforeHide?: BeforeHide,
+): Layout | undefined {
+  if (!layout || !beforeHide) return layout;
+  const visible = (id: string) => Object.hasOwn(graph.nodes, id);
+  const pos = Object.fromEntries(
+    Object.entries(layout.pos).filter(([id]) => visible(id)),
+  );
+  const paths: Layout["paths"] = [];
+  for (const [i, link] of beforeHide.lines.entries()) {
+    if (!visible(link.a) || !visible(link.b)) continue;
+    // ELK can omit a path. Preserve the corresponding gap in the visible set.
+    if (layout.paths[i]) paths.push(layout.paths[i]);
+    else paths.length++;
+  }
+  const cards = Object.values(pos);
+  const hiddenNetworks = new Set(
+    Object.values(beforeHide.graph.nodes)
+      .filter((n) => !visible(n.id) && /^AWS::EC2::(VPC|Subnet)$/.test(n.type))
+      .map((n) => n.logical_id),
+  );
+  const frames = layout.frames.flatMap((frame, i) => {
+    if (
+      !cards.some(
+        ({ x, y }) =>
+          x >= frame.x &&
+          y >= frame.y &&
+          x + 200 <= frame.x + frame.w &&
+          y + 86 <= frame.y + frame.h,
+      )
+    )
+      return [];
+    // Keep occupied boundaries without reintroducing a hidden network's name
+    // through its caption or a descendant's hierarchical frame ID.
+    const redact =
+      /^(VPC|Public|Private|Subnets?)$/.test(frame.kind) &&
+      (hiddenNetworks.has(frame.label) ||
+        (frame.kind === "Subnets" &&
+          frame.label.split(" / ").some((s) => hiddenNetworks.has(s))));
+    return [{ ...frame, id: "frame-" + i, label: redact ? "" : frame.label }];
+  });
+  return { w: layout.w, h: layout.h, pos, paths, frames };
+}
+
 export async function sceneFor(
   full: Graph,
   options: ViewOptions,
@@ -50,13 +100,16 @@ export async function sceneFor(
 ) {
   const view = prepareView(full, { ...options, edit });
   if (view.filtered?.summary)
-    throw Error("集約されるため、表示範囲を絞り込んでください。");
+    throw Error(
+      "集約された図は調整できません。図の種類や詳細度を変更してください。",
+    );
   const graph = view.subset ?? full;
-  const { placement, lines } = view;
+  const { placement, lines, beforeHide } = view;
   const depth = options.depth;
+  const layoutLines = beforeHide?.lines ?? lines;
   const signature = layoutSignature(
-    graph,
-    lines,
+    beforeHide?.graph ?? graph,
+    layoutLines,
     options.mode,
     depth,
     placement,
@@ -69,8 +122,9 @@ export async function sceneFor(
     options.depth === 4
       ? edit.pins
       : (edit.levels?.[String(options.depth)] ?? clear.pins);
-  const layout = position(base, lines, pins);
-  if (!layout || Object.keys(layout.pos).length === 0)
+  const fullLayout = position(base, layoutLines, pins);
+  const layout = visibleLayout(fullLayout, graph, beforeHide);
+  if (!fullLayout || !layout || Object.keys(layout.pos).length === 0)
     throw Error("表示できるカードがありません。");
   return {
     graph,
@@ -79,6 +133,7 @@ export async function sceneFor(
     base,
     lines,
     layout,
+    full: beforeHide && { layout: fullLayout, lines: layoutLines, edit },
     signature,
     edit,
     metrics: measureDiagram(layout, lines),
@@ -94,13 +149,16 @@ export async function previewOperations(
   selection: string[],
   operations: DiagramOp[],
 ) {
+  const visibleSelection = selection.filter((id) =>
+    Object.hasOwn(before.layout.pos, id),
+  );
   const plan = planEdits(
     {
       edit: before.edit,
       level: options.depth,
-      selection,
+      selection: visibleSelection,
       base: before.base,
-      lines: before.lines,
+      lines: before.full?.lines ?? before.lines,
     },
     operations,
   );
@@ -109,7 +167,12 @@ export async function previewOperations(
   const delta = diagramDiff(before, scene, options.depth);
   // Folding a group can change the automatic layout, even if the pin dictionary
   // stayed untouched. Revalidate the rendered result, including hidden members.
-  const allowed = new Set(selection);
+  const allowed = new Set(visibleSelection);
+  const checks = [delta];
+  if (before.full || scene.full)
+    checks.push(
+      diagramDiff(before.full ?? before, scene.full ?? scene, options.depth),
+    );
   const unlocked = new Set(
     operations.flatMap((op) => (op.kind === "unpin" ? op.ids : [])),
   );
@@ -127,9 +190,12 @@ export async function previewOperations(
     }
   }
   if (
-    delta.moved.some((id) => !allowed.has(id)) ||
-    delta.hidden.some((id) => !allowed.has(id) || !folding.has(id)) ||
-    delta.shown.some((id) => !revealing.has(id))
+    checks.some(
+      (check) =>
+        check.moved.some((id) => !allowed.has(id)) ||
+        check.hidden.some((id) => !allowed.has(id) || !folding.has(id)) ||
+        check.shown.some((id) => !revealing.has(id)),
+    )
   ) {
     throw Error(
       "再配置で対象外のカードの位置や表示が変わります。対象範囲を見直してください。",
@@ -137,8 +203,10 @@ export async function previewOperations(
   }
   const affected = new Set([...allowed, ...revealing]);
   if (
-    [...delta.lost, ...delta.added, ...delta.redirected].some(
-      (line) => !affected.has(line.a) && !affected.has(line.b),
+    checks.some((check) =>
+      [...check.lost, ...check.added, ...check.redirected].some(
+        (line) => !affected.has(line.a) && !affected.has(line.b),
+      ),
     )
   )
     throw Error(

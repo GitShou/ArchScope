@@ -6,6 +6,8 @@ import { physicalView } from "./physical";
 import { visible, matching, aggregateOverview } from "./views";
 import {
   selectionMatcher,
+  serviceOf,
+  filterCount,
   noFilter,
   type ResourceFilter,
 } from "./resourceFilter";
@@ -23,7 +25,10 @@ export type ViewOptions = {
   nearby: boolean;
   selection: string;
   edit: Edit;
+  // Targeted navigation (e.g. opening a member of a large overview).
   filter: ResourceFilter;
+  // Temporary visibility applies only to cards in the finished diagram.
+  hide?: ResourceFilter;
   sharedLinks?: Link[];
 };
 
@@ -124,25 +129,6 @@ export function prepareView(g: Graph | undefined, options: ViewOptions) {
           filterFolded,
         )
       : initialView;
-  // Offer the same resources before and after the first selection, including
-  // settings that Lv.3 normally folds into the physical components.
-  const diagramCandidates =
-    diagram && source && edited && initialView
-      ? Object.values(
-          placement || filterFolded
-            ? applyEdits(
-                {
-                  ...source,
-                  nodes: placement
-                    ? visible(source, [], mode, selection).nodes
-                    : initialView.nodes,
-                },
-                [],
-                edit,
-              ).nodes
-            : edited.nodes,
-        )
-      : [];
   // Match original IDs and names before aggregating, then render at the
   // selected detail level. The same projection feeds the canvas and exports.
   const matched =
@@ -163,11 +149,44 @@ export function prepareView(g: Graph | undefined, options: ViewOptions) {
         summary: false,
         total: Object.keys(edited.nodes).length,
       };
-  const subset =
+  // Hide only after projection, manual grouping and the 250-card threshold.
+  // Keep the original graph for layout and for restoring unchecked choices.
+  const original =
     source && filtered ? { ...source, nodes: filtered.nodes } : source;
-  const nodes = Object.values(subset?.nodes || {});
-  const lines = filtered?.lines || [];
-
+  const all = Object.values(original?.nodes ?? {});
+  const diagramCandidates = diagram ? all : [];
+  let nodes = all;
+  const hide = options.hide;
+  if (diagram && hide && filterCount(hide)) {
+    const ids = new Set(hide.ids);
+    const types = new Set(hide.types);
+    const services = new Set(hide.excludedServices);
+    nodes = all.filter(
+      (n) =>
+        !ids.has(n.id) &&
+        !types.has(n.type) &&
+        !services.has(serviceOf(n.type)),
+    );
+  }
+  const originalLines = filtered?.lines ?? [];
+  const beforeHide =
+    original && nodes.length !== all.length
+      ? { graph: original, lines: originalLines }
+      : undefined;
+  const subset = beforeHide
+    ? {
+        ...beforeHide.graph,
+        nodes: Object.fromEntries(nodes.map((n) => [n.id, n])),
+      }
+    : original;
+  const lines =
+    beforeHide && subset
+      ? originalLines.filter(
+          (l) =>
+            Object.hasOwn(subset.nodes, l.a) &&
+            Object.hasOwn(subset.nodes, l.b),
+        )
+      : originalLines;
   const members =
     filtered && "members" in filtered ? filtered.members : undefined;
   return {
@@ -177,6 +196,7 @@ export function prepareView(g: Graph | undefined, options: ViewOptions) {
     placement,
     edited,
     diagramCandidates,
+    beforeHide,
     filtered,
     subset,
     nodes,
@@ -224,6 +244,7 @@ export function destination(
       inactive,
       selection: id,
       filter: noFilter,
+      hide: noFilter,
     };
     const { edited, filtered } = prepareView(g, next);
     if (!edited?.nodes[id]) continue;

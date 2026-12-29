@@ -1,5 +1,6 @@
 import type { Graph, Link } from "./model";
 import type { Edit } from "./editModel";
+import type { ResourceFilter } from "./resourceFilter";
 import type { Projection } from "./share";
 
 export type View = {
@@ -12,6 +13,7 @@ export type View = {
   stack: string;
   repository: string;
   narrow: string;
+  hide?: ResourceFilter;
   resourceTypes?: string[];
   excludedServices?: string[];
   resourceIds?: string[];

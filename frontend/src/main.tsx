@@ -6,8 +6,15 @@ import { RunDiff } from "./RunDiff";
 import { drawing, listLinks } from "./documentData";
 import { displayPositions } from "./export";
 import { AwsResource, AwsDifference } from "./AwsDifference";
+import { ConnectionExplorer } from "./ConnectionExplorer";
 import { DiagramWorkspace } from "./DiagramWorkspace";
-import { layoutSignature, calculateLayout } from "./diagramScene";
+import {
+  layoutSignature,
+  calculateLayout,
+  visibleLayout,
+  type BeforeHide,
+} from "./diagramScene";
+import { HiddenCards } from "./HiddenCards";
 import { componentLabel, settingsFor } from "./physical";
 import { dashPattern, project, type Level } from "./share";
 import {
@@ -29,7 +36,7 @@ import { providers } from "./settingsDraft";
 import "./settings.css";
 import {
   ResourceTools,
-  ResourceTags,
+  DiagramVisibility,
   ResourceTable,
   ListIcon,
   ResourceIcon,
@@ -37,13 +44,14 @@ import {
 import { defaultResourceSort, sortResources } from "./resourceSort";
 import {
   filterResources,
+  filterCount,
   noFilter,
   type ResourceFilter,
 } from "./resourceFilter";
 import { names } from "./views";
 import { destination, prepareView } from "./viewModel";
 import { useEdits } from "./edit";
-import { selectCards, type Pos } from "./editModel";
+import { clear, selectCards, type Pos } from "./editModel";
 import { position, pinSelectionAt } from "./position";
 import { Parameters, type Inputs } from "./cloudformation";
 import { levels, sharedLevels } from "./levels";
@@ -163,7 +171,9 @@ function DependencyBadge({
 }
 
 function Diagram({
+  connection = false,
   mode,
+  beforeHide,
   placement,
   depth,
   graph,
@@ -176,6 +186,8 @@ function Diagram({
   lines,
 }: {
   graph: Graph;
+  connection?: boolean;
+  beforeHide?: BeforeHide;
   mode: number;
   placement?: Graph;
   depth: number;
@@ -187,10 +199,14 @@ function Diagram({
   editor: ReturnType<typeof useEdits>;
   lines: Link[];
 }) {
+  const layoutGraph = beforeHide?.graph ?? graph;
+  const layoutLines = beforeHide?.lines ?? lines;
   const signature = useMemo(
     () =>
-      rendered ? "" : layoutSignature(graph, lines, mode, depth, placement),
-    [graph, lines, depth, placement, mode, rendered],
+      rendered
+        ? ""
+        : layoutSignature(layoutGraph, layoutLines, mode, depth, placement),
+    [layoutGraph, layoutLines, depth, placement, mode, rendered],
   );
   const [loaded, set] = useState<{ signature: string; layout?: Layout }>();
   const current = loaded?.signature === signature ? loaded : undefined;
@@ -205,12 +221,21 @@ function Diagram({
     preview?: Record<string, Pos>;
   }>();
   const fixed = useMemo(
-    () => position(base, lines, editor.pins),
-    [base, lines, editor.pins],
+    () => position(base, layoutLines, editor.pins),
+    [base, layoutLines, editor.pins],
   );
-  const layout = drag?.preview
-    ? position(base, lines, { ...editor.pins, ...drag.preview })
-    : (rendered ?? fixed);
+  const layout = useMemo(
+    () =>
+      rendered ??
+      visibleLayout(
+        drag?.preview
+          ? position(base, layoutLines, { ...editor.pins, ...drag.preview })
+          : fixed,
+        graph,
+        beforeHide,
+      ),
+    [rendered, drag, base, layoutLines, editor.pins, fixed, graph, beforeHide],
+  );
   function dragPoint(e: React.PointerEvent<SVGGElement>, id: string) {
     if (
       !drag ||
@@ -221,10 +246,17 @@ function Diagram({
     const m = e.currentTarget.ownerSVGElement?.getScreenCTM();
     if (!m || Math.hypot(e.clientX - drag.x, e.clientY - drag.y) <= 4) return;
     if (!base || !fixed) return;
-    return pinSelectionAt(base, fixed, drag.ids, id, {
-      x: drag.origin.x + (e.clientX - drag.x) / m.a,
-      y: drag.origin.y + (e.clientY - drag.y) / m.d,
-    });
+    return pinSelectionAt(
+      base,
+      fixed,
+      drag.ids,
+      id,
+      {
+        x: drag.origin.x + (e.clientX - drag.x) / m.a,
+        y: drag.origin.y + (e.clientY - drag.y) / m.d,
+      },
+      beforeHide ? { nodes: graph.nodes, pins: editor.pins } : undefined,
+    );
   }
 
   const indices = useMemo(
@@ -267,10 +299,12 @@ function Diagram({
           : "配置を計算中…"}
       </p>
     );
+  const largeConnection = connection && !!rendered;
   const { branches, sources, targets, outlines } = bundleRoutes(
     layout,
     lines,
     selected,
+    largeConnection,
   );
   const place = positioner(
     Object.values(layout.pos),
@@ -282,7 +316,8 @@ function Diagram({
     <ZoomCanvas
       layout={layout}
       selected={selected}
-      camera={initial?.camera}
+      camera={connection ? undefined : initial?.camera}
+      allHidden={!!beforeHide && !Object.keys(graph.nodes).length}
       onBackgroundClick={clearSelection}
     >
       <svg
@@ -294,7 +329,7 @@ function Diagram({
       >
         <defs>
           <marker
-            id="arr"
+            id={connection ? "connection-arr" : "arr"}
             markerWidth="7"
             markerHeight="7"
             refX="6"
@@ -337,7 +372,7 @@ function Diagram({
             placement && line.label.includes("転送") ? "#1268bd" : color(line);
           const branch = branches.get(i);
           const trunk = branch?.trunk;
-          const hide = branch ? !trunk : compact;
+          const hide = largeConnection || (branch ? !trunk : compact);
           const label = trunk
             ? (compact ? "" : caption + " ") + "×" + trunk.count
             : caption;
@@ -351,11 +386,18 @@ function Diagram({
               stroke={stroke}
               strokeWidth="2"
               points={points.map((p) => p.x + "," + p.y).join(" ")}
-              markerEnd={arrow ? "url(#arr)" : undefined}
+              markerEnd={
+                arrow
+                  ? connection
+                    ? "url(#connection-arr)"
+                    : "url(#arr)"
+                  : undefined
+              }
             />
           );
           return (
             <g key={i} data-edge={i} data-count={trunk?.count}>
+              {largeConnection && <title>{caption}</title>}
               {draw(branch?.path ?? path, !branch)}
               {trunk && draw(trunk.rail, false)}
               {trunk && draw(trunk.arrow, true)}
@@ -666,7 +708,8 @@ function App() {
             show(true);
           choose(0);
           filterRepo("");
-          setDiagramFilter(noFilter);
+          setFocusFilter(noFilter);
+          setHide(noFilter);
           pick("");
         }
       })
@@ -790,8 +833,9 @@ function App() {
     embeddedEdit(mode, repository),
     !snapshot && !!h.server_edits,
   );
+  const [hide, setHide] = useState<ResourceFilter>(initial?.hide ?? noFilter);
   const [nearby, includeNearby] = useState(initial?.nearby ?? false);
-  const [diagramFilter, setDiagramFilter] = useState<ResourceFilter>({
+  const [focusFilter, setFocusFilter] = useState<ResourceFilter>({
     excludedServices: initial?.excludedServices ?? [],
     query: initial?.narrow ?? "",
     types: initial?.resourceTypes ?? [],
@@ -812,7 +856,8 @@ function App() {
       dep,
       nearby,
       selection: traversalRoot,
-      filter: diagramFilter,
+      filter: focusFilter,
+      hide,
       edit: editor.data,
       sharedLinks: snapshot?.sharedLinks,
     }),
@@ -828,14 +873,14 @@ function App() {
       dep,
       nearby,
       traversalRoot,
-      diagramFilter,
+      focusFilter,
+      hide,
       editor.data,
     ],
   );
   const {
-    repoNodes,
     filtering,
-    hidden,
+    beforeHide,
     placement,
     edited,
     diagramCandidates,
@@ -860,7 +905,17 @@ function App() {
   useEffect(() => {
     navigation.current++;
     setExtraCards([]);
-  }, [editScope, depth, tab, id, targetIndex, stack, diagramFilter, inactive]);
+  }, [
+    editScope,
+    depth,
+    tab,
+    id,
+    targetIndex,
+    stack,
+    focusFilter,
+    hide,
+    inactive,
+  ]);
   async function openResource(id: string) {
     if (!g) return;
     const individual = instanceView && !g.nodes[id]?.tf_instances;
@@ -893,7 +948,8 @@ function App() {
     showInactive(next.inactive);
     changeMode(next.mode);
     includeNearby(next.nearby);
-    setDiagramFilter(next.filter);
+    setFocusFilter(next.filter);
+    setHide(noFilter);
     setDepth(next.depth);
     pick(id);
     view(0);
@@ -905,8 +961,11 @@ function App() {
   const n = subset?.nodes[sel];
   function openSource(step: SourceStep) {
     if (!step.node || !g?.nodes[step.node]) return;
-    if (repository && repository !== g.nodes[step.node].repository)
+    if (repository && repository !== g.nodes[step.node].repository) {
       filterRepo("");
+      setFocusFilter(noFilter);
+      setHide(noFilter);
+    }
     setListFilter({ ...noFilter, ids: [step.node] });
     setSourceSite(step);
     selectRow(step.node);
@@ -936,6 +995,7 @@ function App() {
   const relatedSettings = n && placement ? settingsFor(placement, n.id) : [];
   const hasBoundaries =
     !filtering &&
+    !beforeHide &&
     placement &&
     Object.values(placement.nodes).some(
       (x) => x.state === "true" && /^AWS::EC2::(VPC|Subnet)$/.test(x.type),
@@ -1044,10 +1104,11 @@ function App() {
                 stacks,
                 stack,
                 repository,
-                narrow: diagramFilter.query,
-                resourceTypes: diagramFilter.types,
-                excludedServices: diagramFilter.excludedServices,
-                resourceIds: diagramFilter.ids,
+                narrow: focusFilter.query,
+                hide,
+                resourceTypes: focusFilter.types,
+                excludedServices: focusFilter.excludedServices,
+                resourceIds: focusFilter.ids,
                 nearby,
                 inferred,
                 targetIndex,
@@ -1250,7 +1311,8 @@ function App() {
             adjust={() => {
               view(0);
               switchDiagram(0);
-              setDiagramFilter(noFilter);
+              setFocusFilter(noFilter);
+              setHide(noFilter);
               setDepth(2);
               filterRepo("");
               pickStack("");
@@ -1327,7 +1389,9 @@ function App() {
                 (["svg", "png", "drawio"] as const).map((format) => (
                   <button
                     key={format}
-                    disabled={!!downloads.pending}
+                    disabled={
+                      !!downloads.pending || (!!beforeHide && !nodes.length)
+                    }
                     onClick={() =>
                       downloads.start(format.toUpperCase(), (signal) =>
                         downloadFigure(
@@ -1601,7 +1665,8 @@ function App() {
                   onChange={(e) => {
                     const v = e.target.value;
                     filterRepo(v);
-                    setDiagramFilter(noFilter);
+                    setFocusFilter(noFilter);
+                    setHide(noFilter);
                     setListFilter((current) => ({
                       ...noFilter,
                       query: current.query,
@@ -1662,23 +1727,12 @@ function App() {
                     ))}
                   </select>
                   <small>
-                    {nodes.length} 表示 ／{" "}
+                    {nodes.length} 表示 ／ {diagramCandidates.length} 件
                     {placement
-                      ? Object.values(placement.nodes).filter(
-                          (x) => mode === 0 || x.type.startsWith("AWS::"),
-                        ).length +
-                        Object.keys(editor.data.external || {}).filter(
-                          (id) => !hidden.has(id) && !placement.nodes[id],
-                        ).length
-                      : Object.keys(edited?.nodes || {}).length}{" "}
-                    件
-                    {filtering
-                      ? " ・ 絞り込み中"
-                      : placement
-                        ? " ・ 配置と主要経路"
-                        : depth === 1
-                          ? " ・ ? 条件未確定"
-                          : ""}
+                      ? " ・ 配置と主要経路"
+                      : depth === 1
+                        ? " ・ ? 条件未確定"
+                        : ""}
                   </small>
                 </>
               )}
@@ -1689,7 +1743,8 @@ function App() {
                     checked={expandTF}
                     onChange={(e) => {
                       setExpandTF(e.target.checked);
-                      setDiagramFilter(noFilter);
+                      setFocusFilter(noFilter);
+                      setHide(noFilter);
                       pick("");
                       setDepth(4);
                     }}
@@ -1796,7 +1851,8 @@ function App() {
                       editScope,
                       id,
                       depth,
-                      diagramFilter,
+                      focusFilter,
+                      hide,
                       stack,
                       inactive,
                       inferred,
@@ -1830,12 +1886,11 @@ function App() {
                   />
                 )}
               {tab === 0 && (
-                <ResourceTools
-                  diagram
+                <DiagramVisibility
                   sort={listSort}
                   nodes={diagramCandidates}
-                  filter={diagramFilter}
-                  change={setDiagramFilter}
+                  filter={hide}
+                  change={setHide}
                 />
               )}
               {tab === 1 && (
@@ -1859,21 +1914,31 @@ function App() {
                 </label>
               )}
             </div>
-            {filtering && (
+            {diagram && (filterCount(hide) > 0 || filtering) && (
               <div className="resource-tools diagram-conditions">
-                <ResourceTags
-                  nodes={diagramCandidates}
-                  filter={diagramFilter}
-                  change={setDiagramFilter}
-                />
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={nearby}
-                    onChange={(e) => includeNearby(e.target.checked)}
-                  />{" "}
-                  直接の接続先も表示
-                </label>
+                {filterCount(hide) > 0 && (
+                  <HiddenCards
+                    nodes={diagramCandidates}
+                    filter={hide}
+                    change={setHide}
+                    count={diagramCandidates.length - nodes.length}
+                  />
+                )}
+                {filtering && (
+                  <>
+                    <button onClick={() => setFocusFilter(noFilter)}>
+                      対象表示を終了
+                    </button>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={nearby}
+                        onChange={(e) => includeNearby(e.target.checked)}
+                      />
+                      直接の接続先も表示
+                    </label>
+                  </>
+                )}
               </div>
             )}
             {tab < 2 ? (
@@ -1891,10 +1956,10 @@ function App() {
                         ? "保存済みの編集を確認しています。"
                         : "保存済みの編集を確認してから図を開いてください。"}
                     </p>
-                  ) : nodes.length === 0 && !hasBoundaries ? (
+                  ) : nodes.length === 0 && !hasBoundaries && !beforeHide ? (
                     <p role="status">
                       {filtering
-                        ? "条件に一致するリソースがありません。絞り込みや検索条件を変更してください。"
+                        ? "この図に対象のカードがありません。「対象表示を終了」で戻せます。"
                         : placement
                           ? "主要なリソースがありません。設定は Lv.4 全リソースで確認できます。"
                           : mode === 9
@@ -1908,6 +1973,7 @@ function App() {
                       placement={filtered?.summary ? undefined : placement}
                       depth={depth}
                       graph={subset || g}
+                      beforeHide={beforeHide}
                       editor={editor}
                       selected={n?.id ?? ""}
                       selectedCards={selectedCards}
@@ -1956,6 +2022,29 @@ function App() {
                           : "RESOURCE"}
                         {n.repository && " / " + n.repository}
                       </small>
+                      {diagram && (
+                        <p>
+                          <button
+                            onClick={() =>
+                              setHide((current) => ({
+                                ...current,
+                                ids: [
+                                  ...new Set([
+                                    ...current.ids,
+                                    ...selectedCards,
+                                  ]),
+                                ],
+                              }))
+                            }
+                          >
+                            {selectedCards.length > 1
+                              ? "選択中の" +
+                                selectedCards.length +
+                                "件を一時的に隠す"
+                              : "このカードを一時的に隠す"}
+                          </button>
+                        </p>
+                      )}
                       {n.type.startsWith("Summary::") && (
                         <>
                           <h2>{n.logical_id}</h2>
@@ -1970,10 +2059,11 @@ function App() {
                           key={key}
                           onClick={() => {
                             setDepth(4);
+                            setHide(noFilter);
                             pick(key);
                             if (Object.keys(edited?.nodes || {}).length > 250) {
                               includeNearby(false);
-                              setDiagramFilter({ ...noFilter, ids: [key] });
+                              setFocusFilter({ ...noFilter, ids: [key] });
                             }
                           }}
                         >
@@ -1983,7 +2073,9 @@ function App() {
                         </button>
                       ))}
                       {(members?.length || 0) > 250 && (
-                        <p>先頭250件を表示中です。名前で絞り込めます。</p>
+                        <p>
+                          先頭250件を表示中です。ほかの項目はリソース一覧から開けます。
+                        </p>
                       )}
                       {!n.type.startsWith("Summary::") && (
                         <h2>
@@ -2151,17 +2243,38 @@ function App() {
                         </p>
                       )}
                       {tab === 0 &&
-                        n.id === sel &&
-                        g.nodes[sel] &&
-                        repoNodes.length > 15 && (
-                          <button
-                            onClick={() => {
-                              includeNearby(true);
-                              setDiagramFilter({ ...noFilter, ids: [n.id] });
-                            }}
-                          >
-                            このリソースと接続先に絞る
-                          </button>
+                        (Object.hasOwn(g.nodes, n.id) ||
+                          Object.hasOwn(editor.data.external ?? {}, n.id)) && (
+                          <ConnectionExplorer
+                            graph={g}
+                            root={n.id}
+                            edit={editor.data}
+                            sharedLinks={snapshot?.sharedLinks}
+                            render={(
+                              graph,
+                              lines,
+                              layout,
+                              selected,
+                              select,
+                            ) => (
+                              <Diagram
+                                connection
+                                graph={graph}
+                                lines={lines}
+                                mode={0}
+                                depth={4}
+                                rendered={layout}
+                                editor={{
+                                  ...editor,
+                                  ready: false,
+                                  pins: clear.pins,
+                                }}
+                                selected={selected}
+                                selectedCards={[selected]}
+                                select={select}
+                              />
+                            )}
+                          />
                         )}
                       {!n.type.startsWith("Summary::") && (
                         <>

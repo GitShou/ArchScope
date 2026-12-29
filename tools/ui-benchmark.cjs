@@ -26,8 +26,12 @@ assert.ok(!flags.smoke || !flags["measure-only"]);
 const origin = "http://127.0.0.1:" + (port || "8765");
 const channel = process.env.UI_BROWSER || (port ? "chrome" : "msedge");
 const viewport = { width: 1440, height: 900 };
-const filterLabel = "図を絞り込み";
 const historyLabel = "解析履歴";
+
+async function visibility(page) {
+  await page.locator(".diagram-visibility .resource-picker > button").click();
+  return page.getByRole("group", { name: "非表示にするリソース" });
+}
 
 function assets() {
   if (flags.assets)
@@ -140,7 +144,7 @@ async function setup(browser, files, small) {
 // but not Playwright's wait for a control or initial HTTP transfer and JSON parsing.
 async function clocks(page) {
   await page.addInitScript(
-    ({ filterLabel, historyLabel }) => {
+    (historyLabel) => {
       const timing = (window.uiTiming = {});
       const json = Response.prototype.json;
       Response.prototype.json = async function () {
@@ -153,9 +157,9 @@ async function clocks(page) {
         return body;
       };
       document.addEventListener(
-        "input",
+        "click",
         (e) => {
-          if (e.target.getAttribute("aria-label") === filterLabel)
+          if (e.target.matches('.diagram-visibility .choice-items input[type="checkbox"]'))
             timing.input = performance.now();
         },
         true,
@@ -169,7 +173,7 @@ async function clocks(page) {
         true,
       );
     },
-    { filterLabel, historyLabel },
+    historyLabel,
   );
 }
 
@@ -184,7 +188,7 @@ async function ready(page, run, start, filtered = false) {
       if (nodes.length !== (filtered ? 1 : run === 1 ? 3 : 2)) return false;
       if (filtered) {
         if (
-          nodes[0].getAttribute("aria-label") !== "worker9999" ||
+          !/^Lambda.*5000\s*件/.test(nodes[0].getAttribute("aria-label")) ||
           edges.length
         )
           return false;
@@ -231,17 +235,20 @@ async function measure(browser, files) {
   await clocks(page);
   const times = { model: [], filter: [], summary: [], page: [] };
   const geometry = {};
-  const filter = page.getByLabel(filterLabel);
   for (let i = 0; i < 20; i++) {
     const start = performance.now();
     await page.goto(origin + "/");
     times.model.push(await ready(page, 2, "model"));
     if (i === 0) console.log("cold", performance.now() - start);
     if (i === 0) geometry.initial = await diagramMetrics(page);
-    await filter.fill("worker9999");
+    const picker = await visibility(page);
+    await picker.getByRole("button", { name: "サービス", exact: true }).click();
+    const dynamo = picker.getByRole("checkbox", { name: /DynamoDB/ });
+    await dynamo.check();
     times.filter.push(await ready(page, 2, "input", true));
-    await filter.fill("");
+    await dynamo.uncheck();
     times.summary.push(await ready(page, 2, "input"));
+    await page.keyboard.press("Escape");
     // history_benchmark.py, like the mock, returns the latest entry (2) first.
     await page.getByLabel(historyLabel).selectOption("1");
     times.page.push(await ready(page, 1, "change"));
@@ -268,6 +275,7 @@ async function measure(browser, files) {
       geometry,
       cache: "new document, same browser context, routing disables HTTP cache",
       input: { repositories: 30, nodes: 10000, edges: 50000 },
+      operation: { filter: "hide DynamoDB summary", summary: "show DynamoDB summary" },
       display: { initial: [2, 2], filtered: [1, 0], history: [3, 4] },
       ms: times,
       p95,
@@ -347,8 +355,33 @@ async function reopen(page, level, expected, forbidden = []) {
         await offline.locator(selector).getAttribute("transform"),
         await page.locator(selector).getAttribute("transform"),
       );
-      assert.equal(await offline.getByLabel(filterLabel).inputValue(), "flow");
+      await offline.getByRole("button", { name: "extra の非表示を解除" }).click();
+      await offline.locator('.canvas g[aria-label="extra"]').waitFor();
+      assert.equal(await offline.locator(".canvas svg g[data-index]").count(), 5);
+      assert.equal(
+        await offline.locator(selector).getAttribute("transform"),
+        await page.locator(selector).getAttribute("transform"),
+      );
     } else {
+      const snapshot = JSON.parse(match[1]);
+      const root = snapshot.sharedLinks[0].a;
+      const reachable = new Set([root]);
+      for (const id of reachable) {
+        for (const {a,b} of snapshot.sharedLinks) {
+          if (a === id) reachable.add(b);
+          if (b === id) reachable.add(a);
+        }
+      }
+      const index = Object.keys(snapshot.graph.nodes).indexOf(root);
+      await offline.locator('.canvas g[data-index="' + index + '"]').click();
+      await offline.getByRole("button", {name:"このリソースと接続先に絞る"}).click();
+      const dialog = offline.locator('dialog[aria-label="接続リソース"]');
+      await dialog.locator(".canvas").waitFor();
+      assert.equal(await dialog.locator(".canvas g[data-index]").count(),reachable.size);
+      const dialogText = await dialog.innerText();
+      for (const value of forbidden) assert.ok(!dialogText.includes(value), "Disclosure in shared connections");
+      await dialog.getByRole("button", {name:"元の図に戻る"}).click();
+      await dialog.waitFor({state:"detached"});
       const depth = offline.getByLabel("構成図の詳細度");
       assert.equal(await depth.inputValue(), "4");
       for (const value of ["1","2","3","4"]) {
@@ -372,10 +405,40 @@ async function reopen(page, level, expected, forbidden = []) {
 async function smoke(browser, files) {
   const { page, errors, mock } = await setup(browser, files, true);
   await page.goto(origin + "/");
-  const filter = page.getByLabel(filterLabel);
   const card = (name) => page.locator('.canvas g[aria-label="' + name + '"]');
   await card("extra").waitFor();
-  await filter.fill("flow");
+  const positions = () => page.locator(".canvas g[data-index]").evaluateAll(
+    items => Object.fromEntries(items.map(item => [
+      item.getAttribute("aria-label"), item.getAttribute("transform"),
+    ])),
+  );
+  const original = await positions();
+  await page.getByRole("button", {name:"拡大", exact:true}).click();
+  const scale=()=>page.locator(".canvas").evaluate(el=>el.style.getPropertyValue("--zoom"));
+  const startZoom=await scale();
+  assert.ok(Number(startZoom)>1);
+  const picker = await visibility(page);
+  const search = picker.getByLabel("候補を検索");
+  await search.fill("flowMiddle");
+  assert.deepEqual(await positions(), original);
+  await picker.getByRole("checkbox", { name: /flowMiddle/ }).check();
+  await card("flowMiddle").waitFor({ state: "detached" });
+  const withoutMiddle = { ...original };
+  delete withoutMiddle.flowMiddle;
+  assert.deepEqual(await positions(), withoutMiddle);
+  assert.equal(await page.locator(".canvas g[data-edge]").count(), 1);
+  await search.fill("");
+  await picker.getByRole("button", { name:"全選択" }).click();
+  await page.getByText(/この図のカードはすべて非表示/).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name:"すべて再表示",exact:true }).click();
+  await card("extra").waitFor();
+  assert.equal(await scale(),startZoom);
+  await page.getByRole("button", {name:"全体表示",exact:true}).click();
+  assert.deepEqual(await positions(), original);
+  await visibility(page);
+  await picker.getByRole("checkbox", { name: /extra/ }).check();
+  await page.keyboard.press("Escape");
   await card("extra").waitFor({ state: "detached" });
   await card("flowMiddle").click();
   await page.getByRole("button", {name:"ミニマップ"}).click();
@@ -426,10 +489,10 @@ async function smoke(browser, files) {
   await page.mouse.up();
   assert.notEqual(await source.getAttribute("transform"), before);
   const saved = await reopen(page, "local", 4);
-  assert.equal(saved.view.narrow, "flow");
+  assert.deepEqual(saved.view.hide.ids, ["n4"]);
   assert.ok(saved.view.edit.pins.n0);
   await page.locator("details.download > summary").click();
-  await filter.fill("");
+  await page.getByRole("button", {name:"すべて再表示",exact:true}).click();
   await card("extra").waitFor();
   await page.getByText("図を編集", { exact: true }).click();
   await page.getByLabel("外部システム名").fill("DUMMY_EXTERNAL");
@@ -473,7 +536,7 @@ async function smoke(browser, files) {
   assert.match(await menu.locator('option[value="3"]').innerText(), /部分/);
   assert.deepEqual(errors, []);
   console.log(
-    "Passed minimap, center, filter, direct dependencies, clear, drag, HTML round trips, four shared levels, draw.io XML and cancelled history refresh",
+    "Passed minimap, center, hide and restore with stable positions, direct dependencies, clear, drag, HTML round trips, four shared levels, draw.io XML and cancelled history refresh",
   );
   await page.close();
 }

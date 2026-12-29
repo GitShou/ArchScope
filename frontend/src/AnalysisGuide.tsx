@@ -117,7 +117,7 @@ export function AnalysisGuide({
                   は選択範囲を共有した場合だけ配置案を受け取ります。解析結果や推定の採否には影響しません。
                 </p>
                 <button disabled={busy} onClick={() => action(adjust)}>
-                  図の絞り込みを解除して Lv.2 へ
+                  非表示を解除して Lv.2 へ
                 </button>
               </>
             ) : (

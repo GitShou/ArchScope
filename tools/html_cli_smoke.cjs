@@ -50,12 +50,32 @@ async function verify(browser, file, level) {
   }
   await depth.selectOption("4");
   await count(3);
-  await label("図を絞り込み").fill(
+  const positions = () => cards.evaluateAll((items) =>
+    Object.fromEntries(items.map((item) => [
+      item.getAttribute("aria-label"),
+      item.getAttribute("transform"),
+    ])),
+  );
+  const original = await positions();
+  await page.getByRole("button", { name: "非表示", exact: true }).click();
+  const picker = page.getByRole("group", { name: "非表示にするリソース" });
+  await picker.getByLabel("候補を検索").fill(
     level === "local" ? "WorkerAlpha" : "Lambda",
   );
-  await count(1);
-  await label("図を絞り込み").fill("");
+  assert.deepEqual(await positions(), original);
+  const target = picker.getByRole("checkbox");
+  assert.equal(await target.count(), 1);
+  await target.check();
+  await count(2);
+  const remaining = await positions();
+  for (const [name, transform] of Object.entries(remaining)) {
+    assert.equal(transform, original[name]);
+    assert.doesNotMatch(name, level === "local" ? /WorkerAlpha/ : /Lambda/);
+  }
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "すべて再表示", exact: true }).click();
   await count(3);
+  assert.deepEqual(await positions(), original);
   const canvas = page.locator(".canvas");
   const image = canvas.locator("svg").first();
   const before = await image.boundingBox();
@@ -122,7 +142,7 @@ async function run() {
     for (const level of levels)
       await verify(browser, path.join(dir, level + ".html"), level);
     console.log(
-      "offline local and redacted CLI HTML, view, depth, filter, zoom and pan ok",
+      "offline local and redacted CLI HTML, view, depth, hide and restore, zoom and pan ok",
     );
   } finally {
     await browser?.close();

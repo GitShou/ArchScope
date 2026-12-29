@@ -310,7 +310,9 @@ export function NamedDiagrams({
       );
       const preview = await sceneFor(graph, options, data.edit ?? clear, scene);
       const filtered =
-        options.filter.query.trim() || filterCount(options.filter);
+        options.filter.query.trim() ||
+        filterCount(options.filter) ||
+        !!preview.full;
       const moved: string[] = [];
       // Pins on other levels also need validation when transferring from a filtered view.
       for (const level of [1, 2, 3, 4]) {
@@ -327,7 +329,12 @@ export function NamedDiagrams({
               ? preview
               : await sceneFor(
                   graph,
-                  { ...options, depth: level, filter: noFilter },
+                  {
+                    ...options,
+                    depth: level,
+                    filter: noFilter,
+                    hide: noFilter,
+                  },
                   data.edit ?? clear,
                   preview,
                 );
