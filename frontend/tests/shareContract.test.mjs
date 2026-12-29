@@ -58,15 +58,11 @@ for (const [level, expected] of Object.entries(levels)) {
       .replaceAll("&quot;", '"')
       .replaceAll("&amp;", "&");
     for (const { id, name, type } of nodes) {
-      assert.ok(
-        decoded.includes(`id="${id}" value="${name}&#10;${type}"`),
-      );
+      assert.ok(decoded.includes(`id="${id}" value="${name}&#10;${type}"`));
     }
     for (const { from, to, label } of expected.edges) {
       assert.ok(
-        decoded.includes(
-          `value="${label}" source="${from}" target="${to}"`,
-        ),
+        decoded.includes(`value="${label}" source="${from}" target="${to}"`),
       );
     }
 
