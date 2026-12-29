@@ -8,7 +8,7 @@ import yaml
 from .adapters import ANALYSIS_ERRORS, parse
 from .data_paths import overlaps_package
 from .discover import discover, file_skipped, root_id
-from .input_files import iac_candidate
+from .input_files import iac_candidate, is_variable_input
 
 
 def analyze_project(
@@ -67,16 +67,7 @@ def _snapshot_issues(inventory, *, tf_modules: set[Path] | None = None) -> list[
     issues = []
     for rel, reason in inventory.omitted_files.items():
         path = Path(rel)
-        # Follow the platform's case rules, as in tf_dependencies.var_shapes.
-        tf_vars = any(
-            path.match(pattern)
-            for pattern in (
-                "terraform.tfvars",
-                "terraform.tfvars.json",
-                "*.auto.tfvars",
-                "*.auto.tfvars.json",
-            )
-        )
+        tf_vars = is_variable_input(path)
         if tf_modules is None:
             relevant = iac_candidate(path) or tf_vars
         else:

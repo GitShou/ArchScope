@@ -9,6 +9,7 @@ from lark import Tree
 from lark.exceptions import LarkError
 
 from .jobs import file_facts
+from .input_files import variable_inputs
 from .tf_expressions import Evaluation
 from .tf_static import CONSTANTS, Analysis, Module
 
@@ -115,15 +116,7 @@ def shape(expr):
 
 def var_shapes(base, sid, folder, result, module):
     values = {}
-    paths = [
-        folder / "terraform.tfvars",
-        folder / "terraform.tfvars.json",
-        *sorted(
-            [*folder.glob("*.auto.tfvars"), *folder.glob("*.auto.tfvars.json")],
-            key=lambda p: p.name,
-        ),
-    ]
-    for path in paths:
+    for path in variable_inputs(folder):
         relative = path.relative_to(base).as_posix()
         reason = "read_error"
         try:

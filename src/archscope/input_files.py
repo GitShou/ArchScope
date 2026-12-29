@@ -56,6 +56,21 @@ CONFIG = {".yaml", ".yml", ".json", ".conf", ".sh", ".ps1"}
 DEPENDENCY_LOCKS = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml"}
 
 
+# Terraform applies the two defaults in order, then all auto files in name order.
+# Keep Path.match and Path.glob on the same platform's case rules.
+_TFVARS_DEFAULTS = ("terraform.tfvars", "terraform.tfvars.json")
+_TFVARS_AUTO = ("*.auto.tfvars", "*.auto.tfvars.json")
+
+
+def is_variable_input(path: Path) -> bool:
+    return any(path.match(p) for p in (*_TFVARS_DEFAULTS, *_TFVARS_AUTO))
+
+
+def variable_inputs(folder: Path) -> list[Path]:
+    automatic = (p for pattern in _TFVARS_AUTO for p in folder.glob(pattern))
+    return [*(folder / name for name in _TFVARS_DEFAULTS), *sorted(automatic, key=lambda p: p.name)]
+
+
 def iac_candidate(path: Path) -> bool:
     return path.name not in DEPENDENCY_LOCKS and path.suffix.lower() in IAC_EXTENSIONS
 
