@@ -1,6 +1,6 @@
 # Windows ポータブル版の使い方
 
-[Windows x64 用 ZIP（0.1.15）](../releases/windows/ArchScope-Portable-0.1.15-win-x64.zip) · [SHA-256](../releases/windows/SHA256SUMS.txt) · [操作ガイド](ArchScope-Guide.html)
+[最新版の Windows x64 用 ZIP](https://github.com/GitShou/ArchScope/releases/latest/download/ArchScope-Portable-win-x64.zip) · [SHA-256](https://github.com/GitShou/ArchScope/releases/latest/download/SHA256SUMS.txt) · [リリース一覧](https://github.com/GitShou/ArchScope/releases) · [操作ガイド](ArchScope-Guide.html)
 
 ## 初めて起動する
 
@@ -53,7 +53,7 @@ CLI の例は `.\ArchScope.exe --cli generate --repo C:\work\example --output C:
 ZIP のあるフォルダーで次のコマンドを実行する。配布物と同じ場所にある SHA-256 は転送ミスを検出するために使う。発行元の身元を確認するには信頼できる経路で受け取った値と照合する。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\ArchScope-Portable-0.1.15-win-x64.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\ArchScope-Portable-win-x64.zip
 ```
 
 展開した `ArchScope.exe` のあるフォルダーでは次を実行できる。通常起動時も同梱ファイルを検査する。利用者の `data` は照合対象に含めない。
@@ -63,15 +63,23 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\ArchScope-Portable-0.1.15-win-x64.
 .\ArchScope.exe --check-runtime
 ```
 
+## GitHub Releases への自動配布
+
+[GitHub Actions](../.github/workflows/test.yml) はマージを含む `main` への push で、`offline` と `frontend` の両方に合格したコミットを Windows x64 向けにビルドする。プルリクエストや別ブランチでは公開しない。[配布試験](../tools/verify_windows.py)と SHA-256 の照合を終えてから、テスト対象のコミットにタグを付けて ZIP と `SHA256SUMS.txt` を公開する。失敗した場合は直前の公開版を利用できる。
+
+[配布処理](../tools/release_windows.py)は `pyproject.toml` の版を下限とし、同じメジャー・マイナーの既存タグと旧 ZIP の最大パッチ番号を超える版を使う。例えば 0.1.15 の次は `v0.1.16`。版番号はリリースと展開後の `manifest.json` で確認できる。公開処理は直列で実行し、公開前に main が先に進んだ場合や同じコミットがタグ付け済みの場合はスキップする。
+
 <a id="release-retention"></a>
-## 配布 ZIP の保管上限と更新手順
+## リポジトリ内の旧 ZIP の保管上限と手動更新
+
+自動配布は GitHub Releases を使用し、Git 管理下の ZIP やチェックサム一覧を変更しない。次の手順は旧形式の配布物を手動で更新する場合に限る。
 
 `releases/windows/` に残す Windows ポータブル版は、**最新版を含めて合計3版まで（最新版＋直前の2版）** とする。Git の履歴や過去の検証記録は残す。利用者が展開したフォルダーや `data` は整理の対象外とする。
 
 1. [Push 前の操作ガイド確認](07-development.md#guide-review)で必要な修正を終え、次節の手順で新版をビルド・検証する。
 2. 検証済みの ZIP と対応する SHA-256 の行を追加する。ビルド先の `SHA256SUMS.txt` には新版しか載っていないため、リポジトリの一覧を丸ごと上書きしない。
 3. メジャー・マイナー・パッチの各番号を数値で比較し、新しい3版を残す。超過した旧版の ZIP と一覧の該当行は新版の追加と同じコミットで外す。例えば 0.1.3〜0.1.5 の状態で 0.1.6 を追加するときは 0.1.3 を外し、0.1.4〜0.1.6 を残す。
-4. README と配布案内のリンクを最新版に合わせる。開発用環境で `uv run --frozen pytest tests/test_portable.py` を実行し、版数と全 ZIP の SHA-256 を照合する。
+4. README と配布案内の最新版リンクは固定のまま、開発用環境で `uv run --frozen pytest tests/test_portable.py` を実行し、版数と全 ZIP の SHA-256 を照合する。
 
 ## 開発者向け
 

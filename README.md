@@ -8,7 +8,7 @@ ArchScope は CloudFormation、Terraform、アプリケーションのコード�
 
 ## Windows ですぐに使う
 
-[ポータブル版 0.1.15 をダウンロード](releases/windows/ArchScope-Portable-0.1.15-win-x64.zip) · [SHA-256](releases/windows/SHA256SUMS.txt) · [起動・更新手順](docs/13-distribution.md)
+**[最新版をダウンロード（Windows x64・ポータブル ZIP）](https://github.com/GitShou/ArchScope/releases/latest/download/ArchScope-Portable-win-x64.zip)** · [SHA-256](https://github.com/GitShou/ArchScope/releases/latest/download/SHA256SUMS.txt) · [リリース一覧](https://github.com/GitShou/ArchScope/releases) · [起動・更新手順](docs/13-distribution.md)
 
 Windows x64 では ZIP を右クリックして **「すべて展開」** を選び、展開先の `ArchScope` フォルダーで **`ArchScope.exe`** をダブルクリックします。ブラウザーが開きます。インストールや管理者権限は不要です。
 

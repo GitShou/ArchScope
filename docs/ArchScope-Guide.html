@@ -41,7 +41,7 @@ dialog{border:none;color:var(--ink);border-radius:14px;box-shadow:0 26px 70px #0
 <aside id="toc"><nav aria-label="目次"><strong>目次</strong><a href="#begin"><span>01</span>起動と練習データ</a><a href="#project"><span>02</span>登録と初回解析</a><a href="#diagram"><span>03</span>構成図の読み方</a><a href="#filter"><span>04</span>非表示と一覧</a><a href="#source"><span>05</span>ソース解析と根拠</a><a href="#edit"><span>06</span>図の複製と調整</a><a href="#share"><span>07</span>共有と設計資料</a><a href="#aws"><span>08</span>AWS との照合</a><a href="#ai"><span>09</span>内蔵 AI と MCP</a><a href="#history"><span>10</span>診断・再解析と運用</a><a href="#help"><span>11</span>困ったとき</a></nav><a href="#top" class="up">↑　先頭に戻る</a></aside>
 <main>
 <div class="cover">
-<div class="headline"><div class="kicker"><span></span> USER GUIDE　/　v0.1.15</div>
+<div class="headline"><div class="kicker"><span></span> USER GUIDE　/　Windows x64</div>
 <h1>ArchScope 操作ガイド</h1>
 <p>注文データはどこへ届く？<br>サンプルを開き、構成図とソースの両方から<br class="desk">処理の流れをたどってみましょう。</p>
 <a href="#practice" class="cta">練習を始める <span>↓</span></a></div>
@@ -70,7 +70,7 @@ dialog{border:none;color:var(--ink);border-radius:14px;box-shadow:0 26px 70px #0
 <ol class="plain"><li><b>ZIP を展開する</b>　エクスプローラーで <code>orders.zip</code> を右クリックし「すべて展開」を選びます。展開先の例は <code>C:\work\orders</code> です。</li>
 <li><b>3ファイルを確認する</b>　<code>stack.yaml</code> は AWS の構成、<code>server.ts</code> は注文 API、<code>page.tsx</code> は画面の例です。解析の練習用です。実行やデプロイ、ライブラリのインストールは不要です。</li>
 <li><b>ArchScope を起動する</b>　ポータブル版のフォルダーで <code>ArchScope.exe</code> をダブルクリックします。ブラウザーにプロジェクト画面が開いたら、<a href="#project">次の章</a>に進んでください。</li></ol>
-<details class="faq" id="install"><summary>Windows ポータブル版を初めて使う</summary><div><p>展開済みなら <code>ArchScope.exe</code> をダブルクリックします。インストールは不要です。</p><p>ZIP で受け取った場合は、信頼できる経路で受け取った SHA-256 と次の結果を照合します。</p><div class="terminal"><div><small>PowerShell</small><button class="copy" type="button">コピー</button></div><pre><code>Get-FileHash -Algorithm SHA256 -LiteralPath .\ArchScope-Portable-0.1.15-win-x64.zip</code></pre></div><p>一致したら ZIP を右クリックし、「すべて展開」を選びます。書き込みできる新しいフォルダーに展開し、その中の <code>ArchScope</code> を開いてください。<b>EXE だけを取り出すと起動できません。</b></p><p>ブラウザーが自動で開かなければ、起動元に表示された URL を確認してください。既定は <code>http://127.0.0.1:8765/</code>。使用中は起動元を開いたままにし、終了時は <kbd>Ctrl</kbd> + <kbd>C</kbd> で停止します。</p><p>履歴や設定は実行ファイルの隣の <code>data</code> に保存します。移動するときは終了後にフォルダーごと移してください。他の人には使用前の配布 ZIP を渡してください。</p></div></details>
+<details class="faq" id="install"><summary>Windows ポータブル版を初めて使う</summary><div><p>展開済みなら <code>ArchScope.exe</code> をダブルクリックします。インストールは不要です。</p><p>GitHub Releases から ZIP と SHA256SUMS.txt を同じ版で取得し、次の結果を照合します。版番号は展開後の manifest.json でも確認できます。</p><div class="terminal"><div><small>PowerShell</small><button class="copy" type="button">コピー</button></div><pre><code>Get-FileHash -Algorithm SHA256 -LiteralPath .\ArchScope-Portable-win-x64.zip</code></pre></div><p>一致したら ZIP を右クリックし、「すべて展開」を選びます。書き込みできる新しいフォルダーに展開し、その中の <code>ArchScope</code> を開いてください。<b>EXE だけを取り出すと起動できません。</b></p><p>ブラウザーが自動で開かなければ、起動元に表示された URL を確認してください。既定は <code>http://127.0.0.1:8765/</code>。使用中は起動元を開いたままにし、終了時は <kbd>Ctrl</kbd> + <kbd>C</kbd> で停止します。</p><p>履歴や設定は実行ファイルの隣の <code>data</code> に保存します。移動するときは終了後にフォルダーごと移してください。他の人には使用前の配布 ZIP を渡してください。</p></div></details>
 <details class="faq" id="sourceinstall"><summary>ソース版から起動する</summary><div><p>ソース版を取得済みの場合はリポジトリ直下で初回の <code>Setup.bat</code> を実行し、準備が済んだら <code>Start.bat</code> で起動します。初期設定には依存パッケージの取得が必要です。ワークスペースが異なると、登録済みプロジェクトの一覧も変わります。</p></div></details>
 </section>
 <section class="chapter" id="project"><div class="chapter-title"><span>02</span><div><h2>プロジェクトを登録して解析する</h2><p>プロジェクトは、まとめて調べたいフォルダーと設定を保存する単位です。登録済みのプロジェクトがある場合は「プロジェクト」から「＋ 新規作成」を選びます。</p></div></div>
@@ -238,7 +238,7 @@ dialog{border:none;color:var(--ink);border-radius:14px;box-shadow:0 26px 70px #0
 <details class="faq" id="q8"><summary>出力した図が意図したものと違う</summary><div><p>一括出力の追加済みリスト、保存した図の版、解析回と出力範囲を確認します。通常用 HTML は非表示も含みます。一覧を絞った Excel は「リソース一覧」から、共有 HTML は「構成図」から出力してください。</p></div></details>
 <details class="faq" id="q9"><summary>以前のプロジェクトが見当たらない</summary><div><p>起動した版と作業フォルダーを確認します。ワークスペースごとに一覧が分かれています。設定のインポートや複製では解析履歴や図の編集は移りません。</p></div></details>
 </section>
-<footer><p>ArchScope v0.1.15　 /　Windows 版操作ガイド</p><p>2026年12月29日　・　図 14・20 は 0.1.15、図 18・21 は 0.1.14、図 04・07・15 は 0.1.13、図 05 は 0.1.11、図 03・06 は 0.1.8、図 09・10・12・13・19 は 0.1.7、ほかは 0.1.5 で撮影しました</p>
+<footer><p>ArchScope　 /　Windows 版操作ガイド</p><p>2026年12月29日　・　図 14・20 は 0.1.15、図 18・21 は 0.1.14、図 04・07・15 は 0.1.13、図 05 は 0.1.11、図 03・06 は 0.1.8、図 09・10・12・13・19 は 0.1.7、ほかは 0.1.5 で撮影しました</p>
 <p>画面はサンプルデータで撮影しています。実行日時、履歴番号、配置は環境やウィンドウの幅で変わります。このガイドは単一ファイルで動作し、外部のサービスに接続しません。</p><a href="#top">↑　先頭に戻る</a></footer>
 </main></div>
 <div id="shade" hidden></div>

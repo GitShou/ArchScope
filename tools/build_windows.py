@@ -78,7 +78,7 @@ def notices(app):
     (folder / "build-environment.txt").write_text("\n".join(sorted(packages)), encoding="utf-8")
 
 
-def assemble(folder, release, version):
+def assemble(folder, release, version, *, stable_name=False):
     import hcl2
 
     assets = ROOT / "src" / "archscope"
@@ -130,7 +130,8 @@ def assemble(folder, release, version):
         json.dumps({"version": version, "files": files}, sort_keys=True), encoding="utf-8"
     )
     verify(app)
-    archive = release / f"ArchScope-Portable-{version}-win-x64.zip"
+    suffix = "" if stable_name else f"-{version}"
+    archive = release / f"ArchScope-Portable{suffix}-win-x64.zip"
     with ZipFile(archive, "x", compression=ZIP_DEFLATED, compresslevel=6) as package:
         for name in [*files, MANIFEST]:
             package.write(app / name, f"ArchScope/{name}")
@@ -143,6 +144,7 @@ def assemble(folder, release, version):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--stable-name", action="store_true", help="Use the GitHub Releases filename")
     args = parser.parse_args()
     if os.name != "nt" or not re.fullmatch(VERSION, args.version):
         parser.error("Use Windows and a version like 1.0.0")
@@ -150,7 +152,7 @@ def main():
     base.mkdir(exist_ok=True)
     release = Path(mkdtemp(prefix=f"ArchScope-{args.version}-", dir=base))
     with TemporaryDirectory(prefix="archscope-build-") as tmp:
-        archive = assemble(Path(tmp), release, args.version)
+        archive = assemble(Path(tmp), release, args.version, stable_name=args.stable_name)
     print(archive)
 
 
