@@ -13,7 +13,7 @@ from .bedrock_check import explain, https_check
 from .connections import bedrock_defaults
 from .connections import bedrock_endpoint as endpoint
 from .data_paths import data_dir
-from .limits import Usage, metered, prices, request_cost
+from .limits import BudgetExceeded, Usage, metered, prices, request_cost
 
 
 class Runtime:
@@ -172,7 +172,7 @@ def enrich(result, runtime, intent=()):
         elif runtime.provider == "bedrock":
             reason = explain(error, runtime.operation)
         elif runtime.provider == "openai" and isinstance(error, ValueError):
-            if error.args == ("budget",):
+            if isinstance(error, BudgetExceeded):
                 reason = "予算上限のため推論を停止しました。"
             elif error.args == ("credentials",):
                 reason = "OpenAI API の認証情報を確認してください。"

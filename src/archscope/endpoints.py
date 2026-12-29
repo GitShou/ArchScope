@@ -164,7 +164,7 @@ def configuration(ext, text):
 
 
 def scan(path, text, vertex, connect, nodes):
-    from .jobs import file_facts
+    from .analysis_cache import file_facts
 
     facts = file_facts(
         ("endpoint", path.suffix.lower(), hashlib.sha256(text.encode()).digest()),

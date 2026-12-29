@@ -4,7 +4,7 @@ import re
 
 
 def resolve_local(root, folder, module, extensions):
-    from .jobs import observe_input_candidate
+    from .analysis_cache import observe_input_candidate
 
     if not re.fullmatch(r"(?:\./)?(?:[\w-]+/)*[\w-]+(?:\.(?:js|ts|php))?", module):
         return None

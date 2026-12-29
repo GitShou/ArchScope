@@ -7,6 +7,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from time import monotonic
+from typing import Literal
+
+
+class BudgetExceeded(ValueError):
+    """A priced request was refused before inference. Preserve the legacy message."""
+
+    def __init__(self, period: Literal["run", "monthly"]) -> None:
+        super().__init__("budget")
+        self.period = period
 
 
 def prices(args) -> tuple[Decimal, Decimal, Decimal]:
@@ -39,7 +48,7 @@ def request_cost(runtime, inputs: int, max_outputs: int) -> Decimal:
     """Check the per-run limit before reserving monthly spend or dispatching inference."""
     maximum = token_cost(runtime, inputs, max_outputs)
     if maximum > runtime.limit:
-        raise ValueError("budget")
+        raise BudgetExceeded("run")
     return maximum
 
 
@@ -64,7 +73,7 @@ class Ledger:
             previous = Decimal(row[0] if row else 0)
             # Compare with the remaining allowance before addition can round down.
             if limit is not None and amount > limit - previous:
-                raise ValueError("budget")
+                raise BudgetExceeded("monthly")
             total = previous + amount
             if amount:
                 c.execute(

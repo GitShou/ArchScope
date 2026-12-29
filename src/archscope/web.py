@@ -7,7 +7,6 @@ import secrets
 import sqlite3
 import subprocess
 from contextlib import closing
-from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event, Lock
 from typing import Literal
@@ -24,7 +23,6 @@ from . import data_paths, diagram_store, history, layout_store, project_scope, p
 from .adapters import ANALYSIS_ERRORS
 from .analysis import analyze_project, analyze_single
 from .aws import ERRORS
-from .aws import compare as compare_inventory
 from .bedrock_check import explain, https_check
 from .cloud import Options, execute, preview
 from .connections import (
@@ -39,9 +37,9 @@ from .discover import lost_template
 from .frontend import ensure_ui
 from .graph_facts import facts
 from .investigate import Progress
-from .limits import Ledger, monthly_limit
+from .limits import Ledger
 from .projects import Catalog, preferences
-from .reconciliation import read_inputs, record_coverage
+from .run_lifecycle import PreviewChanged, RunPlan, SelectionChanged, commit_run
 from .stack_inputs import (
     PreviewKey,
     Rematch,
@@ -251,7 +249,7 @@ def create_app(
     def static_inputs(opts):
         cfn = {key: item.model_dump(exclude_unset=True) for key, item in opts.cfn_inputs.items()}
         if not project_id:
-            paths = {}
+            paths: dict[str, Path] = {}
             graph = analyze_project(repo, config, preview=opts.ai, cfn_inputs=cfn, source_map=paths)
             return graph, paths or repo
         from .workspace import workspace
@@ -504,83 +502,39 @@ def create_app(
             raise HTTPException(422, "解析対象のファイルを確認してください") from exc
         return preview(data, opts, runtime, registration=registration)
 
-    def start(opts):
+    def active_scope(conn):
+        return catalog.scope(conn, project_id) if project_id else scope
+
+    def start(request):
         nonlocal progress
-        request = opts
         opts, runtime, invalid_provider = resolve(request)
         registration = selection(request)
         if registration is not None and not opts.preview_digest:
             raise HTTPException(422, "AWS 照合前に対象と入力を再確認してください")
-
-        def check_selection():
-            if registration is not None and registration != selection(request):
-                raise HTTPException(409, "対象リポジトリが変更されました。画面を更新してください")
-            if request.settings_revision != projects.settings_revision(scope, saved()):
-                raise HTTPException(409, "接続設定が変更されました。画面を更新してください")
-
+        plan = RunPlan(scope, request, opts, runtime, invalid_provider, registration)
         if runtime and runtime.metered:
-            initial = saved().get("monthly_usd")
-
-            def reservation_limit(conn):
-                if project_id and catalog.scope(conn, project_id) != scope:
-                    raise ValueError("registration changed")
-                latest = projects.read_settings(conn, scope)
-                if request.use_saved and request.settings_revision != projects.settings_revision(
-                    scope, latest
-                ):
-                    raise ValueError("settings changed")
-                return monthly_limit(opts.monthly_usd, initial, latest.get("monthly_usd"))
-
-            runtime.monthly = (ledger, reservation_limit)
+            runtime.monthly = (ledger, plan.reservation_limit(saved().get("monthly_usd"), active_scope))
+        running = plan.progress(inventory_cache, saved, selection)
         if not lock.acquire(blocking=False):
             raise HTTPException(409, "解析中です")
-        progress = Progress()
-        progress.stage = "静的解析"
-        progress.inventory = inventory_cache
-        if request.use_saved and (runtime or registration is not None):
-            progress.check_selection = check_selection
-        progress.resumable = (
-            not opts.ai and opts.mode in ("local", "offline") and not invalid_provider
-        )
+        progress = running
 
         def work():
             try:
-                data, source_base = analyze_inputs(opts)
-                progress.check()
-                if (
-                    opts.preview_digest
-                    and opts.preview_digest
-                    != preview(data, opts, runtime, registration=registration)["preview_digest"]
-                ):
-                    raise HTTPException(
-                        422, "確認後に解析対象が変わりました。再度プレビューしてください"
-                    )
-                local_snapshot = snapshot and mapping and opts.mode == "local"
-                if local_snapshot:
-                    ids, snap = read_inputs(data["nodes"], mapping, snapshot, {})
-                if invalid_provider:
-                    data["diagnostics"].append(
-                        {
-                            "severity": "warning",
-                            "code": "AI_SETTINGS_INVALID",
-                            "scope": "AI の設定が不完全なため未実行",
-                        }
-                    )
-                    data["metadata"]["partial"] = True
-                if request.use_saved and (runtime or registration is not None):
-                    check_selection()
-                if env == "unified" or registration is not None:
-                    execute(data, opts, runtime, source_base, progress, keep_partial=True)
-                else:
-                    execute(data, opts, runtime, source_base, progress)
-                if local_snapshot:
-                    data["comparison"] = compare_inventory(data["nodes"], snap, ids)
-                    record_coverage(data, snap, comparison=data["comparison"])
-                cancelled = data.get("investigation", {}).get("reason") == "cancelled"
-                if cancelled:
-                    data["metadata"]["partial"] = True
-                else:
-                    progress.check()
+                outcome = plan.run(
+                    analyze_inputs,
+                    execute,
+                    running,
+                    snapshot=snapshot,
+                    mapping=mapping,
+                    keep_partial=env == "unified",
+                )
+            except SelectionChanged as exc:
+                raise HTTPException(409, str(exc)) from exc
+            except PreviewChanged as exc:
+                raise HTTPException(
+                    422, "確認後に解析対象が変わりました。再度プレビューしてください"
+                ) from exc
             except InterruptedError:
                 raise
             except NoAnalysisTargets as exc:
@@ -594,29 +548,9 @@ def create_app(
                 *ANALYSIS_ERRORS,
             ) as exc:
                 raise HTTPException(422, "設定と解析対象のファイルを確認してください") from exc
-            progress.stage = "履歴保存"
-            encoded = history.encode(data)
-            if not cancelled:
-                progress.check()
-            with closing(sqlite3.connect(db)) as conn, conn:
-                begin_write(conn)
-                cur = conn.execute(
-                    "INSERT INTO runs(scope,stamp,count,partial,data) VALUES (?,?,?,?,?)",
-                    (
-                        scope,
-                        datetime.now(UTC).isoformat(),
-                        len(data["nodes"]),
-                        bool(data["metadata"].get("partial")),
-                        encoded,
-                    ),
-                )
-                if not cancelled:
-                    progress.check()
-                if persist := getattr(progress, "persist", None):
-                    persist(conn, cur.lastrowid, cancelled)
-                return {"id": cur.lastrowid, **({"cancelled": True} if cancelled else {})}
+            return commit_run(db, scope, begin_write, outcome, running)
 
-        return work, progress, lock.release
+        return work, running, lock.release
 
     from .job_journal import Journal
     from .jobs import register

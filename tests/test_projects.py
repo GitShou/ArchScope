@@ -96,7 +96,7 @@ def test_nested_template_must_be_covered_by_fingerprint(tmp_path, filename, reus
 
 
 def test_terraform_under_ignored_directory_cannot_reuse_cache(tmp_path):
-    from archscope.jobs import fingerprint
+    from archscope.analysis_cache import fingerprint
 
     hidden = tmp_path / "diagram-output"
     hidden.mkdir()
@@ -290,7 +290,7 @@ def test_git_reject(tmp_path, url, branch, commit):
 
 
 def test_cached_graph_isolated_and_size_limited(tmp_path, monkeypatch):
-    from archscope import jobs
+    from archscope import analysis_cache
 
     (tmp_path / "a.yaml").write_text("Resources:\n  Bucket:\n    Type: AWS::S3::Bucket")
     c = ui(tmp_path)
@@ -301,7 +301,7 @@ def test_cached_graph_isolated_and_size_limited(tmp_path, monkeypatch):
     assert run()["reused"] == 0
     assert run()["reused"] == 1
     assert c.get("/api/runs/1").json() == c.get("/api/runs/2").json()
-    monkeypatch.setattr(jobs, "MAX_CACHE_BYTES", 16)
+    monkeypatch.setattr(analysis_cache, "MAX_CACHE_BYTES", 16)
     (tmp_path / "a.yaml").write_text("Resources:\n  Other:\n    Type: AWS::S3::Bucket")
     assert run()["reused"] == 0
     assert run()["reused"] == 0

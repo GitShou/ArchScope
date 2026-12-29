@@ -8,7 +8,7 @@ import hcl2
 from lark import Tree
 from lark.exceptions import LarkError
 
-from .jobs import file_facts
+from .analysis_cache import file_facts
 from .input_files import variable_inputs
 from .tf_expressions import Evaluation
 from .tf_static import CONSTANTS, Analysis, Module

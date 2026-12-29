@@ -1,16 +1,15 @@
 """A skipped Terraform input must never be interpreted as a deletion."""
 
-from collections import OrderedDict
 from io import BytesIO
 from pathlib import Path
-from types import SimpleNamespace
 from zipfile import ZipFile, ZipInfo
 
 import pytest
 from fastapi import HTTPException
 
-from archscope import git_source, history, jobs
+from archscope import git_source, history
 from archscope.analysis import analyze_project, analyze_single
+from archscope.analysis_cache import AnalysisCache
 from archscope.ci_review import difference, snapshot
 from archscope.input_files import MAX_FILE_BYTES, SNAPSHOT_VERSION
 from archscope.web import compare
@@ -115,9 +114,8 @@ def test_skipped_tf_in_one_repository_blocks_history_and_cache(tmp_path, reason)
     file.parent.mkdir()
     valid = 'resource "aws_s3_bucket" "store" {}'
     file.write_text(valid)
-    state = {"reused": 0, "analysed": 0}
-    token = jobs.current.set((state, OrderedDict(), SimpleNamespace(check=lambda: None)))
-    try:
+    with AnalysisCache().activate(lambda: None) as context:
+        state = context.counts
         before = analyze_project(tmp_path, config)
         assert len(before["nodes"]) == 3
         assert not before["metadata"].get("partial")
@@ -151,8 +149,6 @@ def test_skipped_tf_in_one_repository_blocks_history_and_cache(tmp_path, reason)
         assert not removed["metadata"].get("partial")
         (change,) = compare(before, removed)
         assert change["status"] == "removed" and change["key"][0] == "resource"
-    finally:
-        jobs.current.reset(token)
 
 
 def test_cached_repository_losing_its_only_input_retains_the_read_error(tmp_path, monkeypatch):
@@ -169,9 +165,8 @@ def test_cached_repository_losing_its_only_input_retains_the_read_error(tmp_path
             raise PermissionError("NEVER_RETAIN")
         return original(path, *args, **kwargs)
 
-    state = {"reused": 0, "analysed": 0}
-    token = jobs.current.set((state, OrderedDict(), SimpleNamespace(check=lambda: None)))
-    try:
+    with AnalysisCache().activate(lambda: None) as context:
+        state = context.counts
         before = analyze_project(tmp_path, config)
         # Both the cache fingerprint and the analyzer encounter the read error.
         with monkeypatch.context() as patch:
@@ -187,5 +182,3 @@ def test_cached_repository_losing_its_only_input_retains_the_read_error(tmp_path
         )
         assert "NEVER_RETAIN" not in history.encode(partial)
         assert compare(before, analyze_project(tmp_path, config)) == []
-    finally:
-        jobs.current.reset(token)

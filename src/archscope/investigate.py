@@ -14,6 +14,7 @@ from .aws import ERRORS
 from .investigation_models import InvestigationModels
 from .investigation_plan import MAX_AWS, add_inference, finish_plan, make_plan
 from .investigation_sources import inspect_related
+from .limits import BudgetExceeded
 from .python_ops import OPS
 
 
@@ -202,7 +203,7 @@ def investigate(data, opts, runtime, repo, progress):
         if not opts.focus or opts.focus in (r["from"], r["to"]):
             actions[f"e{i}"] = ("inspect_source", r)
     snap = data.get("inventory", {})
-    aws_targets = set()
+    aws_targets: set[tuple[str, str]] = set()
     for i, row in enumerate(data.get("comparison", [])):
         kind = data["nodes"][row["node"]]["type"]
         if (
@@ -227,8 +228,8 @@ def investigate(data, opts, runtime, repo, progress):
                     "status": "planned",
                 }
             )
-    log = []
-    observations = {}
+    log: list[dict] = []
+    observations: dict[str, dict] = {}
     report.update(history=log, reason="limit", intent=intent(opts.instruction))
     plan = {step["id"]: step for step in report["plan"]}
     data["inferred"] = []
@@ -366,8 +367,9 @@ def investigate(data, opts, runtime, repo, progress):
             {
                 "severity": "warning",
                 "code": "INVESTIGATION_STOPPED",
-                "scope": type(exc).__name__,
+                # Historical diagnostic identity remains stable across the type split.
+                "scope": "ValueError" if isinstance(exc, BudgetExceeded) else type(exc).__name__,
                 **({"entity_id": opts.focus} if opts.focus in data["nodes"] else {}),
             }
         )
-        return finish("budget" if str(exc) == "budget" else "error")
+        return finish("budget" if isinstance(exc, BudgetExceeded) else "error")

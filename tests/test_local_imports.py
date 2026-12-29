@@ -36,11 +36,8 @@ function save(){ $c=new S3Client([]);return $c->putObject(['Bucket'=>getenv('DES
     "ext,folder", [("js", "node_modules"), ("php", "diagram-output"), ("ts", "lib")]
 )
 def test_import_candidates_must_be_covered_by_job_cache(tmp_path, ext, folder):
-    from collections import OrderedDict
-    from types import SimpleNamespace
-
     from archscope.analysis import analyze_project
-    from archscope.jobs import current
+    from archscope.analysis_cache import AnalysisCache
 
     (tmp_path / "root.yaml").write_text("""Resources:
   Store: {Type: 'AWS::S3::Bucket'}
@@ -66,9 +63,8 @@ export function save(){return c.send(new PutObjectCommand({Bucket:process.env.DE
 """
     (tmp_path / f"main.{ext}").write_text(entry)
     helper = tmp_path / folder / f"api.{ext}"
-    state = {"reused": 0, "analysed": 0}
-    token = current.set((state, OrderedDict(), SimpleNamespace(check=lambda: None)))
-    try:
+    with AnalysisCache().activate(lambda: None) as context:
+        state = context.counts
         assert not analyze_project(tmp_path, None)["code_operations"]
         helper.parent.mkdir()
         helper.write_text(source)
@@ -81,5 +77,3 @@ export function save(){return c.send(new PutObjectCommand({Bucket:process.env.DE
         (hit,) = analyze_project(tmp_path, None)["code_operations"]
         assert hit["operation"] == "GetObject"
         assert state["reused"] == int(folder == "lib")
-    finally:
-        current.reset(token)

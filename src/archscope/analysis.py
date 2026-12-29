@@ -33,7 +33,7 @@ def analyze_project(
 
 
 def analyze_single(base, settings, *, preview=False):
-    from .jobs import analyse_cached
+    from .analysis_cache import analyse_cached
 
     return analyse_cached(
         base, settings, preview, lambda: _analyze_single(base, settings, preview=preview)

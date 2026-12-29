@@ -6,7 +6,7 @@ from zipfile import ZipFile, ZipInfo
 
 import pytest
 
-from archscope import app_inventory, git_source, jobs
+from archscope import analysis_cache, app_inventory, git_source
 from archscope.analysis import analyze_single
 from archscope.input_files import OMISSIONS, SNAPSHOT_VERSION
 
@@ -58,10 +58,10 @@ def test_same_extensions_and_exclusions(tmp_path):
     report = graph["_applications"][0]["report"]
     assert {"Yarn", "nginx", "Docker Compose"} <= set(report["technologies"])
     assert {i["file"] for i in report["issues"]} == {"app/Test.kt", "app/util.test.js"}
-    before = jobs.fingerprint(snapshot, {}, False)
+    before = analysis_cache.fingerprint(snapshot, {}, False)
     for file in enabled:
         (snapshot / file).write_text("changed")
-        after = jobs.fingerprint(snapshot, {}, False)
+        after = analysis_cache.fingerprint(snapshot, {}, False)
         assert after and before != after
         before = after
 
@@ -87,9 +87,9 @@ def test_snapshot_reports_skips_without_reading_links_or_oversize_files(tmp_path
     report = graph["_applications"][0]["report"]
     assert report["languages"][0]["excluded"] == 2
     assert {r["file"] for r in report["issues"]} == {"big.tsx", "alias.tsx"}
-    first = jobs.fingerprint(snapshot, {}, False)
+    first = analysis_cache.fingerprint(snapshot, {}, False)
     (snapshot / OMISSIONS).write_text(json.dumps({"files": {"../private.tsx": "size"}}))
-    assert jobs.fingerprint(snapshot, {}, False) != first
+    assert analysis_cache.fingerprint(snapshot, {}, False) != first
     assert "private.tsx" not in json.dumps(analyze_single(snapshot, {}))
 
 

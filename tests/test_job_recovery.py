@@ -15,7 +15,7 @@ from unittest.mock import Mock
 import pytest
 from fastapi.testclient import TestClient
 
-from archscope import cloud, jobs, web
+from archscope import analysis_cache, cloud, web
 
 
 def open_ui(root):
@@ -302,7 +302,7 @@ def test_file_reuse_rebuilds_bindings_and_matches_full_result(ui, tmp_path, monk
     original = web.execute
 
     def inspect(*args, **kw):
-        seen.extend(jobs.current.get()[2].syntax.values())
+        seen.extend(analysis_cache.current.get().cache.syntax.values())
         return original(*args, **kw)
 
     monkeypatch.setattr(web, "execute", inspect)
@@ -332,7 +332,7 @@ def test_duplicate_declaration_is_not_hidden_by_file_cache(ui, tmp_path):
 
 
 def test_tiny_cache_and_transformed_literals_fall_back(ui, tmp_path, monkeypatch):
-    monkeypatch.setattr(jobs, "MAX_SYNTAX_BYTES", 1)
+    monkeypatch.setattr(analysis_cache, "MAX_SYNTAX_BYTES", 1)
     (tmp_path / "escaped.json").write_text(
         r'{"Resources":{"Q":{"Type":"AWS::SQS::Queue","Properties":{"QueueName":"a\u0042"}}}}'
     )

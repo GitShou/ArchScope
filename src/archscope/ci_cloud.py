@@ -23,6 +23,7 @@ from .assist import assist, prepare
 from .aws import ERRORS, account_mismatch, collect, compare
 from .bedrock import Runtime
 from .connections import valid_profile, valid_target
+from .limits import BudgetExceeded
 
 
 @dataclass(frozen=True)
@@ -143,6 +144,7 @@ def _isolated(region, **credentials):
 
 def _assume(settings, *, inference):
     region = settings.region
+    policy: dict[str, str | list[dict[str, str]]]
     if inference:
         policy = {
             "Policy": json.dumps(
@@ -234,7 +236,9 @@ def _infer(runtime, session, rows):
     except ClientError:
         result = _failure("BEDROCK_API_FAILED")
     except (*ERRORS, ValueError, OSError, TypeError, KeyError, IndexError, sqlite3.Error) as error:
-        result = _failure("BEDROCK_BUDGET" if error.args == ("budget",) else "BEDROCK_FAILED")
+        result = _failure(
+            "BEDROCK_BUDGET" if isinstance(error, BudgetExceeded) else "BEDROCK_FAILED"
+        )
     result["calls"] = runtime.calls
     runtime.usage.report(result, metered=True)
     return result

@@ -11,6 +11,7 @@ from botocore.utils import get_environ_proxies
 
 from .connections import bedrock_endpoint as endpoint
 from .connections import standard_bedrock_endpoint
+from .limits import BudgetExceeded
 
 
 def https_check(url, region, profile):
@@ -34,7 +35,7 @@ def https_check(url, region, profile):
 
 def explain(exc, operation):
     """Only display known error identifiers and bounded HTTP status numbers."""
-    if isinstance(exc, ValueError) and exc.args == ("budget",):
+    if isinstance(exc, BudgetExceeded):
         return "予算上限のため推論を停止しました。"
     if isinstance(exc, aws.ClientError):
         if exc.operation_name in {

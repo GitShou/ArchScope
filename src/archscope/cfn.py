@@ -90,7 +90,7 @@ def local_template(base, parent, url):
     parts = parsed.path[1:].split("/")
     if any(x in ("", ".", "..") for x in parts):
         return None
-    from .jobs import observe_input_candidate
+    from .analysis_cache import observe_input_candidate
 
     for n in range(min(len(parts), 16), 0, -1):
         matches = set()

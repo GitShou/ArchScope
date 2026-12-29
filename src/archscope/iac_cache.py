@@ -14,12 +14,11 @@ from pathlib import Path
 from template_diagram_generator.models import AstNode, SourceLocation
 from template_diagram_generator.terraform import _TerraformResolver
 
-from . import jobs
+from .analysis_cache import current
 
 # Do not penalize large or highly generated files with a second costly walk.
 MAX_SOURCE = 128 * 1024
 MAX_UNIQUE = 2048
-MAX_ENTRIES = 1024
 
 
 class Uncacheable(Exception):
@@ -53,6 +52,7 @@ def _pack(text: str, sections: list) -> bytes:
 
     def pack(node):
         value, src = node.value, node.source
+        body: list | int | bool | None
         path = [slot(p) if isinstance(p, str) else -1 - p for p in src.path]
         if isinstance(value, dict):
             kind, body = "map", [(slot(k), pack(v)) for k, v in value.items()]
@@ -83,6 +83,7 @@ def _unpack(text: str, name: str, raw: bytes):
 
     def restore(data):
         line, column, parts, kind, body = data
+        value: dict[str, AstNode] | tuple[AstNode, ...] | str | int | float | bool | None
         if kind == "map":
             value = {strings[i]: restore(node) for i, node in body}
         elif kind == "seq":
@@ -98,33 +99,22 @@ def _unpack(text: str, name: str, raw: bytes):
 
 
 def _sections(kind, name, text, parse):
-    ctx = jobs.current.get()
-    if not ctx or not hasattr(ctx[2], "syntax") or len(text) > MAX_SOURCE:
+    ctx = current.get()
+    if not ctx or len(text) > MAX_SOURCE:
         return parse()
     encoded = text.encode()
     if len(encoded) > MAX_SOURCE:
         return parse()
-    state, _, progress = ctx
-    cache = progress.syntax
     key = (kind, hashlib.sha256(name.encode()).digest(), hashlib.sha256(encoded).digest())
-    if key in cache:
-        cache.move_to_end(key)
-        seen = progress.syntax_seen
-        if key not in seen:
-            state["iac_hits"] = state.get("iac_hits", 0) + 1
-            seen.add(key)
-        return _unpack(text, name, cache[key])
+    cached = ctx.syntax_for(key)
+    if cached is not None:
+        return _unpack(text, name, cached)
     result = parse()
     try:
         raw = _pack(text, result)
     except (Uncacheable, RecursionError, ValueError):
         return result
-    if len(raw) <= jobs.MAX_SYNTAX_BYTES:
-        size = sum(map(len, cache.values())) + len(raw)
-        while len(cache) >= MAX_ENTRIES or size > jobs.MAX_SYNTAX_BYTES:
-            size -= len(cache.popitem(last=False)[1])
-        cache[key] = raw
-        progress.syntax_seen.add(key)
+    ctx.remember_syntax(key, raw)
     return result
 
 
@@ -155,7 +145,7 @@ class TerraformResolver(_TerraformResolver):
         # Keep all path, encoding, size and declaration errors with the pinned
         # resolver. Reuse only one file's declarations, never a resolved module.
         read = super()._read
-        if not jobs.current.get() or self._path(path) is None or path.is_symlink():
+        if not current.get() or self._path(path) is None or path.is_symlink():
             return read(module, path, calls)
         try:
             with path.open("rb") as stream:
@@ -169,7 +159,7 @@ class TerraformResolver(_TerraformResolver):
 
         def declarations():
             isolated = replace(module, resources={}, variables={}, outputs={}, locals={})
-            children = {}
+            children: dict[str, AstNode] = {}
             read(isolated, snapshot, children)
             return [
                 list(items.values())
