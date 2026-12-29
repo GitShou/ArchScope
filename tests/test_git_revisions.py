@@ -44,7 +44,7 @@ def origin(tmp_path):
 
 
 @pytest.fixture
-def network(origin, monkeypatch):
+def network(origin, monkeypatch, synthetic_git_remote):
     repo, _, _ = origin
     original = subprocess.run
     calls = []
@@ -70,7 +70,8 @@ def network(origin, monkeypatch):
                     assert "http.sslBackend=schannel" in args
             command = next(cmd for cmd in ("ls-remote", "clone", "fetch") if cmd in args)
             calls.append((command, manager))
-            args = [repo.as_uri() if arg in urls else arg for arg in args]
+            remote = synthetic_git_remote(repo, original, env, as_uri=True)
+            args = [remote if arg in urls else arg for arg in args]
         else:
             assert "credential.helper=manager" not in args
         kwargs["env"] = {**env, "GIT_ALLOW_PROTOCOL": "file"}

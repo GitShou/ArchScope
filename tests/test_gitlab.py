@@ -120,7 +120,7 @@ def test_long_cache_retries_only_a_transient_windows_rename_error(tmp_path, monk
 
 
 @pytest.mark.parametrize("long_path", [False, True])
-def test_company_import(tmp_path, monkeypatch, long_path):
+def test_company_import(tmp_path, monkeypatch, long_path, synthetic_git_remote):
     monkeypatch.delenv("ARCHSCOPE_ENVIRONMENT", raising=False)
     monkeypatch.setenv("ARCHSCOPE_GITLAB_URL", SERVER)
     origin = tmp_path / "fixture"
@@ -166,7 +166,8 @@ def test_company_import(tmp_path, monkeypatch, long_path):
             calls.append("clone" if "clone" in args else "fetch")
             if fail_fetch:
                 raise subprocess.CalledProcessError(128, ["git", "fetch"], stderr=b"SECRET")
-            args = [str(origin) if arg == URL + ".git" else arg for arg in args]
+            remote = synthetic_git_remote(origin, original, kwargs["env"])
+            args = [remote if arg == URL + ".git" else arg for arg in args]
             kwargs["env"] = {**kwargs["env"], "GIT_ALLOW_PROTOCOL": "file"}
         assert not any(str(arg).startswith("https://") for arg in args)
         return original(args, **kwargs)
