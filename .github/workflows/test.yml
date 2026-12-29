@@ -56,18 +56,30 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Compare Windows build inputs with the latest release
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B tools/release_windows.py check
       - uses: astral-sh/setup-uv@v6
+        if: steps.inputs.outputs.changed == 'true'
       - uses: actions/setup-node@v4
+        if: steps.inputs.outputs.changed == 'true'
         with:
           node-version: 24
       - run: npm ci
+        if: steps.inputs.outputs.changed == 'true'
         working-directory: frontend
       - run: npm run build
+        if: steps.inputs.outputs.changed == 'true'
         working-directory: frontend
       - run: uv sync --frozen --no-dev --group distribution --python 3.12
+        if: steps.inputs.outputs.changed == 'true'
       - name: Build and verify the Windows x64 ZIP
+        if: steps.inputs.outputs.changed == 'true'
         run: ./dist/venv/Scripts/python.exe -B tools/release_windows.py build
       - name: Publish the verified ZIP and SHA-256 to GitHub Releases
+        if: steps.inputs.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./dist/venv/Scripts/python.exe -B tools/release_windows.py publish

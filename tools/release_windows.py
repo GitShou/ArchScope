@@ -1,20 +1,42 @@
-"""Build in a clean Windows Actions job. Only the publish step receives GH_TOKEN."""
+"""Compare committed Windows inputs before installing any packaging dependencies."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
-
-from archscope.portable import digest
 
 ROOT = Path(__file__).resolve().parents[1]
 ZIP = "ArchScope-Portable-win-x64.zip"
 SUMS = "SHA256SUMS.txt"
 KEEP_RELEASES = 3
+BUILD_INPUTS = (
+    "src/archscope",
+    "pyproject.toml",
+    "uv.lock",
+    "frontend/src",
+    "frontend/package.json",
+    "frontend/package-lock.json",
+    "frontend/tsconfig.json",
+    "frontend/cli.mjs",
+    "tools/windows_entry.py",
+    "tools/build_windows.py",
+    "docs/ArchScope-Guide.html",
+    "docs/windows-start.txt",
+)
+
+
+def input_hash(revision):
+    # Tree entries include the file mode, blob ID and path, independent of checkout line endings.
+    entries = subprocess.check_output(
+        ["git", "ls-tree", "-r", "-z", "--full-tree", revision, "--", *BUILD_INPUTS]
+    )
+    if not entries:
+        raise RuntimeError("No Windows build inputs found")
+    return hashlib.sha256(entries).hexdigest()
 
 
 def remote_refs():
@@ -36,6 +58,8 @@ def next_version(base, refs):
 
 
 def build():
+    import tomllib
+
     base = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]["version"]
     version = next_version(base, remote_refs())
     python = [sys.executable, "-B"]
@@ -59,16 +83,59 @@ def is_windows_release(release):
     )
 
 
+def windows_releases(path):
+    pages = json.loads(
+        subprocess.check_output(["gh", "api", f"{path}?per_page=100", "--paginate", "--slurp"])
+    )
+    return {r["id"]: r for page in pages for r in page if is_windows_release(r)}
+
+
+def needs_build():
+    sha = os.environ["GITHUB_SHA"]
+    if remote_refs()["refs/heads/main"] != sha:
+        print("Skipping superseded main commit.")
+        return False
+    path = f"repos/{os.environ['GITHUB_REPOSITORY']}/releases"
+    releases = windows_releases(path)
+    if not releases:
+        print("No published Windows build yet.")
+        return True
+    latest = json.loads(subprocess.check_output(["gh", "api", f"{path}/latest"]))
+    if latest["id"] not in releases:
+        raise RuntimeError("Cannot identify the latest published Windows release")
+    tag = releases[latest["id"]]["tag_name"]
+    # The Actions checkout is shallow. Fetch just the tagged tree, without historical ZIPs.
+    subprocess.run(
+        [
+            "git",
+            "fetch",
+            "--no-tags",
+            "--depth=1",
+            "--filter=blob:none",
+            "origin",
+            f"refs/tags/{tag}",
+        ],
+        check=True,
+    )
+    previous = input_hash("FETCH_HEAD")
+    current = input_hash(sha)
+    print(f"Windows inputs: {tag} {previous} / main {current}")
+    if previous != current:
+        return True
+    print("Windows inputs unchanged. Skipping packaging and publication.")
+    if len(releases) > KEEP_RELEASES:
+        # A previous run may have published successfully but failed during retention.
+        prune_releases(tag)
+    return False
+
+
 def prune_releases(tag):
     """Protect the actual latest download and keep its two immediate predecessors."""
     path = f"repos/{os.environ['GITHUB_REPOSITORY']}/releases"
     latest = json.loads(subprocess.check_output(["gh", "api", f"{path}/latest"]))
     if latest["tag_name"] != tag or not is_windows_release(latest):
         raise RuntimeError("Cannot confirm the latest Windows release. No releases removed.")
-    pages = json.loads(
-        subprocess.check_output(["gh", "api", f"{path}?per_page=100", "--paginate", "--slurp"])
-    )
-    releases = {r["id"]: r for page in pages for r in page if is_windows_release(r)}
+    releases = windows_releases(path)
     if latest["id"] not in releases:
         raise RuntimeError("Latest release missing from list. No releases removed.")
     del releases[latest["id"]]
@@ -79,6 +146,8 @@ def prune_releases(tag):
 
 
 def publish():
+    from archscope.portable import digest
+
     sha = os.environ["GITHUB_SHA"]
     refs = remote_refs()
     if refs["refs/heads/main"] != sha:
@@ -119,8 +188,13 @@ def publish():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("step", choices=["build", "publish"])
-    if parser.parse_args().step == "build":
+    parser.add_argument("step", choices=["check", "build", "publish"])
+    step = parser.parse_args().step
+    if step == "check":
+        changed = needs_build()
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+            print(f"changed={str(changed).lower()}", file=output)
+    elif step == "build":
         build()
     else:
         publish()

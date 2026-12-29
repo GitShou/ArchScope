@@ -65,7 +65,13 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\ArchScope-Portable-win-x64.zip
 
 ## GitHub Releases への自動配布
 
-[GitHub Actions](../.github/workflows/test.yml) はマージを含む `main` への push で、`offline` と `frontend` の両方に合格したコミットを Windows x64 向けにビルドする。プルリクエストや別ブランチでは公開しない。[配布試験](../tools/verify_windows.py)と SHA-256 の照合を終えてから、テスト対象のコミットにタグを付けて ZIP と `SHA256SUMS.txt` を公開する。失敗した場合は直前の公開版を利用できる。
+[GitHub Actions](../.github/workflows/test.yml) はマージを含む `main` への push ごとに `offline` と `frontend` を実行する。両方の合格後、**公開中の最新版からビルド対象のファイルが変わった場合だけ** Windows x64 版をビルドする。初回は比較先がないためビルドする。プルリクエストや別ブランチでは公開しない。
+
+[比較対象の一覧](../tools/release_windows.py)（`BUILD_INPUTS`）には、本体の `src/archscope/`、画面の `frontend/src/`、画面のビルド設定と CLI エントリー、Python と npm の依存定義とロックファイル、Windows の起動・梱包スクリプト、同梱する操作ガイドと起動案内を含める。新しいファイルを同梱するときは、この一覧も確認する。
+
+比較には Git に記録された各ファイルのパス、モード、内容のハッシュをまとめた SHA-256 を使う。ファイルの追加・削除・改名も検出する。README、設計書、テスト、CI や公開処理だけの更新では、配布用の環境構築、ビルド、採番、公開を省略する。比較先の取得に失敗した場合は処理を停止する。
+
+[配布試験](../tools/verify_windows.py)と ZIP の SHA-256 の照合を終えてから、テスト対象のコミットにタグを付けて ZIP と `SHA256SUMS.txt` を公開する。ビルドが失敗しても直前の公開版を利用でき、次の push でも未配布の変更を検出できる。
 
 [配布処理](../tools/release_windows.py)は `pyproject.toml` の版を下限とし、同じメジャー・マイナーの既存タグの最大パッチ番号を超える版を使う。例えば `v0.1.16` の次は `v0.1.17`。版番号はリリースと展開後の `manifest.json` で確認できる。公開処理は直列で実行し、公開前に main が先に進んだ場合はスキップする。
 

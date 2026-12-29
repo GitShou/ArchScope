@@ -8,6 +8,8 @@ from unittest.mock import Mock, call
 import pytest
 import yaml
 
+from archscope.portable import digest
+
 ROOT = Path(__file__).resolve().parents[1]
 SHA = "a" * 64
 MAIN = "refs/heads/main"
@@ -35,6 +37,11 @@ def test_workflow_requires_main_push_and_both_test_suites():
     assert job["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
     assert job["permissions"] == {"contents": "write"}
     assert all("permissions" not in jobs[name] for name in job["needs"])
+    checkout, compare, *packaging = job["steps"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert compare["id"] == "inputs" and compare["run"].endswith("release_windows.py check")
+    assert all(step["if"] == "steps.inputs.outputs.changed == 'true'" for step in packaging)
+    assert packaging[-1]["run"].endswith("release_windows.py publish")
 
 
 def test_version_follows_highest_matching_tag(release):
@@ -61,7 +68,7 @@ def test_publish_only_matching_assets_at_tested_commit(release, tmp_path, monkey
     with pytest.raises(ValueError, match="checksum"):
         release.publish()
     subprocess.run.assert_not_called()
-    sums.write_text(f"{release.digest(package)}  {package.name}\n", "ascii")
+    sums.write_text(f"{digest(package)}  {package.name}\n", "ascii")
     subprocess.run.side_effect = subprocess.CalledProcessError(1, "gh")
     with pytest.raises(subprocess.CalledProcessError):
         release.publish()
@@ -104,6 +111,102 @@ def windows(number, **changes):
         ],
         **changes,
     }
+
+
+def test_input_hash_uses_tracked_content_and_paths(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "tools"))
+    import release_windows
+
+    monkeypatch.chdir(tmp_path)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    def snapshot():
+        git("add", "-A")
+        return release_windows.input_hash(git("write-tree"))
+
+    git("init", "-q")
+    source = tmp_path / "src/archscope/app.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("original")
+    original = snapshot()
+    for name in (
+        "README.md",
+        "docs/02-spec.md",
+        "tests/test_app.py",
+        "frontend/tests/ui.test.mjs",
+        ".github/workflows/test.yml",
+        "tools/release_windows.py",
+        "tools/verify_windows.py",
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("ignored")
+    assert snapshot() == original
+    source.write_text("new")
+    assert snapshot() != original
+    source.write_text("original")
+    assert snapshot() == original
+    source.rename(source.with_name("renamed.py"))
+    assert snapshot() != original
+    before = snapshot()
+    for name in (
+        "src/archscope/services.yaml",
+        "frontend/src/main.tsx",
+        "frontend/src/style.css",
+        "frontend/tsconfig.json",
+        "frontend/cli.mjs",
+        "frontend/package.json",
+        "frontend/package-lock.json",
+        "pyproject.toml",
+        "uv.lock",
+        "docs/ArchScope-Guide.html",
+        "docs/windows-start.txt",
+        "tools/build_windows.py",
+        "tools/windows_entry.py",
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("input")
+        after = snapshot()
+        assert after != before, name
+        before = after
+    path.unlink()
+    assert snapshot() != before
+
+
+@pytest.mark.parametrize("different", [True, False])
+def test_compare_against_published_tag_not_previous_push(release, monkeypatch, different):
+    latest = windows(17)
+    pages = [[windows(19, draft=True), windows(18, prerelease=True), latest, windows(16)]]
+    lookup = Mock(side_effect=[json.dumps(pages), json.dumps(latest)])
+    monkeypatch.setattr(subprocess, "check_output", lookup)
+    hashes = Mock(side_effect=["old", "new" if different else "old"])
+    monkeypatch.setattr(release, "input_hash", hashes)
+    assert release.needs_build() is different
+    assert hashes.call_args_list == [call("FETCH_HEAD"), call(SHA)]
+    assert subprocess.run.call_args.args[0][-1] == "refs/tags/v0.1.17"
+
+
+def test_first_build_and_failed_lookup_are_distinct(release, monkeypatch):
+    monkeypatch.setattr(subprocess, "check_output", Mock(return_value="[[]]"))
+    assert release.needs_build()
+    subprocess.check_output.side_effect = subprocess.CalledProcessError(1, "gh")
+    with pytest.raises(subprocess.CalledProcessError):
+        release.needs_build()
+    subprocess.run.assert_not_called()
+
+
+def test_unchanged_inputs_can_retry_failed_retention_without_rebuilding(release, monkeypatch):
+    pages = [[windows(i) for i in range(14, 18)]]
+    responses = [json.dumps(pages), json.dumps(windows(17))]
+    monkeypatch.setattr(subprocess, "check_output", Mock(side_effect=responses))
+    monkeypatch.setattr(release, "input_hash", lambda ref: "same")
+    cleanup = Mock()
+    monkeypatch.setattr(release, "prune_releases", cleanup)
+    assert not release.needs_build()
+    cleanup.assert_called_once_with("v0.1.17")
 
 
 @pytest.mark.parametrize("count", [1, 2, 3, 4, 6])
