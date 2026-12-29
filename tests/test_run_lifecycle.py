@@ -1,5 +1,6 @@
 """A single execution may produce at most one complete run and journal transaction."""
 
+import json
 import sqlite3
 from contextlib import closing
 from decimal import Decimal
@@ -10,6 +11,7 @@ import pytest
 
 from archscope import bedrock_check, ci_cloud, projects
 from archscope.cloud import Options
+from archscope.diagram_revision import DiagramKey
 from archscope.limits import BudgetExceeded, Ledger, Usage, request_cost
 from archscope.run_lifecycle import (
     RunOutcome,
@@ -89,3 +91,10 @@ def test_receipt_failure_rolls_back_history_and_receipt(tmp_path):
     with closing(sqlite3.connect(db)) as conn:
         assert conn.execute("SELECT count(*) FROM runs").fetchone() == (0,)
         assert conn.execute("SELECT count(*) FROM receipts").fetchone() == (0,)
+
+
+def test_named_diagram_key_preserves_legacy_storage_and_digest_input():
+    key = DiagramKey("catalog", 21, 0, "api", True, "d-1")
+    assert tuple(key) == ("catalog", 21, 0, "api", True, "d-1")
+    assert json.dumps(key.working_copy()) == '["catalog", 21, 0, "api", true, "work"]'
+    assert key.diagram == "d-1"

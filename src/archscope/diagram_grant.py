@@ -121,7 +121,7 @@ class Proposal(ViewKey):
     proposal_id: Key
 
 
-TOOLS = {
+TOOLS: dict[str, tuple[type[GetView | Neighbors | Preview | Proposal], str]] = {
     "get_view": (
         GetView,
         "Read selected cards, temporary IDs, view ID and optional classified diagnostic counts.",
@@ -339,7 +339,7 @@ class Bridge:
         with self.lock:
             if isinstance(body, Share):
                 context = body.context
-                summaries = {} if body.include_diagnostics else None
+                summaries: dict[str, list[dict]] | None = {} if body.include_diagnostics else None
                 check(current(context, nodes=body.nodes, summaries=summaries), 409)
                 grant = Grant(owner, lambda: current(context), body)
                 if summaries:
@@ -421,14 +421,7 @@ def authorized(
             return diagram_store.current(db, scope, view_key, context.model_dump())
         # Resolve the saved working copy only when issuing the grant. Later calls
         # just compare its version and digest, which cover the edit and the graph.
-        key = (
-            scope,
-            context.run_id,
-            context.mode,
-            context.repository,
-            context.instances,
-            context.diagram,
-        )
+        key = diagram_revision.DiagramKey.for_view(scope, context.run_id, context)
         with closing(sqlite3.connect(db)) as c:
             c.execute("BEGIN")
             snapshot = diagram_revision.read(c, key, view_key, with_graph=True)

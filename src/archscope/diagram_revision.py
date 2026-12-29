@@ -5,6 +5,7 @@ import json
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
+from typing import NamedTuple, Self
 
 from fastapi import HTTPException
 
@@ -13,6 +14,24 @@ from .diagram_model import WORK_NAME, Intent, StoredNotes, Update, View
 from .layout_store import Edit, decode
 
 _WHERE = "scope=? AND run_id=? AND mode=? AND repository=? AND instances=? AND diagram=?"
+
+
+class DiagramKey(NamedTuple):
+    """SQLite primary key in legacy storage order, also used for the context digest."""
+
+    scope: str
+    run_id: int
+    mode: int
+    repository: str
+    instances: bool
+    diagram: str
+
+    @classmethod
+    def for_view(cls, scope: str, run_id: int, view: View) -> Self:
+        return cls(scope, run_id, view.mode, view.repository, view.instances, view.diagram)
+
+    def working_copy(self) -> Self:
+        return self._replace(diagram="work")
 
 
 def initialize(db):
@@ -67,23 +86,22 @@ def public(notes):
     return {k: notes[k] for k in ("roles", "intents", "changes")}
 
 
-def _legacy_notes(c, key):
+def _legacy_notes(c, key: DiagramKey):
     # Read only receipts for this exact default-copy key. Do not rewrite old
     # content, the original response, or its undo token during the upgrade.
-    scope, run, mode, repository, instances, diagram = key
     notes = parse_notes(None)
     previous = None
     try:
         for raw, result in c.execute(
             "SELECT detail,response FROM diagram_actions WHERE "
             "scope=? AND run_id=? AND diagram=? ORDER BY rowid",
-            (scope, run, diagram),
+            (key.scope, key.run_id, key.diagram),
         ):
             response = json.loads(result)
             if (response["mode"], response["repository"], response["instances"]) != (
-                mode,
-                repository,
-                instances,
+                key.mode,
+                key.repository,
+                key.instances,
             ):
                 continue
             detail = json.loads(raw)
@@ -118,16 +136,25 @@ class Revision:
     graph: dict | None
 
 
-def read(c, key, view_key, *, with_graph=False, check_only=False) -> Revision:
+def read(
+    c: sqlite3.Connection,
+    key: tuple[str, int, int, str, bool, str],
+    view_key: str,
+    *,
+    with_graph: bool = False,
+    check_only: bool = False,
+) -> Revision:
     """Read a single SQLite snapshot, including dependencies outside the diagram."""
-    scope, run, mode, repository, instances, diagram = key
+    # Keep support for callers passing the original six-column SQLite row.
+    key = DiagramKey(*key)
+    scope = key.scope
     row = c.execute(
-        "SELECT data,partial,stamp FROM runs WHERE scope=? AND id=?", (scope, run)
+        "SELECT data,partial,stamp FROM runs WHERE scope=? AND id=?", (scope, key.run_id)
     ).fetchone()
     if not row:
         raise HTTPException(404, "指定された履歴がありません")
     latest = c.execute("SELECT MAX(id) FROM runs WHERE scope=?", (scope,)).fetchone()[0]
-    base = layout_store.read_row(c, (scope, mode, repository, instances))
+    base = layout_store.read_row(c, (scope, key.mode, key.repository, key.instances))
     annotations = c.execute(
         "SELECT node,kind,label,note FROM annotations WHERE scope=? ORDER BY node,kind", (scope,)
     ).fetchall()
@@ -136,7 +163,7 @@ def read(c, key, view_key, *, with_graph=False, check_only=False) -> Revision:
     ).fetchall()
     source = digest_of(
         [
-            (*key[:-1], "work"),
+            key.working_copy(),
             view_key,
             latest,
             hashlib.sha256(row[0].encode()).hexdigest(),
@@ -146,8 +173,8 @@ def read(c, key, view_key, *, with_graph=False, check_only=False) -> Revision:
             reviews,
         ]
     )
-    if diagram != "work":
-        source = digest_of([source, diagram])
+    if key.diagram != "work":
+        source = digest_of([source, key.diagram])
 
     # Heartbeats compare the same bytes and CAS inputs, without deserializing edits
     # or loading undo snapshots. The fallback to the default keeps its old digest.
@@ -157,7 +184,7 @@ def read(c, key, view_key, *, with_graph=False, check_only=False) -> Revision:
         else "revision,content,previous,applied,name,notes,previous_notes"
     )
     work = c.execute(f"SELECT {fields} FROM diagrams WHERE " + _WHERE, key).fetchone()
-    if not work and diagram != "work":
+    if not work and key.diagram != "work":
         raise HTTPException(404, "該当する図が見つかりません")
     edit = None
     if work:
@@ -178,11 +205,11 @@ def read(c, key, view_key, *, with_graph=False, check_only=False) -> Revision:
     state.update(
         {
             "version": 1,
-            "run_id": run,
-            "mode": mode,
-            "repository": repository,
-            "instances": instances,
-            "diagram": diagram,
+            "run_id": key.run_id,
+            "mode": key.mode,
+            "repository": key.repository,
+            "instances": key.instances,
+            "diagram": key.diagram,
             "name": name or WORK_NAME,
             **public(notes),
             "latest_run": latest,
@@ -213,7 +240,7 @@ def current(db, scope, view_key, context: dict) -> bool:
         run = context["run_id"]
         if type(run) is not int or not 0 < run < 2**53:
             return False
-        key = (scope, run, view.mode, view.repository, view.instances, view.diagram)
+        key = DiagramKey.for_view(scope, run, view)
         with closing(sqlite3.connect(db)) as c:
             c.execute("BEGIN")
             return matches(view, read(c, key, view_key, check_only=True).state)
@@ -246,7 +273,7 @@ def replay(c, scope, body, digest, run_id):
 
 def save(
     c,
-    key,
+    key: DiagramKey,
     action_id,
     digest,
     state,
@@ -258,7 +285,6 @@ def save(
     prior=None,
     previous_notes=None,
 ):
-    scope, run, *_, diagram = key
     saved = serialize({"version": 1, **notes})
     if len(saved.encode()) > 8_000_000:
         raise HTTPException(413, "保存する図の情報が大きすぎます")
@@ -293,6 +319,6 @@ def save(
     }
     c.execute(
         "INSERT INTO diagram_actions VALUES(?,?,?,?,?,?,?)",
-        (scope, action_id, run, diagram, digest, serialize(detail), serialize(result)),
+        (key.scope, action_id, key.run_id, key.diagram, digest, serialize(detail), serialize(result)),
     )
     return result

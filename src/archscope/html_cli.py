@@ -52,20 +52,20 @@ def _saved(args) -> dict:
         ).fetchall()
         if len(rows) != 1:
             raise ValueError("no unique diagram")
-        key = rows[0]
-        scope = key[0]
+        key = diagram_revision.DiagramKey(*rows[0])
+        scope = key.scope
         stored = diagram_revision.read(conn, key, project_scope.view_key(scope))
-        if stored.state["revision"] != args.revision or key[2] not in range(len(MODES)):
+        if stored.state["revision"] != args.revision or key.mode not in range(len(MODES)):
             raise ValueError("revision")
-        if args.mode and MODES[key[2]] != args.mode:
+        if args.mode and MODES[key.mode] != args.mode:
             raise ValueError("mode")
         graph = history.read(conn, scope, args.run)
         history._decorate(conn, scope, graph)
         return {
             "graph": graph,
-            "mode": key[2],
-            "repository": key[3],
-            "instances": bool(key[4]),
+            "mode": key.mode,
+            "repository": key.repository,
+            "instances": bool(key.instances),
             "roles": stored.notes["roles"],
             **({"edit": stored.edit.model_dump()} if stored.edit is not None else {}),
         }

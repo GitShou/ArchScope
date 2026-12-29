@@ -20,13 +20,13 @@ from .diagram_model import (
     capture,
     update_notes,
 )
-from .diagram_revision import current
+from .diagram_revision import DiagramKey, current
 from .layout_store import Edit, Mode, Repository
 
 __all__ = ["RunId", "Update", "View", "current", "read_view", "register"]
 
 
-def read_view(c, key, view_key):
+def read_view(c, key: DiagramKey, view_key):
     """Return this diagram in the caller's SQLite snapshot."""
     return revisions.read(c, key, view_key).state
 
@@ -44,7 +44,8 @@ def register(app, db, scope, view_key, begin_write, *, bridge=None):
     ):
         with closing(sqlite3.connect(db)) as c:
             c.execute("BEGIN")
-            return read_view(c, (scope, run_id, mode, repository, instances, diagram), view_key)
+            key = DiagramKey(scope, run_id, mode, repository, instances, diagram)
+            return read_view(c, key, view_key)
 
     @app.get("/api/diagram-actions/{action_id}")
     def receipt(action_id: ActionId):
@@ -94,10 +95,11 @@ def register(app, db, scope, view_key, begin_write, *, bridge=None):
         if body.view_key != view_key or run_id < body.source.run_id:
             raise HTTPException(409, "移行元のプロジェクトと解析回を確認してください")
         digest = revisions.digest_of([run_id, body.model_dump()])
-        selection = (body.mode, body.repository, body.instances)
-        source_key = (scope, body.source.run_id, *selection, body.source.diagram)
-        target_key = (scope, run_id, *selection)
+        source_key = DiagramKey(
+            scope, body.source.run_id, body.mode, body.repository, body.instances, body.source.diagram
+        )
         diagram = "d-" + body.action_id
+        target_key = source_key._replace(run_id=run_id, diagram=diagram)
         with closing(sqlite3.connect(db)) as c, c:
             if body.preview:
                 c.execute("BEGIN")
@@ -115,10 +117,10 @@ def register(app, db, scope, view_key, begin_write, *, bridge=None):
                 raise HTTPException(409, "元の図が変更されました。再読み込みしてください")
             if c.execute(
                 "SELECT 1 FROM diagrams WHERE scope=? AND run_id=? AND mode=? AND repository=? AND instances=? AND name=?",
-                (*target_key, body.name),
+                (scope, run_id, body.mode, body.repository, body.instances, body.name),
             ).fetchone():
                 raise HTTPException(409, "同じ名前の図があります。別の名前を指定してください")
-            destination = (*target_key, "work")
+            destination = target_key.working_copy()
             base = (
                 origin
                 if destination == source_key
@@ -155,7 +157,7 @@ def register(app, db, scope, view_key, begin_write, *, bridge=None):
                 }
             return revisions.save(
                 c,
-                (*target_key, diagram),
+                target_key,
                 body.action_id,
                 digest,
                 target,
@@ -169,7 +171,7 @@ def register(app, db, scope, view_key, begin_write, *, bridge=None):
     def write(run_id: RunId, body: Update):
         if body.view_key != view_key:
             raise HTTPException(409, "プロジェクトが変更されました。再読み込みしてください")
-        key = (scope, run_id, body.mode, body.repository, body.instances, body.diagram)
+        key = DiagramKey.for_view(scope, run_id, body)
         detail: dict = {"action": body.action, "context": body.context}
         if body.intent:
             detail["intent"] = body.intent.model_dump()
