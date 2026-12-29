@@ -1,5 +1,6 @@
 import { sourceReports } from "./analysisSummary";
 import { comparisonStatus } from "./awsComparison";
+import type { Evidence } from "./awsConsole";
 import type { Graph } from "./model";
 import {
   findings,
@@ -31,10 +32,32 @@ function recorded(g: Graph, rows: Finding[]) {
     )
   );
 }
+// The plan may lack a stable design ID when its address could not be
+// expanded. Compare physical IDs only in memory, never by array position.
+function instanceSubject(node: string, item: Evidence) {
+  const id = item.tf_instance_id ?? item.id;
+  if (typeof id !== "string" || !id.trim()) return null;
+  return JSON.stringify([
+    node,
+    item.tf_instance_id == null ? "physical" : "tf",
+    id,
+  ]);
+}
+
+type ComparisonBucket = Map<string | null, boolean>;
+function recordSubject(
+  bucket: ComparisonBucket,
+  subject: string | null,
+  confirmed: boolean,
+) {
+  // A damaged duplicate must not disappear when the row order changes.
+  bucket.set(subject, confirmed && bucket.get(subject) !== false);
+}
+
 // A different resource of the same service is not evidence that the
 // previous resource was successfully verified.
 function comparisonScope(g: Graph) {
-  const scopes = new Map<string, Map<string, boolean>>();
+  const scopes = new Map<string, ComparisonBucket>();
   const targets =
     g.targets ??
     (g.inventory ? [{ ...g.inventory, comparison: g.comparison }] : []);
@@ -44,13 +67,19 @@ function comparisonScope(g: Graph) {
       if (!scopes.has(key)) scopes.set(key, new Map());
       const bucket = scopes.get(key)!;
       if (row.instances?.length) {
-        row.instances.forEach((instance, i) =>
-          bucket.set(
-            JSON.stringify([row.node, instance.tf_instance_id ?? i]),
+        for (const instance of row.instances)
+          recordSubject(
+            bucket,
+            instanceSubject(row.node, instance),
             comparisonStatus(instance.status) !== "unknown",
-          ),
+          );
+      } else {
+        recordSubject(
+          bucket,
+          JSON.stringify([row.node]),
+          comparisonStatus(row.status) !== "unknown",
         );
-      } else bucket.set(row.node, comparisonStatus(row.status) !== "unknown");
+      }
     }
   }
   return scopes;
@@ -165,7 +194,10 @@ function scope(g: Graph, other: Graph, rows: Finding[]) {
       // of the same type does not invalidate a confirmed result for this one.
       if (!a || !b) return false;
       const unknown = [...a].filter(([, known]) => !known);
-      return unknown.length > 0 && unknown.every(([id]) => b.get(id) === true);
+      return (
+        unknown.length > 0 &&
+        unknown.every(([id]) => id !== null && b.get(id) === true)
+      );
     }
     if (x.area === "AI 推定") {
       // A fresh pass through one endpoint does not establish resolution

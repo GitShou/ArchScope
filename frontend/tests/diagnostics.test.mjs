@@ -51,7 +51,10 @@ const diff = (now, before, earlier) =>
 
 test("all in-tree analysis codes have Japanese descriptions and remediation", () => {
   const { codes } = JSON.parse(
-    readFileSync(new URL("./diagnostic-contract.json", import.meta.url), "utf8"),
+    readFileSync(
+      new URL("./diagnostic-contract.json", import.meta.url),
+      "utf8",
+    ),
   );
   for (const code of codes)
     assert.ok(Object.hasOwn(diagnosticRules, code), code);
@@ -441,6 +444,24 @@ for (const instances of [false, true]) {
     }
   });
 
+  test(`AWS ${kind}: an incomplete duplicate is not overridden by a confirmed row`, () => {
+    const valid = { node: "A", status: "present" };
+    for (const incomplete of [
+      { node: "A" },
+      { node: "A", status: "unknown" },
+      { node: "A", status: "future" },
+    ]) {
+      for (const pair of [
+        [incomplete, valid],
+        [valid, incomplete],
+      ]) {
+        assert.deepEqual(diff(awsHistory(pair, instances), before), ["未確認"]);
+      }
+    }
+    assert.deepEqual(diff(awsHistory([valid, valid], instances), before), [
+      "解消",
+    ]);
+  });
   test(`AWS ${kind}: recheck every unresolved subject, even after reordering`, () => {
     const previous = awsHistory(
       [
@@ -464,6 +485,46 @@ for (const instances of [false, true]) {
     );
   });
 }
+
+test("Plan history without a design instance ID needs the same physical ID, never just the same position", () => {
+  const history = (items, issue = false) =>
+    awsHistory(
+      items.map(([id, status]) => ({ id, status })),
+      true,
+      issue,
+    );
+  const previous = history(
+    [
+      ["first", "unknown"],
+      ["second", "present"],
+    ],
+    true,
+  );
+  const now = (id) => history([[id, "present"]]);
+  assert.deepEqual(diff(now("first"), previous), ["解消"]);
+  assert.deepEqual(diff(now("second"), previous), ["未確認"]);
+  assert.deepEqual(diff(now(undefined), previous), ["未確認"]);
+  assert.deepEqual(
+    diff(
+      history([
+        ["second", "present"],
+        ["first", "changed"],
+      ]),
+      previous,
+    ),
+    ["解消"],
+  );
+  for (const id of [undefined, null, "", "  "]) {
+    assert.deepEqual(diff(now(id), history([[id, "unknown"]], true)), [
+      "未確認",
+    ]);
+  }
+  // A design ID and a physical ID from different runs are not interchangeable.
+  assert.deepEqual(
+    diff(awsHistory([{ node: "first", status: "present" }], true), previous),
+    ["未確認"],
+  );
+});
 
 test("same kind and account with different unresolved AWS resources", () => {
   const aws = (key) => ({
